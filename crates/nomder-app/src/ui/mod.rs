@@ -1,0 +1,134 @@
+mod chrome;
+mod controls;
+mod editor;
+pub(crate) mod panels;
+mod preview;
+mod theme;
+
+use crate::workspace::{Close, Mode, State};
+use controls::button;
+use rune::{
+    Cx, El, col, el, row, text,
+    tok::{self, type_},
+};
+use rune_kit::{
+    Kit, SplitPane,
+    markdown::{self, Case},
+};
+use theme::Palette;
+
+pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
+    let k = Kit::neutral(s.dark);
+    let t = tok::theme(s.dark);
+    let p = Palette::new(s.dark);
+    let reading_bg = p.reading;
+    let divider = p.divider;
+    let d = &s.docs[s.active];
+    let count = if s.find_open && d.mode.preview() {
+        markdown::find(&d.edit.text, &s.query.text, Case::Insensitive).len()
+    } else {
+        0
+    };
+    let mut overlays = Vec::new();
+    let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
+    let editor = || editor::pane(s, &k, p.reading);
+    let reading = || preview::pane(s, &k, p.reading);
+    let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
+    if s.outline && d.mode.preview() {
+        body = body
+            .child(preview::outline(s, p.sidebar))
+            .child(el().w(1.).h_full().fill(divider));
+    }
+    let id = d.id;
+    body = body.child(match d.mode {
+        Mode::Editor => editor(),
+        Mode::Preview => reading(),
+        Mode::Split => SplitPane::horizontal(d.split, editor(), reading())
+            .key(format!("split-{id}"))
+            .min_sizes(160., 160.)
+            .divider_color(divider)
+            .on_change(move |s: &mut State, ratio| {
+                if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
+                    d.split = ratio;
+                }
+            })
+            .build(&k)
+            .grow(1.)
+            .h_full()
+            .min_w(0.),
+    });
+    let mut root = col()
+        .w_full()
+        .h_full()
+        .fill(reading_bg)
+        .child(bar)
+        .child(el().w_full().h(1.).fill(divider));
+    if s.find_open && d.mode.preview() {
+        root = root.child(panels::find_panel(s, count).key("find-panel"));
+    }
+    if let Some(action) = s.pending_close {
+        let prompt = match action {
+            Close::Tab(_) => "This tab has unsaved changes.",
+            Close::Window => "There are tabs with unsaved changes.",
+        };
+        root = root.child(
+            row()
+                .key("pending-close")
+                .w_full()
+                .items_center()
+                .px(12.)
+                .gap(8.)
+                .fill(t.bg)
+                .child(text(prompt).font(type_::LABEL).color(t.text))
+                .child(button("keep-editing", "Keep editing", s.dark, |s, tx| {
+                    s.pending_close = None;
+                    tx.cancel_quit();
+                }))
+                .child(button(
+                    "discard",
+                    "Discard and close",
+                    s.dark,
+                    move |s, tx| {
+                        s.pending_close = None;
+                        match action {
+                            Close::Tab(id) => {
+                                if let Some(i) = s.docs.iter().position(|d| d.id == id) {
+                                    s.close(i);
+                                }
+                            }
+                            Close::Window => tx.quit(),
+                        }
+                    },
+                )),
+        );
+    }
+    root = root.child(body);
+    let warning = if !s.status.is_empty() {
+        Some(s.status.as_str())
+    } else if d.disk_changed {
+        Some("File changed on disk. Your edits are kept. Use Save As to save a copy.")
+    } else {
+        None
+    };
+    if let Some(message) = warning {
+        root = root.child(
+            row()
+                .key("workspace-status")
+                .w_full()
+                .h(30.)
+                .px(12.)
+                .items_center()
+                .fill(t.bg)
+                .child(text(message).font(type_::LABEL).color(t.text))
+                .child(el().grow(1.))
+                .child(button("clear-status", "×", s.dark, |s, _| {
+                    s.status.clear()
+                })),
+        );
+    }
+    let root = root.on_drop_files(|s: &mut State, files, tx| {
+        s.open(files);
+        tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
+    });
+    rune_kit::root(root, overlays)
+}

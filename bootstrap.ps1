@@ -15,3 +15,5 @@ if ($found -ne $rev) {
 if (& git -C deps/rune status --porcelain) { throw "Rune checkout is dirty" }
 & cargo build --locked --release
 if ($LASTEXITCODE -ne 0) { throw "Cargo build failed" }
+
+Copy-Item -LiteralPath 'assets/nomder.ico' -Destination 'target/release/nomder.ico' -Force

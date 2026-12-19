@@ -1,29 +1,23 @@
-# Nomder v0.1.0 — cloud verification
+# Nomder v0.2.1 预览验证
 
-Date: 2026-12-19. Linux x86_64, Debian glibc 2.41, Rust 1.100.1. Rune commit 60cc4d6173295bc40ed772d48fe60587ee4b1669.
+## 变更
 
-## Verified
+1. v0.1 和早期 v0.2 没有显式启用 Rune 的 native-file-dialog。v0.2.1 已开启这个编译特性，加入依赖树门禁；系统拒绝弹窗时，应用提示失败并建议拖放。此前模拟文件选择绕过了这个宿主功能。
+2. 修正查找结果的上一处/下一处游标：从第 2 个点击上一处回到第 1 个，首尾可回绕。
+3. Windows 提供当前用户级文件关联注册/取消注册脚本。支持 .md、.markdown、.mdown，不改 Windows 默认应用，不注册 .txt。双击打开须由用户显式选择默认。
+4. 增加双菜单、文件生命周期、拖放、编辑/视图、渲染、系统请求和 Windows 发布门槛测试。
 
-- `cargo build --locked` (dev profile, debug symbols disabled): successful.
-- `cargo test --locked`: 5 passed, 0 failed.
-  - Markdown outline ignores fenced code; parses mixed Chinese and formatted heading text.
-  - Invalid UTF-8 rejected.
-  - Closing last tab restores Welcome.
-  - Opening same file twice is deduplicated; changed source and outline reload.
-  - Rendered text search matches styled and normal text.
-- Rune's executable headless renderer produced real PNGs on the cloud CPU fallback.
-  - Welcome: headings, paragraph, bullets, code colors and tables.
-  - Click Math outline: actual scroll position changes and Mermaid flowchart becomes visible.
-  - Theme toggle + search typing: actual dark UI, four matches and highlighted rendered text.
-  - Simulated file chooser opens two files: separate tabs, Chinese/English headings and text, flowchart, TeX equation, local SVG and GFM table. Based on screenshots, all rendered.
-  - During testing a local-image placeholder issue was found and corrected by retaining image handles and triggering a redraw when decoding finishes.
-- Headless scripts in tests/ reproduce the interaction runs; fixture files are included.
+## 自动化结果
 
-## Not yet verified
+- Rust：桌面应用 37 项、核心库 2 项，全部通过（Linux x86_64）。
+- 原生文件选择器的 Cargo feature 已核对；在云端执行 Windows ARM64 目标的 cargo check 通过。这是跨目标类型检查，不等于已链接或实机运行。
+- 实际截图回放验证普通渲染、表格、Mermaid、本地图像。TeX 位图在独立截图中可见，但冷启动的分栏回放有时只显示原公式；套件会单独标记这一差异，不把源码回退计作位图通过。
+- 云端 PowerShell：关联 Plan 的扩展名、scope、含中文与空格的双引号路径通过。
 
-- Actual Windows x64, Windows ARM64, macOS or Linux desktop window/display-server handling, including native picker and drag/drop on real devices. The headless file dialog was simulated.
-- GPU rendering, driver compatibility, release/installer build and sizes. This cloud VM has no usable GPU adapter. CPU fallback is not a representative GPU benchmark.
-- Long-file performance, screen-reader testing, exhaustive Markdown dialect coverage and all image types. The local SVG fixture works; image loading is intentionally limited to the document directory/subdirectories without automatic network fetching.
-- Clipboard behavior and user-facing update/install packaging on each OS.
+## 验证边界
 
-Next acceptance target: native Windows ARM64 on Surface, with real Chinese technical documents and display scaling.
+云端为 Linux x86_64；界面由真实可执行文件和 Rune 的无窗口测试驱动运行。验证了应用收到模拟文件选择和拖放后如何处理、原生对话框功能是否编入、剪贴板内容及文件管理器请求。未声称验证任何原生 Windows 对话框、Explorer 交互、真实注册表改写、系统剪贴板或 ARM64 产物。
+
+Windows 文件关联脚本的 Plan 与中文/空格路径引号测试在 PowerShell 上通过。真实 RegistryRoundTrip 和 Explorer 的「打开方式」/双击启动列在实机门槛，必须在 Windows 验收。
+
+完整用例、复跑入口以及发布门槛见 [QA_MATRIX.md](docs/QA_MATRIX.md)。

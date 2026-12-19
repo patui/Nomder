@@ -1,0 +1,387 @@
+use crate::{
+    menu_tests::{Fixture, active_path, edit, key, more, open_ids, runtime, settle},
+    workspace::{Close, Mode, State},
+};
+use rune::{FileDialogKind, Key, KeyEvent, Mods, Runtime};
+use std::fs;
+
+fn chord(rt: &mut Runtime<State>, k: char, shift: bool) {
+    rt.key(KeyEvent {
+        key: Key::Command(k),
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            shift,
+            ..Mods::NONE
+        },
+    });
+    settle(rt);
+}
+fn expect_text(rt: &Runtime<State>, expected: &str) {
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(expected)),
+        "missing rendered text: {expected}"
+    );
+}
+
+#[test]
+fn open_failure_is_visible_and_drag_drop_remains_available() {
+    let f = Fixture::new();
+    let a = f.file("有 空格 A.md", "# Alpha");
+    let mut rt = runtime(&[]);
+    chord(&mut rt, 'o', false);
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
+    rt.refuse_file_dialog("picker not available");
+    settle(&mut rt);
+    assert!(rt.state.status.contains("Could not open the file picker"));
+    assert!(rt.state.status.contains("Drag a Markdown file"));
+    assert_eq!(open_ids(&rt), [0]);
+    rt.drop_files(vec![a.clone()], Some((410., 210.)));
+    settle(&mut rt);
+    assert_eq!(active_path(&rt), Some(a.as_path()));
+    assert!(rt.state.status.is_empty());
+}
+
+#[test]
+fn drop_single_multi_repeat_and_wrong_extension() {
+    let f = Fixture::new();
+    let a = f.file("有 空格 A.MD", "# A");
+    let b = f.file("B.markdown", "# B");
+    let c = f.file("中文.mdown", "# C");
+    let d = f.file("D.txt", "Plain text");
+    let wrong = f.file("skip.bin", "not an accepted filename");
+    let mut rt = runtime(&[]);
+    rt.drop_files(vec![a.clone()], Some((400., 220.)));
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1]);
+    assert_eq!(active_path(&rt), Some(a.as_path()));
+    rt.drop_files(vec![b, c, d.clone()], Some((400., 220.)));
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2, 3, 4]);
+    assert_eq!(active_path(&rt), Some(d.as_path()));
+    rt.drop_files(vec![a.clone(), a.clone(), wrong], Some((400., 220.)));
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2, 3, 4]);
+    assert_eq!(active_path(&rt), Some(a.as_path()));
+    assert!(rt.state.status.contains("Choose a Markdown or text file"));
+}
+
+#[test]
+fn opening_missing_invalid_utf8_and_oversized_files_keeps_current_tab() {
+    let f = Fixture::new();
+    let valid = f.file("ok.md", "# OK");
+    let invalid = f.file("bad.md", "placeholder");
+    fs::write(&invalid, [0xff, 0xfe, 0x80]).unwrap();
+    let huge = f.file("huge.md", "");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&huge)
+        .unwrap()
+        .set_len(nomder_core::files::MAX_BYTES + 1)
+        .unwrap();
+    let mut rt = runtime(std::slice::from_ref(&valid));
+    for (p, hint) in [
+        (f.0.join("missing.md"), "missing.md"),
+        (invalid, "UTF-8"),
+        (huge, "16 MiB"),
+    ] {
+        chord(&mut rt, 'o', false);
+        rt.resolve_file_dialog_files(Some(vec![p])).unwrap();
+        settle(&mut rt);
+        assert_eq!(active_path(&rt), Some(valid.as_path()));
+        assert_eq!(open_ids(&rt), [0, 1]);
+        assert!(
+            rt.state.status.contains(hint),
+            "{hint}: {}",
+            rt.state.status
+        );
+    }
+}
+
+#[test]
+fn top_modes_keep_one_buffer_and_independent_tab_modes() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Alpha");
+    let b = f.file("B.md", "# Beta");
+    let mut rt = runtime(&[a, b]);
+    assert_eq!(rt.state.docs[2].mode, Mode::Preview);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    assert!(rt.find("gutter-numbers").is_some());
+    assert!(rt.find("heading-2-0").is_none());
+    key(&mut rt, Key::End);
+    key(&mut rt, Key::Text("X".into()));
+    settle(&mut rt);
+    let edited = rt.state.docs[2].edit.text.clone();
+    rt.click("mode-split");
+    settle(&mut rt);
+    assert!(rt.find("gutter-numbers").is_some());
+    assert!(rt.find("heading-2-0").is_some());
+    rt.click("select-1");
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].mode, Mode::Preview);
+    rt.click("select-2");
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[2].mode, Mode::Split);
+    assert_eq!(rt.state.docs[2].edit.text, edited);
+    rt.click("mode-preview");
+    settle(&mut rt);
+    assert!(rt.find("gutter-numbers").is_none());
+    assert!(rt.find("heading-2-0").is_some());
+    assert_eq!(rt.state.docs[2].edit.text, edited);
+}
+
+#[test]
+fn edit_undo_redo_and_return_insertions() {
+    let mut rt = runtime(&[]);
+    chord(&mut rt, 'n', false);
+    key(&mut rt, Key::Text("中文".into()));
+    key(&mut rt, Key::Enter);
+    key(&mut rt, Key::Text("Second".into()));
+    assert_eq!(rt.state.docs[1].edit.text, "中文\nSecond");
+    let after = rt.state.docs[1].edit.text.clone();
+    chord(&mut rt, 'z', false);
+    assert_ne!(rt.state.docs[1].edit.text, after);
+    chord(&mut rt, 'z', true);
+    assert_eq!(rt.state.docs[1].edit.text, after);
+}
+
+#[test]
+fn keyboard_tab_cycle_in_editor_and_close_prompt_keep_or_discard() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a, b.clone()]);
+    edit(&mut rt, "X");
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::CTRL,
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.active, 0);
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::CTRL | Mods::SHIFT,
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.active, 2);
+    chord(&mut rt, 'w', false);
+    assert!(matches!(rt.state.pending_close, Some(Close::Tab(2))));
+    rt.click("keep-editing");
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2]);
+    chord(&mut rt, 'w', false);
+    rt.click("discard");
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1]);
+    assert_eq!(fs::read_to_string(b).unwrap(), "# B");
+}
+
+#[test]
+fn keyboard_save_as_reload_and_stale_disk_guard() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Original");
+    let copy = f.0.join("Copy.md");
+    let mut rt = runtime(std::slice::from_ref(&a));
+    edit(&mut rt, "X");
+    let draft = rt.state.docs[1].edit.text.clone();
+    fs::write(&a, "# External").unwrap();
+    chord(&mut rt, 's', false);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "# External");
+    assert_eq!(rt.state.docs[1].edit.text, draft);
+    assert!(rt.state.status.contains("changed on disk"));
+    chord(&mut rt, 's', true);
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Save);
+    rt.resolve_file_dialog(Some(copy.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), draft);
+    assert_eq!(active_path(&rt), Some(copy.as_path()));
+    fs::write(&copy, "# Reloaded").unwrap();
+    chord(&mut rt, 'r', false);
+    assert_eq!(rt.state.docs[1].edit.text, "# Reloaded");
+}
+
+#[test]
+fn find_navigation_wraps_and_closing_resets_match() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Case\n\n**needle**\n\nNEEDLE\n\nNeedle");
+    let mut rt = runtime(&[a]);
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("needle".into()));
+    settle(&mut rt);
+    expect_text(&rt, "3");
+    key(&mut rt, Key::Function(3));
+    settle(&mut rt);
+    assert_eq!(rt.state.search_index, Some(0));
+    rt.click("next");
+    settle(&mut rt);
+    assert_eq!(rt.state.search_index, Some(1));
+    rt.click("prev");
+    settle(&mut rt);
+    assert_eq!(rt.state.search_index, Some(0));
+    rt.click("prev");
+    settle(&mut rt);
+    assert_eq!(rt.state.search_index, Some(2));
+    rt.click("next");
+    settle(&mut rt);
+    assert_eq!(rt.state.search_index, Some(0));
+    rt.click("close-find");
+    settle(&mut rt);
+    assert!(rt.state.query.text.is_empty());
+    assert!(!rt.state.find_open);
+    assert_eq!(rt.state.search_index, None);
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("no-such-hit".into()));
+    settle(&mut rt);
+    expect_text(&rt, "0");
+    rt.click("next");
+    settle(&mut rt);
+    assert_eq!(rt.state.search_index, None);
+}
+
+#[test]
+fn long_tab_bar_can_navigate_to_last_and_back_at_minimum_width() {
+    let f = Fixture::new();
+    let paths = (1..=20)
+        .map(|i| f.file(&format!("Document with long name {i} extra.md"), "# Text"))
+        .collect::<Vec<_>>();
+    let mut rt = runtime(&[]);
+    rt.set_viewport((580., 400.), 1.);
+    settle(&mut rt);
+    rt.drop_files(paths, Some((400., 220.)));
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt).len(), 21);
+    assert_eq!(rt.state.active, 20);
+    assert!(
+        rt.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("select-20"))
+            .unwrap()
+            .rect[0]
+            < 472.
+    );
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::CTRL,
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.active, 0);
+    assert!(
+        rt.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("select-0"))
+            .unwrap()
+            .rect[0]
+            >= 0.
+    );
+}
+
+#[test]
+fn preview_copies_rendered_text_to_clipboard_not_markdown_syntax() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# **Readable heading**\n\nNext line.");
+    let mut rt = runtime(&[a]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let h = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("heading-1-0"))
+        .unwrap();
+    let x = h.rect[0];
+    let y = h.rect[1] + h.rect[3] / 2.;
+    rt.pointer_down(x + 1., y);
+    rt.pointer_move(x + 350., y);
+    rt.pointer_up(x + 350., y);
+    settle(&mut rt);
+    chord(&mut rt, 'c', false);
+    let copied = board.content().expect("text copied");
+    assert!(
+        copied.text().contains("Readable heading"),
+        "{:?}",
+        copied.text()
+    );
+    assert!(!copied.text().contains("**"));
+}
+
+#[test]
+fn preview_links_dispatch_only_http_and_https_and_only_after_the_click() {
+    let f = Fixture::new();
+    let a=f.file("A.md","# Links\n\n[Web link](https://example.org/example)\n\n[Plain web](http://example.org/other)\n\n[Local link](file:///tmp/no-such-file.md)\n");
+    let mut rt = runtime(&[a]);
+    assert!(rt.take_url_requests().is_empty());
+    for (title, url) in [
+        ("Web link", Some("https://example.org/example")),
+        ("Plain web", Some("http://example.org/other")),
+        ("Local link", None),
+    ] {
+        let elt = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(title))
+            .unwrap();
+        let x = elt.rect[0] + 8.;
+        let y = elt.rect[1] + elt.rect[3] / 2.;
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert_eq!(rt.take_url_requests(), url.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn local_images_loaded_but_remote_and_parent_paths_not_requested() {
+    let f = Fixture::new();
+    let sub = f.0.join("doc");
+    fs::create_dir(&sub).unwrap();
+    let inside = sub.join("local.svg");
+    fs::write(&inside, include_str!("../../../tests/sample.svg")).unwrap();
+    fs::write(
+        f.0.join("outside.svg"),
+        include_str!("../../../tests/sample.svg"),
+    )
+    .unwrap();
+    let a = sub.join("A.md");
+    fs::write(&a,"# Images\n\n![Local](local.svg)\n\n![Remote](https://example.org/test.svg)\n\n![Outside](../outside.svg)").unwrap();
+    let mut rt = runtime(&[a]);
+    settle(&mut rt);
+    let cache = rt.state.image_handles.borrow();
+    assert_eq!(cache.len(), 1);
+    assert!(cache.contains_key(&inside.canonicalize().unwrap()));
+}
+
+#[test]
+fn multi_drop_reports_errors_even_before_successful_files() {
+    let f = Fixture::new();
+    let supported = f.file("Good.md", "# Good");
+    let unsupported = f.file("Skip.bin", "Unsupported");
+    let mut rt = runtime(&[]);
+    rt.drop_files(vec![unsupported, supported.clone()], Some((400., 220.)));
+    settle(&mut rt);
+    assert_eq!(active_path(&rt), Some(supported.as_path()));
+    assert!(rt.state.status.contains("Skip.bin"));
+}
+
+#[test]
+fn welcome_and_unsaved_tabs_do_not_offer_file_path_actions() {
+    let mut rt = runtime(&[]);
+    chord(&mut rt, 'n', false);
+    for id in [0, 1] {
+        let (x, y) = rt.find(&format!("select-{id}")).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        settle(&mut rt);
+        for r in ["tab-copy-path", "tab-reveal"] {
+            let item = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(r) && !e.exiting)
+                .expect(r);
+            assert!(item.disabled, "{r} must be disabled without a path");
+        }
+        key(&mut rt, Key::Escape);
+        settle(&mut rt);
+    }
+}

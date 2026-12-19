@@ -1,18 +1,18 @@
-[package]
-name = "nomder"
-version = "0.1.0"
+[workspace]
+members = ["crates/nomder-core", "crates/nomder-app"]
+exclude = ["deps/rune"]
+default-members = ["crates/nomder-app"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.99.1"
-description = "A native Markdown reader"
-
-[dependencies]
-rune = { path = "deps/rune/crates/rune" }
-rune-kit = { path = "deps/rune/crates/rune-kit", default-features = false, features = ["markdown", "syntax", "mermaid", "math"] }
-pulldown-cmark = "0.13"
 
 [profile.dev]
 debug = 0
 incremental = false
+
 [profile.release]
 debug = 0
 strip = true

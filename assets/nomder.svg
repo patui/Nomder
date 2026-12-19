@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+ <defs><linearGradient id="tile" x2="100%" y2="100%"><stop stop-color="#526dfa"/><stop offset="1" stop-color="#343caa"/></linearGradient></defs>
+ <rect x="8" y="8" width="240" height="240" rx="55" fill="url(#tile)"/>
+ <path d="M78 48h74l35 35v111a14 14 0 0 1-14 14H78a14 14 0 0 1-14-14V62a14 14 0 0 1 14-14Z" fill="#f7f9ff"/>
+ <path d="M152 48v27a8 8 0 0 0 8 8h27Z" fill="#aabaff"/>
+ <path d="M88 164v-52h10l27 34v-34h11v52h-10l-27-34v34Z" fill="#394dbc"/>
+ <path d="M158 120v37m-11-11 11 11 11-11" fill="none" stroke="#394dbc" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

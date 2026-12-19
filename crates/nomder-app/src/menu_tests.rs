@@ -1,0 +1,316 @@
+use crate::{
+    app,
+    workspace::{Close, Mode, State},
+};
+use rune::{Env, FileDialogKind, Key, KeyEvent, PathAction, PathRequest, Runtime};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static SEQ: AtomicU64 = AtomicU64::new(0);
+pub(super) struct Fixture(pub(super) PathBuf);
+impl Fixture {
+    pub(super) fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "nomder-menu-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&p).unwrap();
+        Self(p.canonicalize().unwrap())
+    }
+    pub(super) fn file(&self, name: &str, text: &str) -> PathBuf {
+        let p = self.0.join(name);
+        fs::write(&p, text).unwrap();
+        p
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn runtime(paths: &[PathBuf]) -> Runtime<State> {
+    let mut rt = app::build()
+        .with_state(State::default())
+        .headless_runtime((957., 522.), Env::new(false, 1.0));
+    rt.update(|s, _| s.open(paths));
+    rt.frame(0.0);
+    rt
+}
+pub(super) fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+pub(super) fn more(rt: &mut Runtime<State>, item: &str) {
+    rt.click("more");
+    settle(rt);
+    assert!(rt.state.menu, "⋮ did not open");
+    rt.click(item);
+    settle(rt);
+}
+fn context(rt: &mut Runtime<State>, id: u64, item: &str) {
+    let (x, y) = rt
+        .find(&format!("select-{id}"))
+        .expect("tab must be visible");
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    settle(rt);
+    assert_eq!(rt.state.tab_context.map(|(id, _)| id), Some(id));
+    rt.click(item);
+    settle(rt);
+}
+pub(super) fn key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent::from(key));
+    rt.frame(1.0 / 60.0);
+}
+pub(super) fn edit(rt: &mut Runtime<State>, letter: &str) {
+    rt.click("mode-editor");
+    settle(rt);
+    key(rt, Key::Text(letter.into()));
+    assert!(
+        rt.state.docs[rt.state.active].dirty(),
+        "editing did not reach selected tab"
+    );
+}
+pub(super) fn active_path(rt: &Runtime<State>) -> Option<&Path> {
+    rt.state.docs[rt.state.active].path.as_deref()
+}
+pub(super) fn open_ids(rt: &Runtime<State>) -> Vec<u64> {
+    rt.state.docs.iter().map(|d| d.id).collect()
+}
+
+#[test]
+fn more_open_selects_files_and_cancel_does_not_add_tab() {
+    let f = Fixture::new();
+    let a = f.file("中文 A.md", "# Alpha");
+    let b = f.file("B.md", "# Beta");
+    let mut rt = runtime(&[]);
+    more(&mut rt, "open");
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
+    assert!(rt.file_dialog_multiple());
+    rt.resolve_file_dialog_files(Some(vec![a, b.clone()]))
+        .unwrap();
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), vec![0, 1, 2]);
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+    more(&mut rt, "open");
+    rt.resolve_file_dialog_files(None).unwrap();
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), vec![0, 1, 2]);
+}
+#[test]
+fn more_new_creates_a_focused_empty_tab() {
+    let mut rt = runtime(&[]);
+    more(&mut rt, "new");
+    assert_eq!(open_ids(&rt), vec![0, 1]);
+    assert_eq!(rt.state.docs[1].mode, Mode::Editor);
+    assert!(rt.state.docs[1].edit.text.is_empty());
+    assert!(rt.state.docs[1].edit.focused);
+}
+#[test]
+fn more_save_writes_modified_file_and_not_other_document() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Alpha");
+    let b = f.file("B.md", "# Beta");
+    let mut rt = runtime(&[a.clone(), b.clone()]);
+    edit(&mut rt, "X");
+    let expected = rt.state.docs[2].edit.text.clone();
+    assert_eq!(fs::read_to_string(&b).unwrap(), "# Beta");
+    more(&mut rt, "save");
+    assert_eq!(fs::read_to_string(&b).unwrap(), expected);
+    assert_eq!(fs::read_to_string(a).unwrap(), "# Alpha");
+    assert!(!rt.state.docs[2].dirty());
+    assert!(rt.state.status.is_empty());
+}
+#[test]
+fn more_save_as_creates_copy_without_clobbering_existing_file() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Alpha");
+    let existing = f.file("Exists.md", "# Existing");
+    let mut rt = runtime(std::slice::from_ref(&a));
+    edit(&mut rt, "Z");
+    let expected = rt.state.docs[1].edit.text.clone();
+    more(&mut rt, "save-as");
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Save);
+    rt.resolve_file_dialog(Some(existing.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(fs::read_to_string(existing).unwrap(), "# Existing");
+    assert!(rt.state.docs[1].dirty());
+    more(&mut rt, "save-as");
+    rt.resolve_file_dialog(Some(f.0.join("副本"))).unwrap();
+    settle(&mut rt);
+    let copy = f.0.join("副本.md");
+    assert_eq!(fs::read_to_string(&copy).unwrap(), expected);
+    assert_eq!(fs::read_to_string(a).unwrap(), "# Alpha");
+    assert_eq!(active_path(&rt), Some(copy.as_path()));
+    assert!(!rt.state.docs[1].dirty());
+}
+#[test]
+fn more_find_shows_and_focuses_rendered_search_from_editor() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Title\n\nNeedle and another Needle");
+    let mut rt = runtime(&[a]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    more(&mut rt, "show-find");
+    assert!(rt.state.find_open);
+    assert_eq!(rt.state.docs[1].mode, Mode::Split);
+    assert!(rt.state.query.focused);
+    key(&mut rt, Key::Text("Needle".into()));
+    assert_eq!(rt.state.query.text, "Needle");
+    assert_eq!(
+        rune_kit::markdown::find(
+            &rt.state.docs[1].edit.text,
+            &rt.state.query.text,
+            rune_kit::markdown::Case::Insensitive
+        )
+        .len(),
+        2
+    );
+}
+#[test]
+fn more_outline_toggles_and_heading_is_clickable() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Title\n\n## Child");
+    let mut rt = runtime(&[a]);
+    more(&mut rt, "outline");
+    assert!(rt.state.outline);
+    assert!(rt.find("toc-1-1").is_some());
+    rt.click("toc-1-1");
+    more(&mut rt, "outline");
+    assert!(!rt.state.outline);
+    assert!(rt.find("toc-1-1").is_none());
+}
+#[test]
+fn more_reload_reads_external_edit_and_is_disabled_on_dirty_tab() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Before");
+    let mut rt = runtime(std::slice::from_ref(&a));
+    rt.click("more");
+    settle(&mut rt);
+    fs::write(&a, "# After").unwrap();
+    assert_eq!(
+        rt.state.docs[1].edit.text, "# Before",
+        "test requires pre-reload state"
+    );
+    rt.click("reload");
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].edit.text, "# After");
+    edit(&mut rt, "X");
+    let draft = rt.state.docs[1].edit.text.clone();
+    rt.click("more");
+    settle(&mut rt);
+    fs::write(&a, "# External changes").unwrap();
+    if let Some((x, y)) = rt.find("reload") {
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+    }
+    assert_eq!(rt.state.docs[1].edit.text, draft);
+    assert_eq!(fs::read_to_string(a).unwrap(), "# External changes");
+}
+#[test]
+fn more_theme_switches_both_ways() {
+    let mut rt = runtime(&[]);
+    assert!(!rt.state.dark);
+    more(&mut rt, "theme");
+    assert!(rt.state.dark);
+    more(&mut rt, "theme");
+    assert!(!rt.state.dark);
+}
+fn deliver_host_quit(rt: &mut Runtime<State>) {
+    let pending = rt.core_mut().take_quit_consent();
+    assert!(pending.is_some(), "Exit menu did not issue a quit request");
+    // The production menu always requests the user-initiated exit path.
+    rt.request_quit(rune::QuitReason::User);
+}
+#[test]
+fn more_exit_accepts_clean_quit_and_guards_dirty_quit() {
+    let mut clean = runtime(&[]);
+    more(&mut clean, "exit");
+    // The in-process runtime yields a quit request; the host consumes it.
+    deliver_host_quit(&mut clean);
+    assert!(clean.quitted());
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Alpha");
+    let mut dirty = runtime(std::slice::from_ref(&a));
+    edit(&mut dirty, "X");
+    more(&mut dirty, "exit");
+    deliver_host_quit(&mut dirty);
+    assert!(!dirty.quitted());
+    assert!(matches!(dirty.state.pending_close, Some(Close::Window)));
+    dirty.click("keep-editing");
+    settle(&mut dirty);
+    assert!(!dirty.quitted());
+    assert!(dirty.state.docs[1].dirty());
+    assert_eq!(fs::read_to_string(a).unwrap(), "# Alpha");
+}
+#[test]
+fn tab_close_applies_to_right_clicked_tab_not_current() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a, b.clone()]);
+    context(&mut rt, 1, "tab-close");
+    assert_eq!(open_ids(&rt), vec![0, 2]);
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+}
+#[test]
+fn tab_close_others_preserves_target_and_dirty_tab() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let c = f.file("C.md", "# C");
+    let mut rt = runtime(&[a, b, c]);
+    rt.click("select-2");
+    edit(&mut rt, "X");
+    context(&mut rt, 1, "tab-close-others");
+    assert_eq!(open_ids(&rt), vec![1, 2]);
+    assert!(rt.state.docs[1].dirty());
+    assert!(rt.state.status.contains("Kept 1"));
+}
+#[test]
+fn tab_close_right_does_not_close_left_or_dirty_tab() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let c = f.file("C.md", "# C");
+    let mut rt = runtime(&[a, b, c]);
+    edit(&mut rt, "X");
+    context(&mut rt, 1, "tab-close-right");
+    assert_eq!(open_ids(&rt), vec![0, 1, 3]);
+    assert!(rt.state.docs[2].dirty());
+}
+#[test]
+fn tab_copy_path_writes_the_right_clicked_file_to_clipboard() {
+    let f = Fixture::new();
+    let a = f.file("中文 A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a.clone(), b.clone()]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    context(&mut rt, 1, "tab-copy-path");
+    assert_eq!(board.content().unwrap().text(), a.to_string_lossy());
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+}
+#[test]
+fn tab_reveal_requests_the_right_clicked_file_from_host() {
+    let f = Fixture::new();
+    let a = f.file("中文 A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a.clone(), b.clone()]);
+    context(&mut rt, 1, "tab-reveal");
+    assert_eq!(
+        rt.take_path_requests(),
+        vec![PathRequest {
+            path: a,
+            action: PathAction::Reveal
+        }]
+    );
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+}

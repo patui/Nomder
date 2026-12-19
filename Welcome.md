@@ -28,7 +28,7 @@ fn main() {
 | :--- | :--- |
 | Markdown | Native |
 | Code | Syntax highlighted |
-| Documents | Read only |
+| Documents | Edit, split or preview |
 
 ## Mermaid
 

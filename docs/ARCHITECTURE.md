@@ -1,0 +1,76 @@
+# Nomder architecture
+
+Nomder is a native Markdown workspace. This layout is the implementation,
+not a proposed future refactor.
+
+```text
+Nomder/
+├── Cargo.toml                  # Defines the two-crate workspace
+├── crates/
+│   ├── nomder-core/           # Markdown and filesystem policies; no UI runtime
+│   │   └── src/
+│   │       ├── files.rs       # UTF-8, safe saves, file conflicts and image-path validation
+│   │       └── outline.rs     # Parsed headings and source offsets
+│   └── nomder-app/            # The Rune desktop executable
+│       └── src/
+│           ├── app.rs         # Desktop lifecycle, platform events and shortcut routing
+│           ├── workspace/     # Open tabs, document buffers, modes and file commands
+│           └── ui/            # Chrome, editor, rendered preview, panels and palette
+├── assets/                    # Nomder SVG, PNG and ICO
+├── docs/
+└── tests/                     # UI replay scripts and Markdown fixtures
+```
+
+## Dependency direction
+
+The desktop composition and widgets call the workspace's commands. The
+workspace calls the core's file and parser APIs. The core knows nothing about
+Rune, windows, menus, callbacks, active tabs or application state. It can be
+tested independently via `cargo test -p nomder-core --locked`.
+
+- **Core** owns document content and resource boundaries at the I/O interface:
+  decoding, BOM, disk baselines, replacement, Markdown heading offsets, and
+  confinement of image paths. It has no renderer or native dialog policy.
+- **Workspace** owns one editable source buffer plus a saved baseline per tab.
+  It routes commands to the correct stable tab ID; a dialog result must not
+  accidentally apply to a different tab after a switch. Mode and split ratio
+  are per tab. UI adapters receive the same buffer in all three modes.
+- **UI** owns layout, typography, icons and interaction widgets. No UI widget
+  writes documents directly. Buttons, menu items and shortcuts funnel to the
+  same workspace actions. Markdown rendering uses Rune Kit; do not fork it
+  just to move chrome or retune typography.
+- **Host** starts the desktop runtime, handles native lifecycle/events,
+  initializes the image/math workers and wires OS close/quit to the workspace.
+
+## Editing and disk invariants
+
+- Unsaved content is not auto-written. Clean files may reload after external
+  edits; dirty files keep the draft. Saving checks the disk contents and BOM
+  against the loaded baseline, including when timestamp metadata is unchanged.
+- Existing files are written to a same-directory temporary file and replaced
+  only after it has been flushed and the final baseline checked. This is not
+  a cross-process file-lock protocol. Save As creates a new filename without
+  overwriting an existing file; on a filesystem without hard-link support,
+  it currently reports failure and retains the draft.
+- Closing a dirty tab or exiting with dirty tabs requires an explicit discard
+  decision. Batch close skips dirty tabs and reports that they were kept.
+- Only local images within the canonical document directory are permitted.
+  The preview does not auto-fetch remote resources. Only clicked HTTP(S)
+  links are handed to the system browser.
+- Automated tests cover both file rules and the shipped UI entry point.
+  Headless tests do not stand in for native ARM64, Windows filename/IME,
+  OS toolkit integration, or real large-file performance tests.
+
+## Where future work belongs
+
+| Change | Owner |
+| --- | --- |
+| Rendering or tab visuals | `ui/` |
+| Key dispatch or platform lifecycle | `app.rs` |
+| Tab reorder, restore, drafts or command semantics | `workspace/` |
+| Parsing, save correctness, new document formats | `nomder-core` |
+| Installer icons/file associations | platform packaging, not the renderer |
+
+Add new modules at these boundaries instead of giving the core access to UI
+state. Introduce another crate only for an independently testable dependency
+boundary, not for every feature.

@@ -1,6 +1,7 @@
 [
-  {"t":0.1, "type":"tap", "key":"theme"},
-  {"t":0.3, "type":"tap", "key":"find"},
-  {"t":0.4, "type":"type", "text":"Markdown", "every":0.04},
-  {"t":1.0, "type":"tap", "key":"next"}
+  {"t":0.1,"type":"tap","key":"more"},
+  {"t":0.45,"type":"tap","key":"theme"},
+  {"t":0.8,"type":"key","name":"f","cmd":true},
+  {"t":1.0,"type":"type","text":"Markdown","every":0.04},
+  {"t":1.65,"type":"tap","key":"next"}
 ]

@@ -1,0 +1,17 @@
+[
+  {"t":0.1,"type":"tap","key":"mode-editor"},
+  {"t":0.35,"type":"key","name":"a","cmd":true},
+  {"t":0.5,"type":"type","text":"# Edited live-verified","every":0.004},
+  {"t":0.65,"type":"key","name":"Enter"},
+  {"t":0.82,"type":"type","text":"Draft body.","every":0.004},
+  {"t":1.0,"type":"tap","key":"mode-split"},
+  {"t":1.2,"type":"tap","key":"select-0"},
+  {"t":1.45,"type":"tap","key":"select-1"},
+  {"t":1.7,"type":"tap","key":"close-1"},
+  {"t":1.9,"type":"tap","key":"keep-editing"},
+  {"t":2.1,"close_request":true},
+  {"t":2.3,"type":"tap","key":"keep-editing"},
+  {"t":2.5,"type":"key","name":"s","cmd":true},
+  {"t":2.75,"type":"tap","key":"mode-preview"},
+  {"t":3.0,"type":"pointer-leave"}
+]

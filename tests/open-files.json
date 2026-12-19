@@ -1,4 +1,6 @@
 [
-  {"t":0.1,"type":"tap","key":"open"},
-  {"t":0.25,"type":"file-dialog","paths":["Welcome.md","tests/reading.md"]}
+  {"t":0.1,"type":"tap","key":"more"},
+  {"t":0.45,"type":"tap","key":"open"},
+  {"t":0.65,"type":"file-dialog","paths":["TEST_REPORT.md","tests/reading.md"]},
+  {"t":0.9,"type":"pointer-leave"}
 ]

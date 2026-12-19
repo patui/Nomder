@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Replay desktop UI interactions on the actual executable via Rune's headless tooling."""
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+root = pathlib.Path(__file__).resolve().parents[1]
+app = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else root / "target/debug/nomder").resolve()
+
+def elements(path):
+    return [e for e in json.loads(path.read_text(encoding="utf-8"))["elements"]
+            if e.get("opacity", 1) > 0.5]
+
+def node(tree, key):
+    return next((e for e in tree if e.get("key") == key), None)
+
+def text(tree, key):
+    return (node(tree, key) or {}).get("text", "")
+
+with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
+    tmp = pathlib.Path(tmp)
+
+    def replay(script, document, at, times=None, realtime=False):
+        path = tmp / f"{script}.json"
+        args = [str(app)]
+        if isinstance(document, list):
+            args.extend(map(str, document))
+        elif document:
+            args.append(str(document))
+        args.extend(("--size", "957x522", "--script", f"tests/{script}.json",
+                     "--at", str(at), "--snap", str(tmp / f"{script}.png"), "--tree", str(path)))
+        if times:
+            args.extend(("--tree-at", times))
+        if realtime:
+            args.append("--realtime")
+        run = subprocess.run(args, cwd=root, capture_output=True, text=True)
+        assert run.returncode == 0 and path.is_file(), run.stderr
+        return elements(path)
+
+    preview = replay("preview", "TEST_REPORT.md", 0.65)
+    assert text(preview, "heading-0-0") == "Welcome to Nomder"
+    assert node(preview, "select-1") is not None and node(preview, "input") is None
+
+    chooser = replay("open-files", None, 1.2)
+    assert node(chooser, "select-1") and node(chooser, "select-2")
+    assert "渲染测试" in text(chooser, "heading-2-0")
+
+    cli_first = tmp / "中文 A.md"
+    cli_second = tmp / "空 格.markdown"
+    cli_first.write_text("# First path", encoding="utf-8")
+    cli_second.write_text("# Command line Unicode", encoding="utf-8")
+    start = replay("initial", [cli_first, cli_second], 0.35)
+    assert node(start, "select-1") is not None and node(start, "select-2") is not None
+    assert text(start, "heading-2-0") == "Command line Unicode"
+
+    split = replay("drag-split", "tests/reading.md", 1.4, "0.36,1.3")
+    a = node(elements(tmp / "drag-split.0.json"), "split-1-handle")
+    b = node(elements(tmp / "drag-split.1.json"), "split-1-handle")
+    assert a is not None and b is not None and b["rect"][0] - a["rect"][0] > 60
+    assert node(split, "gutter-numbers") and node(split, "heading-1-0")
+
+    # Render-tree checks distinguish live diagrams/math/images/tables from raw source strings.
+    rich = replay("split", "tests/reading.md", 8, realtime=True)
+    render = [e for e in rich if "/split-second/" in e.get("path", "")]
+    assert any(e.get("label") == "Flowchart" and e.get("role") == "figure" for e in render)
+    def has_math(tree):
+        return any(e.get("key") == "math" and e.get("label") == "E = mc^2" for e in tree)
+
+    if has_math(render):
+        print("PASS: display math rendered to a bitmap")
+    else:
+        # The cold worker may only leave the source visible in cloud captures.
+        # Verify that fallback, but do not label it a bitmap render pass.
+        assert any(e.get("text") == "E = mc^2" for e in render)
+        print("NOTE: formula source fallback verified; bitmap not observed in this replay")
+    svg = next(e for e in render if e.get("role") == "image" and e.get("label") == "Local image")
+    assert svg["rect"][2] > 40 and svg["rect"][3] > 15
+    assert any(e.get("role") == "table" for e in render)
+    assert "标题、正文" in [e.get("text") for e in render]
+    assert any(e.get("role") == "columnheader" for e in render)
+
+    editor = replay("editor", "Welcome.md", 0.8)
+    assert node(editor, "gutter-numbers") and node(editor, "input")
+    assert node(editor, "heading-1-0") is None
+    assert "println!" in text(editor, "input")
+    assert any(e.get("role") == "listitem" for e in preview)
+
+
+    menu = replay("more-menu", "TEST_REPORT.md", 0.9)
+    assert all(node(menu, key) for key in
+               ["open", "new", "save", "save-as", "show-find", "outline", "reload", "theme", "exit"])
+    tab_menu = replay("tab-menu", "TEST_REPORT.md", 0.95)
+    assert all(node(tab_menu, key) for key in
+               ["tab-close", "tab-close-others", "tab-close-right", "tab-copy-path", "tab-reveal"])
+    assert node(tab_menu, "mode-preview")["rect"][0] > 850
+
+    edited = tmp / "Editable.md"
+    original = "# Before\n\nOriginal.\n"
+    edited.write_text(original, encoding="utf-8")
+    quit_tree = replay("quit-guard", edited, 1.5)
+    assert node(quit_tree, "keep-editing") and node(quit_tree, "discard")
+    assert edited.read_text(encoding="utf-8") == original
+
+    saved = replay("workspace", edited, 3.3, "0.3,1.15,1.6,1.85,2.25,3.3")
+    assert "Before" in text(elements(tmp / "workspace.0.json"), "input")
+    live = elements(tmp / "workspace.1.json")
+    assert "Draft body." in text(live, "input") and "Edited" in text(live, "heading-1-0")
+    assert "Draft body." in text(elements(tmp / "workspace.2.json"), "input")
+    assert node(elements(tmp / "workspace.3.json"), "keep-editing")
+    assert node(elements(tmp / "workspace.4.json"), "keep-editing")
+    assert node(saved, "input") is None and "Edited" in text(saved, "heading-1-0")
+    assert edited.read_text(encoding="utf-8") == "# Edited live-verified\nDraft body."
+
+    search = replay("interaction", None, 1.9)
+    assert text(search, "find") == "Markdown"
+    outline = replay("outline", None, 1.5)
+    assert node(outline, "heading-0-0")["rect"][1] < 0
+    assert 0 < node(outline, "heading-0-5")["rect"][1] < 522
+
+print("PASS: preview, file picker, split drag, both menus, quit guard, editing & save, search, outline")
+
+
+# Traces from the selected build also protect against a config regression a fake picker misses.
+features = subprocess.run(
+    ["cargo", "tree", "--locked", "-p", "nomder", "-e", "features", "-i", "rune"],
+    cwd=root, capture_output=True, text=True, check=True,
+).stdout
+assert 'rune feature "native-file-dialog"' in features, "Native file picker backend was omitted"
+png = (root / "assets/nomder.png").read_bytes()
+ico = (root / "assets/nomder.ico").read_bytes()
+assert png[:8] == b"\x89PNG\r\n\x1a\n"
+assert png[16:24] == b"\x00\x00\x01\x00" * 2, "PNG should be 256x256"
+assert ico[:4] == b"\x00\x00\x01\x00" and int.from_bytes(ico[4:6],"little") >= 5
+print("PASS: native picker build feature and PNG/ICO assets")

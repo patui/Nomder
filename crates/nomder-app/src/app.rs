@@ -1,0 +1,130 @@
+use crate::{
+    ui::{
+        panels::{find_step, reveal_find},
+        view,
+    },
+    workspace::{Close, Document, State, commands::open_dialog},
+};
+use nomder_core::files::markdown_path;
+use rune::{App, AppSpec, CloseResponse, QuitResponse, TextEdit, Tx};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+fn setup(s: &mut State, wake: rune::Waker) {
+    s.math.set_waker(wake.clone());
+    s.images = Some(std::rc::Rc::new(rune::ImageCache::new(wake)));
+}
+fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
+    tx.wake_after(Duration::from_secs(1));
+    let mut changed = s.math.changed();
+    let ready = s
+        .image_handles
+        .borrow()
+        .values()
+        .filter(|i| i.is_ready())
+        .count();
+    if ready != s.images_ready {
+        s.images_ready = ready;
+        changed = true;
+    }
+    if s.last_query != s.query.text {
+        s.last_query = s.query.text.clone();
+        s.search_index = None;
+    }
+    if s.last_check.elapsed() >= Duration::from_secs(1) {
+        s.last_check = Instant::now();
+        changed |= s.refresh(false);
+    }
+    changed
+}
+fn init() -> State {
+    let mut s = State::default();
+    let paths: Vec<_> = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file() && markdown_path(p))
+        .collect();
+    s.open(&paths);
+    s
+}
+fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == rune::Key::Tab && ev.mods.ctrl {
+        s.cycle_tab(ev.mods.shift, tx);
+        true
+    } else if ev.key == rune::Key::Escape
+        && (s.menu || s.tab_context.is_some() || s.find_open || s.pending_close.is_some())
+    {
+        if s.pending_close.take().is_some() {
+            tx.cancel_quit();
+        } else {
+            s.menu = false;
+            s.tab_context = None;
+            s.find_open = false;
+            s.query = TextEdit::new("");
+        }
+        true
+    } else if ev.is_command('o') {
+        open_dialog(s, tx);
+        true
+    } else if ev.is_command('f') {
+        reveal_find(s, tx);
+        true
+    } else if ev.is_command('w') {
+        s.request_close(s.active);
+        true
+    } else if ev.is_command('s') {
+        s.save(tx, ev.mods.shift);
+        true
+    } else if ev.is_command('n') {
+        s.new_tab(tx);
+        true
+    } else if ev.is_command('r') {
+        s.refresh(true);
+        true
+    } else if ev.key == rune::Key::Function(3) {
+        find_step(s, tx, !ev.mods.shift);
+        true
+    } else {
+        false
+    }
+}
+pub(crate) fn run() {
+    if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/nomder.png").as_slice()) {
+        eprintln!("{e}");
+    }
+    build().run();
+}
+
+pub(crate) fn build() -> App<State> {
+    let spec = AppSpec {
+        min_size: Some((580.0, 400.0)),
+        setup: Some(setup),
+        poll: Some(poll),
+        on_key: Some(keyboard),
+        scenes: &[("dark", |s| s.dark = true)],
+        ..AppSpec::new("Nomder", (1100.0, 780.0), init, view)
+    };
+    App::new(spec)
+        .on_open_files(|s, files, tx| {
+            s.open(files);
+            tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
+        })
+        .on_close_request(|s, _| {
+            if s.docs.iter().any(Document::dirty) {
+                s.pending_close = Some(Close::Window);
+                CloseResponse::Defer
+            } else {
+                CloseResponse::Close
+            }
+        })
+        .on_quit_request(|s, _| {
+            if s.docs.iter().any(Document::dirty) {
+                s.pending_close = Some(Close::Window);
+                QuitResponse::Defer
+            } else {
+                QuitResponse::Quit
+            }
+        })
+}

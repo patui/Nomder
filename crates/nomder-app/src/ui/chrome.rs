@@ -1,0 +1,356 @@
+use super::{
+    controls::button,
+    panels::reveal_find,
+    theme::{Palette, rgb},
+};
+use crate::workspace::{Mode, State, commands::open_dialog};
+use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text, tok};
+use rune_kit::{Kit, Menu, MenuItem, Placement};
+
+static EDIT_ICON: Icon = Icon {
+    name: "nomder-edit",
+    view: 24.,
+    body: r#"<path d="M4 4h16M4 8h16M4 12h16M4 16h16M4 20h16" fill="none" stroke="currentColor" stroke-width="1.6"/>"#,
+};
+static SPLIT_ICON: Icon = Icon {
+    name: "nomder-split",
+    view: 24.,
+    body: r#"<path d="M2 4h8M2 8h8M2 12h8M2 16h8M2 20h8" stroke="currentColor" stroke-width="1.6"/><rect x="13.5" y="3.2" width="9" height="17.6" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/>"#,
+};
+static PREVIEW_ICON: Icon = Icon {
+    name: "nomder-preview",
+    view: 24.,
+    body: r#"<rect x="3.2" y="3.2" width="17.6" height="17.6" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m4 15 4-4 10 9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="15.5" cy="8.5" r="2" fill="none" stroke="currentColor" stroke-width="1.4"/>"#,
+};
+static MORE_ICON: Icon = Icon {
+    name: "nomder-more",
+    view: 24.,
+    body: r#"<path d="M12 3.5h.01M12 12h.01M12 20.5h.01" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>"#,
+};
+static CLOSE_ICON: Icon = Icon {
+    name: "nomder-close",
+    view: 24.,
+    body: r#"<path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+static MARKDOWN_ICON: Icon = Icon {
+    name: "nomder-md-file",
+    view: 24.,
+    body: r#"<path d="M2 17V7h2.6l3.1 4 3.1-4h2.6v10h-2.6v-6.1l-3.1 3.8-3.1-3.8V17H2zM18.4 7h1.8v7.2l2.1-2.1 1.2 1.3-4.2 4.1-4.2-4.1 1.2-1.3 2.1 2.1z"/>"#,
+};
+
+fn icon_button(
+    key: &str,
+    label: &str,
+    symbol: &'static Icon,
+    color: Color,
+    active: bool,
+    dark: bool,
+    f: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let t = tok::theme(dark);
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w(if key.starts_with("close-") { 20. } else { 23. })
+        .h(23.)
+        .items_center()
+        .justify_center()
+        .radius(5.)
+        .fill(if active {
+            if dark {
+                rgb(67, 69, 75)
+            } else {
+                rgb(224, 224, 224)
+            }
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(t.hover)
+        .press(t.press)
+        .child(icon(symbol, if key.starts_with("close-") { 13. } else { 15. }).color(color))
+        .on_press(f)
+}
+
+fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
+    fn action(id: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> MenuItem {
+        MenuItem::new(title)
+            .key(id)
+            .on_select_tx(move |s: &mut State, tx| {
+                s.menu = false;
+                f(s, tx);
+            })
+    }
+    let d = &s.docs[s.active];
+    let modifier = if cfg!(target_os = "macos") {
+        "⌘"
+    } else {
+        "Ctrl+"
+    };
+    let trigger = icon_button(
+        "more",
+        "More actions",
+        &MORE_ICON,
+        chrome,
+        s.menu,
+        s.dark,
+        |s, _| {
+            s.tab_context = None;
+            s.menu = !s.menu;
+        },
+    );
+    Menu::new("document-actions")
+        .trigger(trigger)
+        .label("Document actions")
+        .placement(Placement::BottomEnd)
+        .gutter(5.)
+        .min_width(225.)
+        .item(action("open", "Open…", open_dialog).shortcut(format!("{modifier}O")))
+        .item(action("new", "New Tab", State::new_tab).shortcut(format!("{modifier}N")))
+        .item(
+            action("save", "Save", |s, tx| s.save(tx, false))
+                .disabled(!d.dirty())
+                .shortcut(format!("{modifier}S")),
+        )
+        .item(
+            action("save-as", "Save As…", |s, tx| s.save(tx, true))
+                .shortcut(format!("{modifier}Shift+S")),
+        )
+        .separator()
+        .item(action("show-find", "Find…", reveal_find).shortcut(format!("{modifier}F")))
+        .item(
+            action("outline", "Show Outline", |s, tx| {
+                s.outline = !s.outline;
+                if s.outline && !s.docs[s.active].mode.preview() {
+                    s.set_mode(Mode::Split, tx);
+                }
+            })
+            .checked(s.outline),
+        )
+        .item(
+            action("reload", "Reload from Disk", |s, _| {
+                s.refresh(true);
+            })
+            .shortcut(format!("{modifier}R"))
+            .disabled(d.path.is_none() || d.dirty()),
+        )
+        .item(action(
+            "theme",
+            if s.dark {
+                "Switch to Light Theme"
+            } else {
+                "Switch to Dark Theme"
+            },
+            |s, _| s.dark = !s.dark,
+        ))
+        .separator()
+        .item(action("exit", "Exit Nomder", |_, tx| tx.request_quit()))
+        .open(s.menu)
+        .on_close(|s: &mut State| s.menu = false)
+        .build(k, overlays)
+}
+
+fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
+    let Some((id, point)) = s.tab_context else {
+        return el().size(0., 0.);
+    };
+    let Some(i) = s.docs.iter().position(|d| d.id == id) else {
+        return el().size(0., 0.);
+    };
+    let action = |key: &str, title: &str, kind: u8| {
+        MenuItem::new(title)
+            .key(key)
+            .on_select_tx(move |s: &mut State, tx| {
+                s.tab_context = None;
+                let Some(i) = s.docs.iter().position(|d| d.id == id) else {
+                    return;
+                };
+                match kind {
+                    0 => s.request_close(i),
+                    1 => s.close_group(i, false),
+                    2 => s.close_group(i, true),
+                    3 => {
+                        if let Some(path) = &s.docs[i].path {
+                            tx.copy(path.to_string_lossy().into_owned());
+                        }
+                    }
+                    4 => {
+                        if let Some(path) = &s.docs[i].path {
+                            if let Err(e) = tx.reveal_path(path) {
+                                s.status = e.to_string();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            })
+    };
+    rune_kit::context_menu("tab-actions", el().size(0., 0.), Some(point))
+        .label("Tab actions")
+        .min_width(210.)
+        .item(action("tab-close", "Close Tab", 0))
+        .item(action("tab-close-others", "Close Other Tabs", 1).disabled(s.docs.len() == 1))
+        .item(
+            action("tab-close-right", "Close Tabs to the Right", 2).disabled(i + 1 == s.docs.len()),
+        )
+        .separator()
+        .item(action("tab-copy-path", "Copy File Path", 3).disabled(s.docs[i].path.is_none()))
+        .item(action("tab-reveal", "Show in File Manager", 4).disabled(s.docs[i].path.is_none()))
+        .on_close(|s: &mut State| s.tab_context = None)
+        .build(k, overlays)
+}
+
+pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -> El {
+    let t = tok::theme(s.dark);
+    let d = &s.docs[s.active];
+    let chrome = p.chrome;
+    let divider = p.divider;
+    let top = p.top;
+    let tabs = el()
+        .key("tabs-scroll")
+        .grow(1.)
+        .min_w(0.)
+        .h(44.)
+        .scroll_x()
+        .scroll_x_wheel(true)
+        .child(
+            row()
+                .h(44.)
+                .items_center()
+                .children(s.docs.iter().enumerate().map(|(i, d)| {
+                    let selected = s.active == i;
+                    let file_accent = if selected {
+                        rgb(53, 112, 238)
+                    } else {
+                        rgb(96, 144, 246)
+                    };
+                    let title = d.title();
+                    let label = if title.chars().count() > 29 {
+                        format!("{}…", title.chars().take(28).collect::<String>())
+                    } else {
+                        title.clone()
+                    };
+                    let id = d.id;
+                    col()
+                        .key(format!("tab-{}", d.id))
+                        .on_secondary_press(move |s: &mut State, p, _| {
+                            s.menu = false;
+                            s.tab_context = Some((id, p));
+                        })
+                        .h(44.)
+                        .child(
+                            row()
+                                .h(40.)
+                                .pt(5.)
+                                .items_center()
+                                .px(11.)
+                                .gap(4.)
+                                .child(
+                                    row()
+                                        .key(format!("select-{}", d.id))
+                                        .role("tab")
+                                        .label(title)
+                                        .focusable(true)
+                                        .h(28.)
+                                        .items_center()
+                                        .gap(5.)
+                                        .cursor(Cursor::Pointer)
+                                        .hover(t.hover)
+                                        .radius(4.)
+                                        .child(icon(&MARKDOWN_ICON, 17.).color(file_accent))
+                                        .child(text(label).font(TextStyle::new(13.0, 400.)).color(
+                                            if selected && !s.dark {
+                                                rgb(10, 10, 10)
+                                            } else {
+                                                t.text
+                                            },
+                                        ))
+                                        .on_press(move |s: &mut State| {
+                                            s.active = i;
+                                            s.search_index = None;
+                                            s.status.clear();
+                                        }),
+                                )
+                                .child(if d.dirty() || selected {
+                                    if d.dirty() {
+                                        button(
+                                            format!("close-{}", d.id),
+                                            "●",
+                                            s.dark,
+                                            move |s, _| s.request_close(i),
+                                        )
+                                    } else {
+                                        icon_button(
+                                            &format!("close-{}", d.id),
+                                            "Close tab",
+                                            &CLOSE_ICON,
+                                            chrome,
+                                            false,
+                                            s.dark,
+                                            move |s, _| s.request_close(i),
+                                        )
+                                    }
+                                } else {
+                                    el().w(12.)
+                                }),
+                        )
+                        .child(el().w_full().h(4.).radius(3.).fill(if selected {
+                            if s.dark {
+                                rgb(94, 110, 143)
+                            } else {
+                                rgb(164, 170, 186)
+                            }
+                        } else {
+                            Color::TRANSPARENT
+                        }))
+                })),
+        );
+    let context_anchor = tab_context_menu(s, k, overlays);
+    let toolbar = row()
+        .h(44.)
+        .items_center()
+        .gap(4.)
+        .px(8.)
+        .child(icon_button(
+            "mode-editor",
+            "Editor only",
+            &EDIT_ICON,
+            chrome,
+            d.mode == Mode::Editor,
+            s.dark,
+            |s, tx| s.set_mode(Mode::Editor, tx),
+        ))
+        .child(icon_button(
+            "mode-split",
+            "Editor and Preview",
+            &SPLIT_ICON,
+            chrome,
+            d.mode == Mode::Split,
+            s.dark,
+            |s, tx| s.set_mode(Mode::Split, tx),
+        ))
+        .child(icon_button(
+            "mode-preview",
+            "Preview only",
+            &PREVIEW_ICON,
+            chrome,
+            d.mode == Mode::Preview,
+            s.dark,
+            |s, tx| s.set_mode(Mode::Preview, tx),
+        ))
+        .child(el().w(1.).h(21.).fill(divider))
+        .child(more_menu(s, k, chrome, overlays));
+    let bar = row()
+        .w_full()
+        .h(44.)
+        .items_center()
+        .fill(top)
+        .child(tabs)
+        .child(context_anchor)
+        .child(toolbar);
+
+    bar
+}

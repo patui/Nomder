@@ -1,0 +1,5 @@
+[
+  {"t":0.08,"type":"tap","key":"mode-split"},
+  {"t":0.42,"type":"drag","key":"split-1-handle","dx":108,"dy":0,"dur":0.33},
+  {"t":0.95,"type":"pointer-leave"}
+]
