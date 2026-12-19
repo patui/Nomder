@@ -484,14 +484,18 @@ fn file_association_settings_can_register_open_defaults_and_remove() {
             .iter()
             .any(|el| el.text.as_deref() == Some(label))
     };
-    assert!(shown(&rt, ".md    .markdown    .mdown"));
-    assert!(shown(&rt, "Not added to Open with."));
+    for extension in [".md", ".markdown", ".mdown"] {
+        assert!(shown(&rt, extension));
+    }
+    assert!(shown(&rt, "Not added to Open with"));
+    assert!(rt.find("association-unregister").is_none());
     rt.click("association-register");
     settle(&mut rt);
     assert!(shown(
         &rt,
         "Added to Open with. Your default app was not changed."
     ));
+    assert!(rt.find("association-register").is_none());
     rt.click("association-defaults");
     settle(&mut rt);
     assert!(shown(
@@ -501,7 +505,44 @@ fn file_association_settings_can_register_open_defaults_and_remove() {
     rt.click("association-unregister");
     settle(&mut rt);
     assert!(shown(&rt, "Removed Nomder's Open with registration."));
+    rt.click("association-close");
+    settle(&mut rt);
+    assert!(rt.state.association_panel.is_none());
+    more(&mut rt, "file-associations");
     key(&mut rt, Key::Escape);
     settle(&mut rt);
     assert!(rt.state.association_panel.is_none());
+}
+
+#[test]
+fn file_association_dialog_has_aligned_gutters_and_separate_footer() {
+    use nomder_core::window_geometry::MIN_SIZE;
+    let mut fills = Vec::new();
+    for dark in [false, true] {
+        let mut rt = app::build()
+            .with_state(State::default())
+            .headless_runtime(MIN_SIZE, Env::new(dark, 1.5));
+        rt.update(|s, _| s.dark = dark);
+        rt.frame(0.);
+        more(&mut rt, "file-associations");
+        let elements = rt.elements();
+        let node = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let panel = node("file-associations-dialog");
+        let card = node("association-status-card");
+        let defaults = node("association-system-section");
+        let done = node("association-close");
+        let gutter = card.rect[0] - panel.rect[0];
+        assert!(gutter >= 12., "missing body gutter: {gutter}");
+        assert!((defaults.rect[0] - card.rect[0]).abs() < 1.);
+        assert!(done.rect[1] >= defaults.rect[1] + defaults.rect[3]);
+        assert!(done.rect[0] >= panel.rect[0] + panel.rect[2] * 0.5);
+        assert!(done.rect[1] + done.rect[3] <= MIN_SIZE.1);
+        fills.push((panel.fill, card.fill));
+    }
+    assert_ne!(fills[0], fills[1], "dialog should follow the app theme");
 }
