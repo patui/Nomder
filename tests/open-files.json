@@ -1,0 +1,4 @@
+[
+  {"t":0.1,"type":"tap","key":"open"},
+  {"t":0.25,"type":"file-dialog","paths":["Welcome.md","tests/reading.md"]}
+]
