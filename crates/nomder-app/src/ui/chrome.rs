@@ -249,9 +249,12 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
         ))
         .separator()
         .item(action("tab-close", "Close Tab", 0))
-        .item(action("tab-close-others", "Close Other Tabs", 1).disabled(s.docs.len() == 1))
         .item(
-            action("tab-close-right", "Close Tabs to the Right", 2).disabled(i + 1 == s.docs.len()),
+            action("tab-close-others", "Close Other Tabs", 1).disabled(!s.can_close_group(i, false)),
+        )
+        .item(
+            action("tab-close-right", "Close Tabs to the Right", 2)
+                .disabled(!s.can_close_group(i, true)),
         )
         .separator()
         .item(action("tab-copy-path", "Copy File Path", 3).disabled(s.docs[i].path.is_none()))

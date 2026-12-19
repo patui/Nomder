@@ -226,10 +226,18 @@ impl State {
             self.persist_session();
         }
     }
+    // A pin guards against bulk actions, not an explicit close or window exit.
+    // Filter before attempting autosave: preserving the tab must not write it.
+    fn group_close_candidate(&self, selected: usize, right_only: bool, i: usize) -> bool {
+        i != selected && (!right_only || i > selected) && !self.docs[i].pinned
+    }
+    pub(crate) fn can_close_group(&self, selected: usize, right_only: bool) -> bool {
+        (0..self.docs.len()).any(|i| self.group_close_candidate(selected, right_only, i))
+    }
     pub(crate) fn close_group(&mut self, selected: usize, right_only: bool) {
         let mut skipped = 0;
         for i in (0..self.docs.len()).rev() {
-            if i == selected || (right_only && i < selected) {
+            if !self.group_close_candidate(selected, right_only, i) {
                 continue;
             }
             if self.docs[i].dirty() && !(self.autosave && self.auto_commit(i)) {

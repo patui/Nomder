@@ -342,6 +342,49 @@ fn middle_click_autosaves_named_changes_before_close() {
 }
 
 #[test]
+fn close_others_preserves_dirty_pinned_tab_and_ordinary_target() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let c = f.file("C.md", "# C");
+    let mut rt = runtime(&[a.clone(), b.clone(), c]);
+    context(&mut rt, 1, "tab-pin");
+    rt.click("select-1");
+    edit(&mut rt, "X");
+    rt.update(|s, _| {
+        s.autosave = true;
+        // Only the bulk command, not the periodic checkpoint, should be on trial.
+        s.docs[0].autosave_due =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+    });
+    rt.click("select-2");
+    settle(&mut rt);
+    context(&mut rt, 2, "tab-close-others");
+    assert_eq!(open_ids(&rt), [1, 2]);
+    assert!(rt.state.docs[0].pinned && rt.state.docs[0].dirty());
+    assert_eq!(fs::read_to_string(a).unwrap(), "# A");
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+}
+
+#[test]
+fn close_right_of_pinned_target_skips_other_pins_and_single_close_still_works() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let c = f.file("C.md", "# C");
+    let mut rt = runtime(&[a, b, c]);
+    context(&mut rt, 1, "tab-pin");
+    context(&mut rt, 2, "tab-pin");
+    context(&mut rt, 1, "tab-close-right");
+    assert_eq!(open_ids(&rt), [1, 2]);
+    assert!(rt.state.docs.iter().all(|d| d.pinned));
+    assert!(!rt.state.can_close_group(0, false));
+    assert!(!rt.state.can_close_group(0, true));
+    context(&mut rt, 1, "tab-close");
+    assert_eq!(open_ids(&rt), [2]);
+}
+
+#[test]
 fn tab_close_others_preserves_target_and_dirty_tab() {
     let f = Fixture::new();
     let a = f.file("A.md", "# A");
