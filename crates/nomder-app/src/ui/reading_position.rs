@@ -1,7 +1,7 @@
 //! Keep each mounted document's reading position without retaining its preview tree.
 use super::{preview, scroll_sync};
 use crate::workspace::{Document, PreviewLayout, ReadingSnapshot, State};
-use rune::{El, ScrollPos, ScrollSource, Tx};
+use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 
 pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout) -> El {
     view.on_unmount(move |s: &mut State, tx| {
@@ -16,6 +16,11 @@ pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout) -> El {
         let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
             return;
         };
+        if pos.offset[1] > 0.5 && pos.source != ScrollSource::None {
+            // Reading or explicitly navigating the provisional page wins over a queued bookmark.
+            d.reading_position.session = None;
+        }
+        d.apply_session_reading(pos, Some(layout), tx);
         observe(d, layout, pos, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
     })
@@ -90,4 +95,21 @@ fn observe(d: &mut Document, layout: PreviewLayout, pos: ScrollPos, tx: &mut Tx)
             },
         );
     }
+}
+
+/// Store a source byte, not the transient Rune row key or a tab ID.
+pub(crate) fn portable_anchor(d: &Document, anchor: &ScrollAnchor) -> Option<(u32, i32)> {
+    let byte = scroll_sync::block_byte(d, anchor.key())?.try_into().ok()?;
+    Some((byte, (anchor.local_offset() * 4.).round() as i32))
+}
+
+pub(crate) fn restore_anchor(d: &Document, (byte, local_q): (u32, i32)) -> Option<ScrollAnchor> {
+    let byte = byte as usize;
+    if !preview::windowed(d) || d.blocks.binary_search(&byte).is_err() {
+        return None;
+    }
+    Some(ScrollAnchor::new(
+        preview::row_key_at(d, byte)?,
+        f64::from(local_q) / 4.,
+    ))
 }

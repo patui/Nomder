@@ -141,7 +141,7 @@ fn follow_virtual(d: &Document, side: usize, pos: ScrollPos, tx: &mut Tx) {
     }
 }
 
-fn block_byte(d: &Document, key: &str) -> Option<usize> {
+pub(super) fn block_byte(d: &Document, key: &str) -> Option<usize> {
     if let Some(offset) = key.strip_prefix(&format!("scroll-block-{}-", d.id)) {
         return offset.parse().ok();
     }

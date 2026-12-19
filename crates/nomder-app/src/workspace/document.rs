@@ -75,6 +75,7 @@ impl Drop for LargeReader {
 pub(crate) struct ReadingPosition {
     pub(crate) snapshot: Option<ReadingSnapshot>,
     pub(crate) needs_restore: bool,
+    pub(crate) session: Option<nomder_core::session::Reading>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -283,6 +284,20 @@ impl Document {
             self.edit.set_caret(0);
             self.refresh_markdown();
         }
+    }
+
+    /// Mount one validated disk page without changing tab selection.
+    pub(crate) fn load_reader_page(&mut self, page: usize) -> Result<(), String> {
+        let reader = self.large.as_mut().ok_or("Not a paged document")?;
+        let range = *reader.pages.get(page).ok_or("Page does not exist")?;
+        reader.text = reader.source.read_page(range)?;
+        reader.hit = None;
+        reader.reveal_hit = false;
+        reader.find = None;
+        reader.current = page;
+        reader.jump = TextEdit::new((page + 1).to_string());
+        self.refresh_page_outline();
+        Ok(())
     }
 
     pub(crate) fn replace_disk_preserving_position(&mut self, disk: Disk) {

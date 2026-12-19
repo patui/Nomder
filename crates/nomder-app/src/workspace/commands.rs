@@ -20,17 +20,11 @@ impl State {
             self.status = format!("Choose a page between 1 and {}.", r.pages.len());
             return;
         }
-        let text = match r.source.read_page(r.pages[page - 1]) {
-            Ok(text) => text,
-            Err(error) => { self.status = error; return; }
-        };
-        r.text = text;
-        r.hit = None;
-        r.reveal_hit = false;
-        r.find = None;
-        r.current = page - 1;
-        r.jump = rune::TextEdit::new(page.to_string());
-        d.refresh_page_outline();
+        if let Err(error) = d.load_reader_page(page - 1) {
+            self.status = error;
+            return;
+        }
+        d.reading_position.session = None;
         let id = d.id;
         self.status.clear();
         self.search_index = None;

@@ -8,7 +8,7 @@ pub(crate) mod panels;
 mod path_label;
 mod preview;
 mod preview_style;
-mod reading_position;
+pub(crate) mod reading_position;
 mod recent;
 mod scroll_sync;
 pub(crate) mod tab_drag;

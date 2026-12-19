@@ -45,6 +45,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= s.restore_session_reading(tx);
     for (i,d) in s.docs.iter_mut().enumerate() {
         let Some(r) = &mut d.large else { continue };
         if r.find.as_ref().is_some_and(|f| i != active || !s.find_open || f.query != s.query.text) {
@@ -298,6 +299,7 @@ fn desktop_presentation(app: App<State>) -> App<State> {
 }
 
 fn finish_window(s: &mut State, tx: &mut Tx) {
+    s.persist_session();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);
 }

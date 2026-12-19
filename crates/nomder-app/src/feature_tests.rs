@@ -1519,3 +1519,247 @@ fn reading_position_survives_a_github_preview_style_change_on_another_tab() {
     assert!(after.offset[1] > 600.);
     assert!((before.offset[1] / before.max[1] - after.offset[1] / after.max[1]).abs() < 0.01);
 }
+
+#[test]
+fn restart_restores_ordinary_virtual_split_and_late_disk_page() {
+    use nomder_core::session::Session;
+    let f = Fixture::new();
+    let files = [
+        f.file(
+            "ordinary.md",
+            &"A published long note to read.\n\n".repeat(130),
+        ),
+        f.file(
+            "virtual-split.md",
+            &"A long split preview with stable source rows.\n\n".repeat(2_400),
+        ),
+        f.file(
+            "far-page.md",
+            &"A long document for reading from disk, page by page.\n\n".repeat(350_000),
+        ),
+    ];
+    let session = f.0.join("restart-session");
+    let mut rt = runtime(&files);
+    rt.state.session = Session::load(session.clone());
+    let mut offsets = [0.; 3];
+    let mut page = 0;
+    for (i, path) in files.iter().enumerate() {
+        let id = rt
+            .state
+            .docs
+            .iter()
+            .find(|d| d.path.as_ref() == Some(path))
+            .unwrap()
+            .id;
+        rt.click(&format!("select-{id}"));
+        settle(&mut rt);
+        if i == 1 {
+            rt.click("mode-split");
+            settle(&mut rt);
+            assert!(rt.find("vblocks").is_some());
+        }
+        if i == 2 {
+            for _ in 0..80 {
+                if rt
+                    .state
+                    .active_doc()
+                    .unwrap()
+                    .large
+                    .as_ref()
+                    .unwrap()
+                    .worker
+                    .is_none()
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                settle(&mut rt);
+            }
+            page = rt
+                .state
+                .active_doc()
+                .unwrap()
+                .large
+                .as_ref()
+                .unwrap()
+                .pages
+                .len()
+                - 1;
+            assert!(page > 400);
+            rt.update(|s, tx| s.go_to_page(Some(page), tx));
+            settle(&mut rt);
+        }
+        let key = format!("scroll-{id}");
+        let (x, y) = rt.find(&key).unwrap();
+        rt.wheel(x, y, -(350. + i as f32 * 270.));
+        for _ in 0..3 {
+            settle(&mut rt);
+        }
+        offsets[i] = rt.scroll_offset_f64(&key).unwrap().1;
+        assert!(offsets[i] > 200.);
+    }
+    rt.state.persist_session();
+    let saved = Session::load(session.clone());
+    assert_eq!(saved.snapshot().tabs().len(), 3);
+    assert_eq!(saved.snapshot().active(), Some(2));
+    assert!(saved.snapshot().tabs()[1].reading.unwrap().anchor.is_some());
+    assert!(
+        saved.snapshot().tabs()[2]
+            .reading
+            .unwrap()
+            .page_start
+            .unwrap()
+            > 16 << 20
+    );
+    drop(rt);
+
+    let mut after = runtime(&[]);
+    after.update(|s, _| {
+        s.session = Session::load(session.clone());
+        s.restore_session();
+        // Preserve the original pre-exit fixture for the replaced-file check.
+        s.session = Session::default();
+    });
+    assert_eq!(active_path(&after), Some(files[2].as_path()));
+    assert_eq!(
+        after
+            .state
+            .active_doc()
+            .unwrap()
+            .large
+            .as_ref()
+            .unwrap()
+            .current,
+        0
+    );
+    for _ in 0..100 {
+        settle(&mut after);
+        if after
+            .state
+            .active_doc()
+            .unwrap()
+            .reading_position
+            .session
+            .is_none()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    assert_eq!(
+        after
+            .state
+            .active_doc()
+            .unwrap()
+            .large
+            .as_ref()
+            .unwrap()
+            .current,
+        page - 1
+    );
+    for i in [2, 0, 1] {
+        let id = after
+            .state
+            .docs
+            .iter()
+            .find(|d| d.path.as_ref() == Some(&files[i]))
+            .unwrap()
+            .id;
+        after.click(&format!("select-{id}"));
+        for _ in 0..5 {
+            settle(&mut after);
+        }
+        let got = after.scroll_offset_f64(&format!("scroll-{id}")).unwrap().1;
+        assert!(
+            (got - offsets[i]).abs() < 3.,
+            "restart tab {i} expected {} got {got}",
+            offsets[i]
+        );
+    }
+    let d = after.state.active_doc().unwrap();
+    assert!(d.mode == Mode::Split);
+    let editor_key = format!("editor-scroll-{}", d.id);
+    let editor = after.scroll_offset_f64(&editor_key).unwrap().1;
+    for _ in 0..5 {
+        settle(&mut after);
+    }
+    assert!((after.scroll_offset_f64(&editor_key).unwrap().1 - editor).abs() < 0.1);
+
+    fs::write(&files[2], "# A different, short file").unwrap();
+    let mut replacement = runtime(&[]);
+    replacement.update(|s, _| {
+        s.session = Session::load(session);
+        s.restore_session();
+    });
+    for _ in 0..5 {
+        settle(&mut replacement);
+    }
+    assert_eq!(active_path(&replacement), Some(files[2].as_path()));
+    let d = replacement.state.active_doc().unwrap();
+    assert!(d.large.is_none());
+    assert_eq!(
+        replacement
+            .scroll_offset_f64(&format!("scroll-{}", d.id))
+            .unwrap()
+            .1,
+        0.
+    );
+}
+
+#[test]
+fn restart_restores_reading_in_a_recovered_untitled_split_draft() {
+    use nomder_core::session::{Session, Target};
+    let f = Fixture::new();
+    let session = f.0.join("session");
+    let text = "# Draft notes\n\nText kept in the existing recovery file.\n\n".repeat(200);
+    let mut rt = runtime(&[]);
+    enable_autosave(&mut rt, &f.0);
+    rt.state.session = Session::load(session.clone());
+    crate::menu_tests::more(&mut rt, "new");
+    rt.update(|s, tx| {
+        let d = s.active_doc_mut().unwrap();
+        d.edit.text = text.clone();
+        d.edit.set_caret(25);
+        d.sync_mode(Mode::Split);
+        d.autosave_due = Some(std::time::Instant::now());
+        assert!(s.poll_autosave(tx));
+    });
+    settle(&mut rt);
+    let (x, y) = rt.find("scroll-1").unwrap();
+    rt.wheel(x, y, -550.);
+    for _ in 0..3 {
+        settle(&mut rt);
+    }
+    let read_at = rt.scroll_offset_f64("scroll-1").unwrap().1;
+    let caret = rt.state.active_doc().unwrap().edit.focus;
+    assert!(read_at > 400.);
+    rt.state.persist_session();
+    let stored = Session::load(session.clone());
+    assert!(matches!(
+        stored.snapshot().tabs()[0].target,
+        Target::Untitled(_)
+    ));
+    assert!(stored.snapshot().tabs()[0].reading.is_some());
+    drop(rt);
+    let mut recovered = runtime(&[]);
+    recovered.update(|s, _| {
+        s.session = Session::load(session);
+        s.load_drafts_at(&f.0).unwrap();
+        s.restore_session();
+    });
+    for _ in 0..5 {
+        settle(&mut recovered);
+    }
+    let d = recovered.state.active_doc().unwrap();
+    assert_eq!(d.edit.text, text);
+    assert_eq!(d.edit.focus, caret);
+    assert!(d.mode == Mode::Split && d.path.is_none());
+    let got = recovered
+        .scroll_offset_f64(&format!("scroll-{}", d.id))
+        .unwrap()
+        .1;
+    assert!(
+        (got - read_at).abs() < 3.,
+        "draft preview: {read_at} -> {got}"
+    );
+}

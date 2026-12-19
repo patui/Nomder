@@ -7,10 +7,12 @@ use std::{collections::HashSet, fs, io::Read, path::PathBuf};
 
 const MAGIC_V1: &[u8] = b"Nomder open tabs v1";
 const MAGIC_V2: &[u8] = b"Nomder open tabs v2";
-const MAGIC: &[u8] = b"Nomder open tabs v3";
+const MAGIC_V3: &[u8] = b"Nomder open tabs v3";
+const MAGIC: &[u8] = b"Nomder open tabs v4";
+const READING_BYTES: usize = 45;
 const MAX_TABS: usize = 64;
 const MAX_PATH: usize = 64 * 1024;
-const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (11 + MAX_PATH);
+const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (12 + MAX_PATH + READING_BYTES);
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,12 +52,70 @@ impl Target {
     }
 }
 
+/// Bounded reading metadata. Positions are quarter-points and fractional
+/// progress is in millionths. No source text or renderer keys are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    pub offset_q: u32,
+    pub width_q: u32,
+    pub fraction: u32,
+    pub layout: u8,
+    pub file_len: u64,
+    pub source_stamp: u64,
+    pub page_start: Option<u64>,
+    pub anchor: Option<(u32, i32)>,
+}
+impl Reading {
+    fn valid(self) -> bool {
+        self.fraction <= 1_000_000
+            && self.layout <= 5
+            && self.page_start.is_none_or(|start| start < self.file_len)
+            && self
+                .anchor
+                .is_none_or(|(byte, _)| u64::from(byte) <= crate::files::MAX_BYTES)
+    }
+    fn encode(self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(&self.offset_q.to_le_bytes());
+        bytes.extend_from_slice(&self.width_q.to_le_bytes());
+        bytes.extend_from_slice(&self.fraction.to_le_bytes());
+        bytes.push(self.layout);
+        bytes.extend_from_slice(&self.file_len.to_le_bytes());
+        bytes.extend_from_slice(&self.source_stamp.to_le_bytes());
+        bytes.extend_from_slice(&self.page_start.unwrap_or(u64::MAX).to_le_bytes());
+        let (byte, local_q) = self.anchor.unwrap_or((NONE, 0));
+        bytes.extend_from_slice(&byte.to_le_bytes());
+        bytes.extend_from_slice(&local_q.to_le_bytes());
+    }
+    fn decode(mut bytes: &[u8]) -> Option<Self> {
+        let offset_q = read_u32(&mut bytes)?;
+        let width_q = read_u32(&mut bytes)?;
+        let fraction = read_u32(&mut bytes)?;
+        let (&layout, mut bytes) = bytes.split_first()?;
+        let file_len = u64::from_le_bytes(read_array(&mut bytes)?);
+        let source_stamp = u64::from_le_bytes(read_array(&mut bytes)?);
+        let page_start = u64::from_le_bytes(read_array(&mut bytes)?);
+        let byte = read_u32(&mut bytes)?;
+        let local_q = i32::from_le_bytes(read_array(&mut bytes)?);
+        let record = Self {
+            offset_q,
+            width_q,
+            fraction,
+            layout,
+            file_len,
+            source_stamp,
+            page_start: (page_start != u64::MAX).then_some(page_start),
+            anchor: (byte != NONE).then_some((byte, local_q)),
+        };
+        record.valid().then_some(record)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
     pub target: Target,
     pub view: View,
     pub caret: u32,
     pub pinned: bool,
+    pub reading: Option<Reading>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -157,6 +217,12 @@ impl Session {
                     data.extend_from_slice(&key.number.to_le_bytes());
                 }
             }
+            if let Some(reading) = tab.reading.filter(|reading| reading.valid()) {
+                data.push(1);
+                reading.encode(&mut data);
+            } else {
+                data.push(0);
+            }
         }
         replace(file, &data, false, || Ok(()))?;
         self.last = snapshot;
@@ -165,10 +231,13 @@ impl Session {
     }
 }
 
-fn read_u32(bytes: &mut &[u8]) -> Option<u32> {
-    let (prefix, rest) = bytes.split_at_checked(4)?;
+fn read_array<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (prefix, rest) = bytes.split_at_checked(N)?;
     *bytes = rest;
-    Some(u32::from_le_bytes(prefix.try_into().ok()?))
+    prefix.try_into().ok()
+}
+fn read_u32(bytes: &mut &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(read_array(bytes)?))
 }
 
 fn decode(bytes: &[u8]) -> Option<Snapshot> {
@@ -176,6 +245,8 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
         return None;
     }
     let (mut bytes, version) = if let Some(body) = bytes.strip_prefix(MAGIC) {
+        (body, 4)
+    } else if let Some(body) = bytes.strip_prefix(MAGIC_V3) {
         (body, 3)
     } else if let Some(body) = bytes.strip_prefix(MAGIC_V2) {
         (body, 2)
@@ -241,11 +312,27 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
         if !target.valid() || !seen.insert(target.clone()) {
             return None;
         }
+        let reading = if version >= 4 {
+            let (&flag, rest) = bytes.split_first()?;
+            bytes = rest;
+            match flag {
+                0 => None,
+                1 => {
+                    let (record, rest) = bytes.split_at_checked(READING_BYTES)?;
+                    bytes = rest;
+                    Reading::decode(record)
+                }
+                _ => return None,
+            }
+        } else {
+            None
+        };
         tabs.push(Tab {
             target,
             view,
             caret,
             pinned,
+            reading,
         });
     }
     bytes.is_empty().then_some(Snapshot {
@@ -283,6 +370,7 @@ mod tests {
                 target: Target::Named(path),
                 view: View::Split,
                 caret: 512,
+                reading: None,
             }),
             Some(&Target::Named(paths[0].clone())),
         );
@@ -323,6 +411,7 @@ mod tests {
             view: View::Editor,
             caret: 0,
             pinned: false,
+            reading: None,
         });
         let snapshot = Snapshot::new(tabs.into_iter(), Some(&draft));
         store.save(snapshot.clone()).unwrap();
@@ -348,6 +437,7 @@ mod tests {
                 view: View::Preview,
                 caret: 0,
                 pinned: false,
+                reading: None,
             }),
             paths.last().cloned().map(Target::Named).as_ref(),
         );
@@ -377,7 +467,8 @@ mod tests {
                 target: Target::Named(paths[0].clone()),
                 view: View::Editor,
                 caret: 1,
-                pinned: false
+                pinned: false,
+                reading: None,
             }
         );
         assert_eq!(
@@ -386,8 +477,78 @@ mod tests {
                 target: Target::Named(paths[1].clone()),
                 view: View::Split,
                 caret: 2,
-                pinned: false
+                pinned: false,
+                reading: None,
             }
         );
+    }
+    #[test]
+    fn v3_draft_golden_loads_as_before_with_no_bookmark() {
+        let key = Untitled {
+            id: 0xfeed_abcd,
+            number: 8,
+        };
+        let mut data = MAGIC_V3.to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&0u32.to_le_bytes());
+        data.extend_from_slice(&[2, 1]); // split and pinned
+        data.extend_from_slice(&27u32.to_le_bytes());
+        data.push(1);
+        data.extend_from_slice(&key.id.to_le_bytes());
+        data.extend_from_slice(&key.number.to_le_bytes());
+        let found = decode(&data).unwrap();
+        assert_eq!(found.active(), Some(0));
+        assert_eq!(
+            found.tabs(),
+            &[Tab {
+                target: Target::Untitled(key),
+                view: View::Split,
+                caret: 27,
+                pinned: true,
+                reading: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn v4_bookmark_roundtrip_and_invalid_fields_do_not_hide_valid_tabs() {
+        let dir = std::env::temp_dir().join(format!("nomder-reading-v4-{}", std::process::id()));
+        let file = dir.join("open-tabs");
+        let target = Target::Named(dir.join("read.md"));
+        let reading = Reading {
+            offset_q: 1500,
+            width_q: 4000,
+            fraction: 417_500,
+            layout: 2,
+            file_len: 19_000_000,
+            source_stamp: 456_778,
+            page_start: Some(14_000_000),
+            anchor: Some((300, -4)),
+        };
+        let snapshot = Snapshot::new(
+            [Tab {
+                target: target.clone(),
+                view: View::Preview,
+                caret: 8,
+                pinned: true,
+                reading: Some(reading),
+            }]
+            .into_iter(),
+            Some(&target),
+        );
+        let mut store = Session::load(file.clone());
+        store.save(snapshot.clone()).unwrap();
+        assert_eq!(*Session::load(file.clone()).snapshot(), snapshot);
+        let mut data = fs::read(file).unwrap();
+        assert!(data.starts_with(MAGIC));
+        assert!(data.len() <= MAGIC.len() + 8 + 12 + 1024 + READING_BYTES);
+        let start = data.len() - READING_BYTES;
+        data[start + 8..start + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let without_bookmark = decode(&data).unwrap();
+        assert_eq!(without_bookmark.active(), Some(0));
+        assert_eq!(without_bookmark.tabs()[0].target, target);
+        assert!(without_bookmark.tabs()[0].reading.is_none());
+        assert!(decode(&data[..data.len() - 1]).is_none());
+        let _ = fs::remove_dir_all(dir);
     }
 }
