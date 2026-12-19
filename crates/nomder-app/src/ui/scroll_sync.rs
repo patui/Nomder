@@ -6,35 +6,41 @@ use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
-        let Some(d) = s.active_doc_mut() else { return };
-        if d.id != id || d.mode != Mode::Split {
-            return;
-        }
-        let before = d.scroll_sync.positions[side];
-        d.scroll_sync.positions[side] = pos;
-        if d.stale_preview() {
-            return;
-        }
-        if !matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
-            || (before.offset[1] - pos.offset[1]).abs() < 0.01
-        {
-            return;
-        }
-        if preview::windowed(d) {
-            follow_virtual(d, side, pos, tx);
-            return;
-        }
-        let other = d.scroll_sync.positions[1 - side];
-        let target = mapped_y(d, side, pos, other);
-        if (other.offset[1] - target).abs() > 0.5 {
-            let key = if side == 0 {
-                format!("scroll-{id}")
-            } else {
-                format!("editor-scroll-{id}")
-            };
-            tx.scroll_to_instant(key, other.offset[0], target);
+        if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
+            observe_scroll(d, side, pos, tx);
         }
     })
+}
+
+pub(super) fn observe_scroll(d: &mut Document, side: usize, pos: ScrollPos, tx: &mut Tx) {
+    if d.mode != Mode::Split {
+        return;
+    }
+    let id = d.id;
+    let before = d.scroll_sync.positions[side];
+    d.scroll_sync.positions[side] = pos;
+    if d.stale_preview() {
+        return;
+    }
+    if !matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
+        || (before.offset[1] - pos.offset[1]).abs() < 0.01
+    {
+        return;
+    }
+    if preview::windowed(d) {
+        follow_virtual(d, side, pos, tx);
+        return;
+    }
+    let other = d.scroll_sync.positions[1 - side];
+    let target = mapped_y(d, side, pos, other);
+    if (other.offset[1] - target).abs() > 0.5 {
+        let key = if side == 0 {
+            format!("scroll-{id}")
+        } else {
+            format!("editor-scroll-{id}")
+        };
+        tx.scroll_to_instant(key, other.offset[0], target);
+    }
 }
 
 // Long previews do not have layout rectangles for offscreen blocks. Resolve a

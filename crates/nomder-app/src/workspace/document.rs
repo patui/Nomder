@@ -71,6 +71,27 @@ impl Drop for LargeReader {
     fn drop(&mut self) { self.cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
 }
 
+#[derive(Default)]
+pub(crate) struct ReadingPosition {
+    pub(crate) snapshot: Option<ReadingSnapshot>,
+    pub(crate) needs_restore: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviewLayout {
+    Markdown { github: bool, split: bool },
+    Literal,
+    DiskMatch,
+}
+
+pub(crate) struct ReadingSnapshot {
+    pub(crate) position: rune::ScrollPos,
+    pub(crate) revision: u64,
+    pub(crate) page: Option<usize>,
+    pub(crate) layout: PreviewLayout,
+    pub(crate) anchor: Option<rune::ScrollAnchor>,
+}
+
 pub(crate) struct Document {
     pub(crate) id: u64,
     pub(crate) pinned: bool,
@@ -98,6 +119,7 @@ pub(crate) struct Document {
     preview_pending: Option<(Instant, Instant)>,
     index_dirty: bool,
     pub(crate) scroll_sync: ScrollSync,
+    pub(crate) reading_position: ReadingPosition,
     pub(crate) session_caret: Option<usize>,
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
@@ -138,6 +160,7 @@ impl Document {
             preview_pending: None,
             index_dirty: false,
             scroll_sync: ScrollSync::default(),
+            reading_position: ReadingPosition::default(),
             session_caret: None,
             modified,
             len,

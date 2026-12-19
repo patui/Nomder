@@ -188,11 +188,14 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         })
         .fill(reading_bg)
         .child(content);
-    let viewport = if split {
-        scroll_sync::viewport(viewport, d.id, 1)
+    let layout = if disk_hit.is_some() {
+        crate::workspace::PreviewLayout::DiskMatch
+    } else if d.literal_page() {
+        crate::workspace::PreviewLayout::Literal
     } else {
-        viewport
+        crate::workspace::PreviewLayout::Markdown { github: github.is_some(), split }
     };
+    let viewport = super::reading_position::viewport(viewport, d.id, layout);
     viewport
         .scroll_bar_styled(
             ScrollBarStyle::native(

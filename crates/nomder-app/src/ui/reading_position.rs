@@ -1,0 +1,93 @@
+//! Keep each mounted document's reading position without retaining its preview tree.
+use super::{preview, scroll_sync};
+use crate::workspace::{Document, PreviewLayout, ReadingSnapshot, State};
+use rune::{El, ScrollPos, ScrollSource, Tx};
+
+pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout) -> El {
+    view.on_unmount(move |s: &mut State, tx| {
+        tx.live_only();
+        // The new tab is already active; look up the departing document by ID.
+        if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
+            d.reading_position.needs_restore = d.reading_position.snapshot.is_some();
+        }
+    })
+    .on_scroll_offset_state(move |s: &mut State, pos, tx| {
+        tx.live_only();
+        let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
+            return;
+        };
+        observe(d, layout, pos, tx);
+        scroll_sync::observe_scroll(d, 1, pos, tx);
+    })
+}
+
+fn observe(d: &mut Document, layout: PreviewLayout, pos: ScrollPos, tx: &mut Tx) {
+    let id = d.id;
+    let page = d.large.as_ref().map(|reader| reader.current);
+    let revision = d.preview_revision;
+    let virtualized = preview::windowed(d);
+    let restore = std::mem::take(&mut d.reading_position.needs_restore);
+    let previous = d
+        .reading_position
+        .snapshot
+        .as_ref()
+        .filter(|s| s.page == page);
+    if restore
+        && !matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
+        && let Some(previous) = previous
+    {
+        let old = previous.position;
+        if old.offset[1] > 0.5 && pos.offset[1] < 0.5 && pos.max[1] > 0.5 {
+            if virtualized
+                && previous.revision == revision
+                && let Some(anchor) = &previous.anchor
+            {
+                tx.scroll_to_anchor(anchor.clone());
+            } else {
+                let target = if previous.revision == revision
+                    && previous.layout == layout
+                    && (old.viewport[0] - pos.viewport[0]).abs() < 0.5
+                {
+                    old.offset[1]
+                } else {
+                    old.offset[1] / old.max[1].max(1.) * pos.max[1]
+                };
+                tx.scroll_to_instant(
+                    format!("scroll-{id}"),
+                    old.offset[0],
+                    target.clamp(0., pos.max[1]),
+                );
+            }
+            // Store the next actual offset, after the native scroll request clamps it.
+            return;
+        }
+    }
+    let old_anchor = previous
+        .filter(|s| s.revision == revision && (s.position.offset[1] - pos.offset[1]).abs() < 0.5)
+        .and_then(|s| s.anchor.clone());
+    let capture = virtualized && old_anchor.is_none() && pos.offset[1] > 0.5;
+    d.reading_position.snapshot = Some(ReadingSnapshot {
+        position: pos,
+        revision,
+        page,
+        layout,
+        anchor: old_anchor,
+    });
+    if capture {
+        tx.read_anchors(
+            format!("{}/vblocks", d.key()),
+            1,
+            move |s: &mut State, anchors, tx| {
+                tx.live_only();
+                if let Some(d) = s
+                    .active_doc_mut()
+                    .filter(|d| d.id == id && d.preview_revision == revision)
+                    && let Some(saved) = &mut d.reading_position.snapshot
+                    && (saved.position.offset[1] - pos.offset[1]).abs() < 0.5
+                {
+                    saved.anchor = anchors.into_iter().next();
+                }
+            },
+        );
+    }
+}

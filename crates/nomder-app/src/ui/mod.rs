@@ -7,6 +7,7 @@ pub(crate) mod file_associations;
 pub(crate) mod panels;
 mod path_label;
 mod preview;
+mod reading_position;
 mod preview_style;
 mod recent;
 mod scroll_sync;

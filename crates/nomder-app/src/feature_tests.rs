@@ -1390,3 +1390,132 @@ fn hovering_copy_button_and_pressing_it_preserve_existing_preview_selection() {
     chord(&mut rt,'c',false);
     assert_eq!(board.content().unwrap().text(),selected,"copy icon must not discard the existing selection");
 }
+#[test]
+fn switching_tabs_restores_independent_preview_reading_positions() {
+    let f = Fixture::new();
+    let doc = |name: &str, count| {
+        (0..count)
+            .map(|i| {
+                format!(
+                    "## {name} {i:04}\n\n{sentence}\n\n",
+                    sentence = "Long document row with some more detail."
+                )
+            })
+            .collect::<String>()
+    };
+    let a = f.file("alpha.md", &doc("Alpha", 110));
+    let b = f.file("bravo.md", &doc("Bravo", 190));
+    let c = f.file("charlie.md", &doc("Charlie", 1600));
+    let mut rt = runtime(&[a.clone(), b, c]);
+    settle(&mut rt);
+    let mut positions = Vec::new();
+    for (id, distance) in [(1, 830.), (2, 1350.), (3, 2170.)] {
+        rt.click(&format!("select-{id}"));
+        settle(&mut rt);
+        let viewport = format!("scroll-{id}");
+        let (x, y) = rt.find(&viewport).unwrap();
+        assert_eq!(rt.find("vblocks").is_some(), id == 3);
+        rt.wheel(x, y, -distance);
+        for _ in 0..3 {
+            settle(&mut rt);
+        }
+        let offset = rt.scroll_offset_f64(&viewport).unwrap().1;
+        assert!(offset > f64::from(distance) * 0.8);
+        positions.push((id, offset));
+    }
+    for _ in 0..2 {
+        for &(id, want) in &positions {
+            rt.click(&format!("select-{id}"));
+            for _ in 0..3 {
+                settle(&mut rt);
+            }
+            let got = rt.scroll_offset_f64(&format!("scroll-{id}")).unwrap().1;
+            assert!(
+                (got - want).abs() < 3.,
+                "tab {id}: expected {want}, got {got}"
+            );
+        }
+    }
+    // Reload an inactive document with a smaller value and don't move Charlie.
+    fs::write(&a, "# Replaced with a short note").unwrap();
+    rt.update(|s, _| {
+        assert!(s.refresh_watched(&std::collections::HashSet::from([a])));
+    });
+    settle(&mut rt);
+    assert!((rt.scroll_offset_f64("scroll-3").unwrap().1 - positions[2].1).abs() < 3.);
+    rt.click("select-1");
+    settle(&mut rt);
+    assert_eq!(rt.scroll_offset_f64("scroll-1").unwrap().1, 0.);
+}
+
+#[test]
+fn paging_keeps_only_the_current_page_reading_position_and_split_does_not_echo() {
+    let f = Fixture::new();
+    let para = "A moderately sized ordinary paragraph with some separating padding and enough words to wrap naturally across the screen.\n\n";
+    let normal = f.file("split.md", &para.repeat(110));
+    let large = f.file("paged.md", &para.repeat((17 << 20) / para.len()));
+    let mut rt = runtime(&[normal, large]);
+    rt.click("select-1");
+    rt.click("mode-split");
+    settle(&mut rt);
+    let (x, y) = rt.find("scroll-1").unwrap();
+    rt.wheel(x, y, -510.);
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    let split = rt.scroll_offset_f64("scroll-1").unwrap().1;
+    assert!(split > 100.);
+    rt.click("select-2");
+    settle(&mut rt);
+    assert!(rt.state.docs[2].large.is_some());
+    let (x, y) = rt.find("scroll-2").unwrap();
+    rt.wheel(x, y, -450.);
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    let paged = rt.scroll_offset_f64("scroll-2").unwrap().1;
+    assert!(paged > 100.);
+    rt.click("select-1");
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    assert!((rt.scroll_offset_f64("scroll-1").unwrap().1 - split).abs() < 3.);
+    let editor = rt.scroll_offset_f64("editor-scroll-1").unwrap().1;
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    assert!((rt.scroll_offset_f64("editor-scroll-1").unwrap().1 - editor).abs() < 0.01);
+    rt.click("select-2");
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    assert!((rt.scroll_offset_f64("scroll-2").unwrap().1 - paged).abs() < 3.);
+}
+
+#[test]
+fn reading_position_survives_a_github_preview_style_change_on_another_tab() {
+    use nomder_core::preview_style::{Store, Style};
+    let f = Fixture::new();
+    let long = "# Reading target\n\nA wordy line with multiple phrases.\n\n".repeat(200);
+    let a = f.file("reading-target.md", &long);
+    let b = f.file("short-other.md", "# Short");
+    let mut rt = runtime(&[a, b]);
+    rt.state.preview_style = Store::load(f.0.join("style.conf"));
+    rt.click("select-1");
+    settle(&mut rt);
+    let (x, y) = rt.find("scroll-1").unwrap();
+    rt.wheel(x, y, -900.);
+    for _ in 0..3 { settle(&mut rt); }
+    let before = rt.state.docs[1].reading_position.snapshot.as_ref().unwrap().position;
+    assert!(before.offset[1] > 600.);
+    rt.click("select-2");
+    settle(&mut rt);
+    rt.update(|s, _| s.preview_style.choose(Style::GitHub).unwrap());
+    settle(&mut rt);
+    rt.click("select-1");
+    for _ in 0..3 { settle(&mut rt); }
+    assert!(rt.find("github-preview-column").is_some());
+    let after = rt.state.docs[1].reading_position.snapshot.as_ref().unwrap().position;
+    assert!(after.offset[1] > 600.);
+    assert!((before.offset[1] / before.max[1] - after.offset[1] / after.max[1]).abs() < 0.01);
+}
