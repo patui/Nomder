@@ -1,0 +1,5 @@
+[
+  {"t":0.32,"type":"tap","key":"page-next"},
+  {"t":0.72,"type":"tap","key":"page-prev"},
+  {"t":0.98,"type":"pointer-leave"}
+]

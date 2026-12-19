@@ -3,7 +3,29 @@ use nomder_core::files::{canonical_destination, save_disk};
 use rune::{FileDialogOptions, Tx};
 use std::path::PathBuf;
 
+const READ_ONLY: &str =
+    "This large file is open read-only. Editing and saving are limited to 16 MiB.";
+
 impl State {
+    pub(crate) fn go_to_page(&mut self, requested: Option<usize>, tx: &mut Tx) {
+        let d = &mut self.docs[self.active];
+        let Some(r) = &mut d.large else { return };
+        let Some(page) = requested.or_else(|| r.jump.text.trim().parse().ok()) else {
+            self.status = "Type a page number and press Enter.".into();
+            return;
+        };
+        if !(1..=r.pages.count()).contains(&page) {
+            self.status = format!("Choose a page between 1 and {}.", r.pages.count());
+            return;
+        }
+        r.current = page - 1;
+        r.jump = rune::TextEdit::new(page.to_string());
+        d.refresh_page_outline();
+        self.status.clear();
+        self.search_index = None;
+        tx.scroll_to_instant(format!("scroll-{}", d.id), 0., 0.);
+    }
+
     pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
         self.menu = false;
         self.tab_context = None;
@@ -24,6 +46,9 @@ impl State {
     }
 
     pub(crate) fn save_at(&mut self, i: usize, path: PathBuf) -> Result<(), String> {
+        if self.docs[i].large.is_some() {
+            return Err(READ_ONLY.into());
+        }
         let path = canonical_destination(&path)?;
         if self
             .docs
@@ -49,6 +74,10 @@ impl State {
         let d = &self.docs[self.active];
         let id = d.id;
         self.menu = false;
+        if d.large.is_some() {
+            self.status = READ_ONLY.into();
+            return;
+        }
         if let Some(path) = d.path.clone().filter(|_| !copy) {
             if !d.dirty() {
                 return;
@@ -85,6 +114,10 @@ impl State {
     }
     pub(crate) fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
         let d = &mut self.docs[self.active];
+        if d.large.is_some() && mode.editor() {
+            self.status = READ_ONLY.into();
+            return;
+        }
         d.mode = mode;
         if mode.editor() {
             tx.focus("input", false);

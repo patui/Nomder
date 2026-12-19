@@ -113,6 +113,18 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert "tooltip" not in json.loads(hover.read_text(encoding="utf-8"))
     assert "tooltip" not in json.loads(left.read_text(encoding="utf-8"))
 
+    big = tmp / "大文件.md"
+    section = ("# Large Markdown\n\n" + "字幕 text. " * 40 + "\n\n").encode("utf-8")
+    with big.open("wb") as f:
+        f.write(section * ((16 * 1024 * 1024) // len(section) + 2))
+    large = replay("large-file", big, 1.15, "0.25,0.60,1.15")
+    assert node(large, "large-reader") and node(large, "input") is None
+    assert text(large, "heading-1-0") == "Large Markdown"
+    def page_value(i):
+        pages = elements(tmp / f"large-file.{i}.json")
+        return text(pages, "page-jump")
+    assert [page_value(i) for i in range(3)] == ["1", "2", "1"]
+
     edited = tmp / "Editable.md"
     original = "# Before\n\nOriginal.\n"
     edited.write_text(original, encoding="utf-8")
@@ -148,7 +160,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert node(outline, "heading-0-0")["rect"][1] < 0
     assert 0 < node(outline, "heading-0-5")["rect"][1] < 522
 
-print("PASS: preview, file picker, split drag, tab hover, both menus, quit guard, editing & save, search, outline")
+print("PASS: preview, file picker, split drag, tab hover, large-file paging, both menus, quit guard, editing & save, search, outline")
 
 
 # Traces from the selected build also protect against a config regression a fake picker misses.

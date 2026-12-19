@@ -89,3 +89,15 @@ boundary, not for every feature.
   both call the workspace's guarded exit command. The command checks every
   tab for drafts before asking the host to terminate. OS close/quit callbacks
   apply the same guard to system shortcuts.
+
+
+## Large documents
+
+The filesystem layer has separate read caps for editing and for read-only
+opening. Files above the editing limit keep one UTF-8 source plus page ranges;
+they do not populate a TextEdit buffer or saved duplicate. Only the active
+page is formatted. Pagination belongs to the core; the workspace owns the
+active page and jump field; the UI owns the page controls. An additional
+workspace budget limits the aggregate raw size of open large documents.
+Markdown references and structure are page-local; hard-split lines and
+spanning code fences fall back to literal text rather than dropping content.

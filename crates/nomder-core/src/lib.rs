@@ -2,3 +2,4 @@
 //! Filesystem and Markdown policies shared by front ends. This crate has no GUI dependencies.
 pub mod files;
 pub mod outline;
+pub mod paging;

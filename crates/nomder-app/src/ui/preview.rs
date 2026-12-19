@@ -14,8 +14,8 @@ use std::path::Path;
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     let t = tok::theme(s.dark);
     let d = &s.docs[s.active];
-    let hits = if s.find_open {
-        markdown::find(&d.edit.text, &s.query.text, Case::Insensitive)
+    let hits = if s.find_open && !d.literal_page() {
+        markdown::find(d.preview_source(), &s.query.text, Case::Insensitive)
     } else {
         Vec::new()
     };
@@ -55,37 +55,47 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 .map(|&byte| (byte, scroll_sync::key(d, byte))),
         );
     }
-    let mut md = Markdown::new(d.edit.text.as_str())
-        .key(d.key())
-        .block_keys(keys)
-        .highlights(hits)
-        .selectable(true)
-        .tasks_read_only()
-        .scroll_wide(true)
-        .images(move |source| {
-            let base = base.as_ref()?;
-            let cache = cache.as_ref()?;
-            let path = linked_image_in(base, source)?;
-            let mut held = handles.borrow_mut();
-            if held.len() >= 64 && !held.contains_key(&path) {
-                return None;
-            }
-            Some(
-                held.entry(path.clone())
-                    .or_insert_with(|| cache.file_scaled(path, 780.0, 1.0))
-                    .clone(),
-            )
-        })
-        .link_menu(false)
-        .on_link_tx(|s: &mut State, url, tx| {
-            // Never dispatch file://, executable, or other custom schemes from documents.
-            if url.starts_with("https://") || url.starts_with("http://") {
-                let _ = tx.open_url(url);
-            } else {
-                s.status = "Only HTTP(S) links can be opened".into();
-            }
-        })
-        .render(&style);
+    let mut md = if d.literal_page() {
+        text(d.preview_source())
+            .key(d.key())
+            .color(t.text)
+            .font(TextStyle::new(12.0, 400.0).mono().lh(17.))
+            .wrap_anywhere()
+            .selectable(true)
+            .w_full()
+    } else {
+        Markdown::new(d.preview_source())
+            .key(d.key())
+            .block_keys(keys)
+            .highlights(hits)
+            .selectable(true)
+            .tasks_read_only()
+            .scroll_wide(true)
+            .images(move |source| {
+                let base = base.as_ref()?;
+                let cache = cache.as_ref()?;
+                let path = linked_image_in(base, source)?;
+                let mut held = handles.borrow_mut();
+                if held.len() >= 64 && !held.contains_key(&path) {
+                    return None;
+                }
+                Some(
+                    held.entry(path.clone())
+                        .or_insert_with(|| cache.file_scaled(path, 780.0, 1.0))
+                        .clone(),
+                )
+            })
+            .link_menu(false)
+            .on_link_tx(|s: &mut State, url, tx| {
+                // Never dispatch file://, executable, or other custom schemes from documents.
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    let _ = tx.open_url(url);
+                } else {
+                    s.status = "Only HTTP(S) links can be opened".into();
+                }
+            })
+            .render(&style)
+    };
     let split = d.mode == Mode::Split;
     if split {
         scroll_sync::observe_blocks(&mut md, d);
@@ -148,7 +158,15 @@ pub(super) fn outline(s: &State, nav_bg: Color) -> El {
         .fill(nav_bg)
         .padding(12.0)
         .gap(8.0)
-        .child(text("CONTENTS").font(type_::LABEL).color(t.text_secondary))
+        .child(
+            text(if d.large.is_some() {
+                "ON THIS PAGE"
+            } else {
+                "CONTENTS"
+            })
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+        )
         .child(
             col()
                 .w_full()

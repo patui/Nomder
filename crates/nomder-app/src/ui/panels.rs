@@ -11,6 +11,11 @@ use rune_kit::{
 
 pub(super) fn find_panel(s: &State, count: usize) -> El {
     let t = tok::theme(s.dark);
+    let label = if s.docs[s.active].large.is_some() {
+        "Find in this page"
+    } else {
+        "Find in preview"
+    };
     row()
         .w_full()
         .h(37.)
@@ -21,13 +26,13 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
         .child(
             text_input(&s.query, type_::LABEL)
                 .key("find")
-                .label("Find in preview")
+                .label(label)
                 .single_line()
                 .w(235.)
                 .h(27.)
                 .px(8.)
                 .align_y(rune::Align::Center)
-                .placeholder("Find in preview", t.text_secondary)
+                .placeholder(label, t.text_secondary)
                 .color(t.text)
                 .fill(t.bg)
                 .radius(4.)
@@ -57,6 +62,10 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
 
 pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     s.menu = false;
+    if s.docs[s.active].literal_page() {
+        s.status = "Find is unavailable for this raw-text page.".into();
+        return;
+    }
     s.find_open = true;
     if !s.docs[s.active].mode.preview() {
         s.set_mode(Mode::Split, tx);
@@ -65,10 +74,10 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
 }
 pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     let d = &s.docs[s.active];
-    if !d.mode.preview() {
+    if !d.mode.preview() || d.literal_page() {
         return;
     }
-    let count = markdown::find(&d.edit.text, &s.query.text, Case::Insensitive).len();
+    let count = markdown::find(d.preview_source(), &s.query.text, Case::Insensitive).len();
     if count == 0 {
         return;
     }
@@ -80,4 +89,77 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     };
     s.search_index = Some(index);
     tx.scroll_into_view(Markdown::highlight_key(index));
+}
+
+pub(super) fn large_reader(s: &State) -> El {
+    let d = &s.docs[s.active];
+    let r = d
+        .large
+        .as_ref()
+        .expect("large page controls only for large documents");
+    let page = r.current + 1;
+    let count = r.pages.count();
+    let t = tok::theme(s.dark);
+    let prev = page.saturating_sub(1);
+    row()
+        .key("large-reader")
+        .w_full()
+        .h(36.)
+        .items_center()
+        .gap(7.)
+        .px(12.)
+        .fill(t.card)
+        .child(
+            text(if d.literal_page() {
+                "Read-only · Raw text"
+            } else {
+                "Read-only · Large file"
+            })
+            .color(t.text)
+            .font(type_::LABEL)
+            .key("large-reader-mode"),
+        )
+        .child(
+            button("page-prev", "‹", s.dark, move |s, tx| {
+                s.go_to_page(Some(prev), tx)
+            })
+            .label("Previous page")
+            .disabled(page == 1),
+        )
+        .child(
+            text_input(&r.jump, type_::LABEL)
+                .key("page-jump")
+                .label("Go to page (press Enter)")
+                .help("Type a page number and press Enter")
+                .single_line()
+                .w(56.)
+                .h(25.)
+                .px(6.)
+                .align_y(rune::Align::Center)
+                .color(t.text)
+                .fill(t.bg)
+                .radius(4.)
+                .on_edit_opt(|s: &mut State| s.docs[s.active].large.as_mut().map(|r| &mut r.jump))
+                .on_input_key(|s: &mut State, ev, tx| {
+                    if ev.key == rune::Key::Enter {
+                        s.go_to_page(None, tx);
+                        true
+                    } else {
+                        false
+                    }
+                }),
+        )
+        .child(
+            text(format!("/ {count}"))
+                .key("page-count")
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
+        .child(
+            button("page-next", "›", s.dark, move |s, tx| {
+                s.go_to_page(Some(page + 1), tx)
+            })
+            .label("Next page")
+            .disabled(page == count),
+        )
 }

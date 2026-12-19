@@ -79,13 +79,13 @@ fn opening_missing_invalid_utf8_and_oversized_files_keeps_current_tab() {
         .write(true)
         .open(&huge)
         .unwrap()
-        .set_len(nomder_core::files::MAX_BYTES + 1)
+        .set_len(nomder_core::files::MAX_READING_BYTES + 1)
         .unwrap();
     let mut rt = runtime(std::slice::from_ref(&valid));
     for (p, hint) in [
         (f.0.join("missing.md"), "missing.md"),
         (invalid, "UTF-8"),
-        (huge, "16 MiB"),
+        (huge, "64 MiB"),
     ] {
         chord(&mut rt, 'o', false);
         rt.resolve_file_dialog_files(Some(vec![p])).unwrap();
@@ -435,4 +435,74 @@ fn split_wheel_follows_markdown_blocks_both_ways_without_echo() {
         b,
         "mirrored jumps must not keep scrolling each other"
     );
+}
+
+#[test]
+fn large_document_pages_are_read_only_and_page_jump_works() {
+    let f = Fixture::new();
+    let file = f.file("大 文件.md", "");
+    let section = format!("# 大文件\n\n{}\n\n", "正文 content · ".repeat(30));
+    let body = section.repeat(nomder_core::files::MAX_BYTES as usize / section.len() + 4)
+        + "\n\n# Final marker\n";
+    fs::write(&file, &body).unwrap();
+    let mut rt = runtime(std::slice::from_ref(&file));
+    settle(&mut rt);
+    let d = &rt.state.docs[1];
+    assert!(
+        d.edit.text.is_empty(),
+        "do not duplicate the large body in the editor"
+    );
+    assert!(!d.dirty());
+    let count = d.large.as_ref().unwrap().pages.count();
+    assert!(count > 2);
+    assert!(rt.find("large-reader").is_some());
+    assert!(rt.find("input").is_none());
+    assert!(d.preview_source().len() <= nomder_core::paging::PAGE_BYTES);
+
+    rt.click("mode-split");
+    settle(&mut rt);
+    assert!(rt.find("input").is_none());
+    for shift in [false, true] {
+        chord(&mut rt, 's', shift);
+        assert!(rt.file_dialog().is_none());
+        assert!(rt.state.status.contains("read-only"));
+    }
+    rt.click("page-next");
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].large.as_ref().unwrap().current, 1);
+    rt.click("page-prev");
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].large.as_ref().unwrap().current, 0);
+
+    rt.click("page-jump");
+    chord(&mut rt, 'a', false);
+    for c in count.to_string().chars() {
+        key(&mut rt, Key::Text(c.to_string()));
+    }
+    key(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].large.as_ref().unwrap().current, count - 1);
+    assert!(rt.state.docs[1].preview_source().contains("# Final marker"));
+    assert_eq!(fs::read_to_string(file).unwrap(), body);
+}
+
+#[test]
+fn large_file_reload_preserves_read_only_then_restores_editing_if_file_shrinks() {
+    let f = Fixture::new();
+    let p = f.file("Large.md", "");
+    let mut body = "# First\n\nShort text.\n\n".repeat(810_000);
+    assert!(body.len() as u64 > nomder_core::files::MAX_BYTES);
+    fs::write(&p, &body).unwrap();
+    let mut state = crate::workspace::State::default();
+    state.open(std::slice::from_ref(&p));
+    assert!(state.docs[1].large.is_some());
+    body.push_str("# Updated tail\n");
+    fs::write(&p, &body).unwrap();
+    assert!(state.refresh(true));
+    assert!(state.docs[1].disk_source().ends_with("# Updated tail\n"));
+    fs::write(&p, "# Small again\n").unwrap();
+    assert!(state.refresh(true));
+    assert!(state.docs[1].large.is_none());
+    assert_eq!(state.docs[1].edit.text, "# Small again\n");
+    assert!(!state.docs[1].dirty());
 }

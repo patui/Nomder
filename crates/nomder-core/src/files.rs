@@ -7,6 +7,7 @@ use std::{
 };
 
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_READING_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Disk {
@@ -16,6 +17,17 @@ pub struct Disk {
     pub len: u64,
 }
 pub fn read_disk(path: &Path) -> Result<Disk, String> {
+    read_limited(path, MAX_BYTES)
+}
+
+/// Read a workspace document, including the bounded read-only tier. The
+/// editor/save baseline deliberately still uses the smaller read_disk limit.
+pub fn read_document(path: &Path) -> Result<Disk, String> {
+    read_limited(path, MAX_READING_BYTES)
+}
+
+fn read_limited(path: &Path, limit: u64) -> Result<Disk, String> {
+    let too_large = || format!("Document exceeds {} MiB", limit / (1024 * 1024));
     if !fs::metadata(path).map_err(|e| e.to_string())?.is_file() {
         return Err("Not a regular file".into());
     }
@@ -24,23 +36,28 @@ pub fn read_disk(path: &Path) -> Result<Disk, String> {
     if !meta.is_file() {
         return Err("Not a regular file".into());
     }
-    if meta.len() > MAX_BYTES {
-        return Err("Document exceeds 16 MiB".into());
+    if meta.len() > limit {
+        return Err(too_large());
     }
-    let mut raw = Vec::new();
-    file.take(MAX_BYTES + 1)
+    let mut raw = Vec::with_capacity(meta.len() as usize);
+    file.take(limit + 1)
         .read_to_end(&mut raw)
         .map_err(|e| e.to_string())?;
-    if raw.len() as u64 > MAX_BYTES {
-        return Err("Document exceeds 16 MiB".into());
+    if raw.len() as u64 > limit {
+        return Err(too_large());
     }
-    let text = String::from_utf8(raw).map_err(|_| "Only UTF-8 Markdown is supported".to_owned())?;
+    let len = raw.len() as u64;
+    let mut text =
+        String::from_utf8(raw).map_err(|_| "Only UTF-8 Markdown is supported".to_owned())?;
     let bom = text.starts_with('\u{feff}');
+    if bom {
+        text.drain(..3);
+    }
     Ok(Disk {
-        text: if bom { text[3..].to_owned() } else { text },
+        text,
         bom,
         modified: meta.modified().ok(),
-        len: meta.len(),
+        len,
     })
 }
 

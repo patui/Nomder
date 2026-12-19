@@ -3,11 +3,13 @@ mod document;
 mod split_scroll;
 
 pub(crate) use document::Document;
-use nomder_core::files::{markdown_path, read_disk};
+use nomder_core::files::{MAX_BYTES, MAX_READING_BYTES, markdown_path, read_disk, read_document};
 use rune::{PointerPress, TextEdit};
 pub(crate) use split_scroll::BlockId;
 use std::{fs, path::PathBuf, time::Instant};
 
+const LARGE_TOTAL_BYTES: u64 = 2 * MAX_READING_BYTES;
+const LARGE_BUDGET: &str = "Large-file reading limit reached (128 MiB across open large files). Close a large tab and retry.";
 const INTRO: &str = include_str!("../../../../Welcome.md");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,14 +107,17 @@ impl State {
                 self.active = i;
                 continue;
             }
-            match read_disk(&path) {
-                Ok(disk) => {
-                    let mut doc =
-                        Document::new(self.next_id, Some(path), disk.text, disk.modified, disk.len);
-                    doc.bom = disk.bom;
-                    self.docs.push(doc);
+            let large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
+            match read_document(&path) {
+                Ok(disk) if large_used + large_size(disk.len) <= LARGE_TOTAL_BYTES => {
+                    self.docs
+                        .push(Document::from_disk(self.next_id, path, disk));
                     self.next_id += 1;
                     self.active = self.docs.len() - 1;
+                }
+                Ok(_) => {
+                    errors += 1;
+                    self.status = LARGE_BUDGET.into();
                 }
                 Err(e) => {
                     errors += 1;
@@ -168,48 +173,88 @@ impl State {
     }
     pub(crate) fn refresh(&mut self, force: bool) -> bool {
         let mut changed = false;
+        let mut large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
         for d in &mut self.docs {
             let Some(p) = &d.path else { continue };
+            let meta = fs::metadata(p).ok();
             if !force
-                && fs::metadata(p)
-                    .is_ok_and(|m| m.modified().ok() == d.modified && m.len() == d.len)
+                && meta
+                    .as_ref()
+                    .is_some_and(|m| m.modified().ok() == d.modified && m.len() == d.len)
             {
                 continue;
             }
-            match read_disk(p) {
+            // Do not re-read a big file every poll while the reading budget is full.
+            let other_large = large_used - large_size(d.len);
+            if !d.dirty()
+                && meta.as_ref().is_some_and(|m| {
+                    m.len() <= MAX_READING_BYTES
+                        && other_large + large_size(m.len()) > LARGE_TOTAL_BYTES
+                })
+            {
+                if force || !d.disk_changed {
+                    self.status = LARGE_BUDGET.into();
+                    changed = true;
+                }
+                d.disk_changed = true;
+                continue;
+            }
+            let result = if d.dirty() {
+                read_disk(p)
+            } else {
+                read_document(p)
+            };
+            match result {
                 Ok(disk) => {
-                    let differs = disk.text != d.saved || disk.bom != d.bom;
+                    let differs = disk.text != d.disk_source() || disk.bom != d.bom;
                     if d.dirty() {
                         changed |= differs != d.disk_changed;
                         d.disk_changed = differs;
                         continue;
                     }
-                    d.modified = disk.modified;
-                    d.len = disk.len;
-                    d.bom = disk.bom;
-                    d.disk_changed = false;
-                    if differs {
-                        d.edit = TextEdit::new(&disk.text);
-                        d.refresh_markdown();
-                        d.edit.set_caret(0);
-                        d.saved = disk.text;
+                    let replacing_used = other_large + large_size(disk.len);
+                    if replacing_used > LARGE_TOTAL_BYTES {
+                        if force || !d.disk_changed {
+                            self.status = LARGE_BUDGET.into();
+                            changed = true;
+                        }
+                        d.disk_changed = true;
+                        continue;
+                    }
+                    large_used = replacing_used;
+                    changed |= d.disk_changed;
+                    if differs || (disk.len > MAX_BYTES) != d.large.is_some() {
+                        d.replace_disk(disk);
                         changed = true;
+                    } else {
+                        d.modified = disk.modified;
+                        d.len = disk.len;
+                        d.bom = disk.bom;
+                        d.disk_changed = false;
                     }
                 }
                 Err(_) if d.dirty() => {
                     changed |= !d.disk_changed;
                     d.disk_changed = true;
                 }
-                Err(_) if force => {
-                    self.status = format!("Unable to reload {}", p.display());
-                    changed = true;
+                Err(err) if force || d.large.is_some() => {
+                    if force || !d.disk_changed {
+                        self.status = format!("Unable to reload {}: {err}", p.display());
+                        changed = true;
+                    }
+                    d.disk_changed = d.large.is_some();
                 }
                 Err(_) => {}
             }
         }
         if changed || force {
+            self.search_index = None;
             self.image_handles.borrow_mut().clear();
         }
         changed
     }
+}
+
+fn large_size(bytes: u64) -> u64 {
+    if bytes > MAX_BYTES { bytes } else { 0 }
 }

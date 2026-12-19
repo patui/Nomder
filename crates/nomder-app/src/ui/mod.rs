@@ -33,8 +33,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = &s.docs[s.active];
-    let count = if s.find_open && d.mode.preview() {
-        markdown::find(&d.edit.text, &s.query.text, Case::Insensitive).len()
+    let count = if s.find_open && d.mode.preview() && !d.literal_page() {
+        markdown::find(d.preview_source(), &s.query.text, Case::Insensitive).len()
     } else {
         0
     };
@@ -43,7 +43,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let editor = || editor::pane(s, &k, p.reading);
     let reading = || preview::pane(s, &k, p.reading);
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
-    if s.outline && d.mode.preview() {
+    if s.outline && d.mode.preview() && !d.literal_page() {
         body = body
             .child(preview::outline(s, p.sidebar))
             .child(el().w(1.).h_full().fill(divider));
@@ -73,7 +73,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(window::titlebar(s, cx, &p))
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
-    if s.find_open && d.mode.preview() {
+    if d.large.is_some() {
+        root = root.child(panels::large_reader(s));
+    }
+    if s.find_open && d.mode.preview() && !d.literal_page() {
         root = root.child(panels::find_panel(s, count).key("find-panel"));
     }
     if let Some(action) = s.pending_close {
@@ -115,6 +118,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(body);
     let warning = if !s.status.is_empty() {
         Some(s.status.as_str())
+    } else if d.disk_changed && !d.dirty() {
+        Some("Could not reload this file. The last loaded copy is still shown.")
     } else if d.disk_changed {
         Some("File changed on disk. Your edits are kept. Use Save As to save a copy.")
     } else {

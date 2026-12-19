@@ -1,14 +1,25 @@
 use super::split_scroll::ScrollSync;
 use super::{INTRO, Mode};
-use nomder_core::outline::{Heading, block_starts, headings};
+use nomder_core::{
+    files::{Disk, MAX_BYTES},
+    outline::{Heading, block_starts, headings},
+    paging::Pages,
+};
 use rune::TextEdit;
 use std::{path::PathBuf, time::SystemTime};
+
+pub(crate) struct LargeReader {
+    pub(crate) pages: Pages,
+    pub(crate) current: usize,
+    pub(crate) jump: TextEdit,
+}
 
 pub(crate) struct Document {
     pub(crate) id: u64,
     pub(crate) path: Option<PathBuf>,
     pub(crate) edit: TextEdit,
     pub(crate) saved: String,
+    pub(crate) large: Option<LargeReader>,
     pub(crate) mode: Mode,
     pub(crate) split: f32,
     pub(crate) bom: bool,
@@ -36,6 +47,7 @@ impl Document {
             path,
             edit,
             saved: source,
+            large: None,
             mode: Mode::Preview,
             split: 0.5,
             bom: false,
@@ -54,8 +66,69 @@ impl Document {
             .retain_blocks(self.outline.len(), &self.blocks);
     }
 
+    pub(crate) fn from_disk(id: u64, path: PathBuf, disk: Disk) -> Self {
+        let mut d = Self::new(id, Some(path), String::new(), disk.modified, disk.len);
+        d.replace_disk(disk);
+        d
+    }
+
+    pub(crate) fn replace_disk(&mut self, disk: Disk) {
+        let page = self.large.as_ref().map_or(0, |r| r.current);
+        self.modified = disk.modified;
+        self.len = disk.len;
+        self.bom = disk.bom;
+        self.disk_changed = false;
+        if disk.len > MAX_BYTES {
+            let pages = Pages::new(disk.text);
+            let current = page.min(pages.count() - 1);
+            self.large = Some(LargeReader {
+                pages,
+                current,
+                jump: TextEdit::new((current + 1).to_string()),
+            });
+            self.saved = String::new();
+            self.edit = TextEdit::new("");
+            self.blocks = Vec::new();
+            self.scroll_sync = ScrollSync::default();
+            self.mode = Mode::Preview;
+            self.refresh_page_outline();
+        } else {
+            self.large = None;
+            self.saved = disk.text;
+            self.edit = TextEdit::new(&self.saved);
+            self.edit.set_caret(0);
+            self.refresh_markdown();
+        }
+    }
+
+    pub(crate) fn disk_source(&self) -> &str {
+        self.large
+            .as_ref()
+            .map_or(self.saved.as_str(), |r| r.pages.source())
+    }
+
+    pub(crate) fn preview_source(&self) -> &str {
+        self.large
+            .as_ref()
+            .map_or(self.edit.text.as_str(), |r| r.pages.page(r.current).0)
+    }
+
+    pub(crate) fn literal_page(&self) -> bool {
+        self.large
+            .as_ref()
+            .is_some_and(|r| r.pages.page(r.current).1)
+    }
+
+    pub(crate) fn refresh_page_outline(&mut self) {
+        self.outline = if self.literal_page() {
+            Vec::new()
+        } else {
+            headings(self.preview_source())
+        };
+    }
+
     pub(crate) fn dirty(&self) -> bool {
-        self.edit.text != self.saved
+        self.large.is_none() && self.edit.text != self.saved
     }
     pub(crate) fn title(&self) -> String {
         self.path
@@ -71,6 +144,10 @@ impl Document {
             })
     }
     pub(crate) fn key(&self) -> String {
-        format!("document-{}", self.id)
+        if let Some(r) = &self.large {
+            format!("document-{}-page-{}", self.id, r.current)
+        } else {
+            format!("document-{}", self.id)
+        }
     }
 }

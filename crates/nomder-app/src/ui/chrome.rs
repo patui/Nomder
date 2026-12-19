@@ -121,10 +121,15 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         )
         .item(
             action("save-as", "Save As…", |s, tx| s.save(tx, true))
+                .disabled(d.large.is_some())
                 .shortcut(format!("{modifier}Shift+S")),
         )
         .separator()
-        .item(action("show-find", "Find…", reveal_find).shortcut(format!("{modifier}F")))
+        .item(
+            action("show-find", "Find…", reveal_find)
+                .disabled(d.literal_page())
+                .shortcut(format!("{modifier}F")),
+        )
         .item(
             action("outline", "Show Outline", |s, tx| {
                 s.outline = !s.outline;
@@ -132,6 +137,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                     s.set_mode(Mode::Split, tx);
                 }
             })
+            .disabled(d.literal_page())
             .checked(s.outline),
         )
         .item(
@@ -338,24 +344,30 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
         .items_center()
         .gap(4.)
         .px(8.)
-        .child(icon_button(
-            "mode-editor",
-            "Editor only",
-            &EDIT_ICON,
-            chrome,
-            d.mode == Mode::Editor,
-            s.dark,
-            |s, tx| s.set_mode(Mode::Editor, tx),
-        ))
-        .child(icon_button(
-            "mode-split",
-            "Editor and Preview",
-            &SPLIT_ICON,
-            chrome,
-            d.mode == Mode::Split,
-            s.dark,
-            |s, tx| s.set_mode(Mode::Split, tx),
-        ))
+        .child(
+            icon_button(
+                "mode-editor",
+                "Editor only",
+                &EDIT_ICON,
+                chrome,
+                d.mode == Mode::Editor,
+                s.dark,
+                |s, tx| s.set_mode(Mode::Editor, tx),
+            )
+            .disabled(d.large.is_some()),
+        )
+        .child(
+            icon_button(
+                "mode-split",
+                "Editor and Preview",
+                &SPLIT_ICON,
+                chrome,
+                d.mode == Mode::Split,
+                s.dark,
+                |s, tx| s.set_mode(Mode::Split, tx),
+            )
+            .disabled(d.large.is_some()),
+        )
         .child(icon_button(
             "mode-preview",
             "Preview only",
