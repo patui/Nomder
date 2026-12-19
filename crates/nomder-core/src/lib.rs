@@ -6,6 +6,7 @@ pub mod disk_pages;
 pub mod files;
 pub mod outline;
 pub mod paging;
+pub mod preview_style;
 pub mod recent;
 pub mod session;
 pub mod window_geometry;

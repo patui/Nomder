@@ -49,6 +49,8 @@ pub(crate) struct State {
     pub(crate) next_untitled: u64,
     pub(crate) query: TextEdit,
     pub(crate) dark: bool,
+    pub(crate) preview_style: nomder_core::preview_style::Store,
+    pub(crate) preview_style_menu: bool,
     pub(crate) outline: bool,
     pub(crate) menu: bool,
     #[cfg(any(target_os = "windows", test))]
@@ -87,6 +89,8 @@ impl Default for State {
             next_untitled: 1,
             query: TextEdit::new(""),
             dark: false,
+            preview_style: Default::default(),
+            preview_style_menu: false,
             outline: false,
             menu: false,
             #[cfg(any(target_os = "windows", test))]

@@ -1,13 +1,12 @@
-use super::{scroll_sync, theme::rgb};
+use super::{preview_style, scroll_sync, theme::rgb};
 use crate::workspace::{Document, Hits, Mode, State};
-use nomder_core::files::linked_image_in;
+use nomder_core::{files::linked_image_in, preview_style::Style};
 use rune::{
     Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, text,
     tok::{self, type_},
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
-    markdown::MarkdownStyle,
 };
 use std::{borrow::Cow, path::Path};
 
@@ -33,21 +32,6 @@ pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
     let t = tok::theme(s.dark);
     let d = &s.docs[s.active];
-    let style = MarkdownStyle::from_kit(k)
-        .body_font(TextStyle::new(13.0, 400.).lh(19.))
-        .text(if s.dark { t.text } else { rgb(10, 10, 10) })
-        .heading_font(1, TextStyle::new(28., 700.).lh(35.))
-        .heading_font(2, TextStyle::new(24., 700.).lh(31.))
-        .heading_margin(1, 40., 18.)
-        .heading_margin(2, 40., 16.)
-        .paragraph_margin(0., 17.)
-        .list_item_line_height(20.)
-        .list(24., 1.)
-        .code_block(
-            if s.dark { t.card } else { rgb(243, 246, 249) },
-            Color::TRANSPARENT,
-        );
-
     let base = d
         .path
         .as_ref()
@@ -78,6 +62,16 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         let end = start.saturating_add(q.len()).min(r.text.len());
         Some((r.text.get(..start)?, r.text.get(start..end)?, r.text.get(end..)?))
     });
+    // Raw paged text and disk-Find output are not Markdown previews.
+    let github = (s.preview_style.selected() == Style::GitHub
+        && disk_hit.is_none()
+        && !d.literal_page())
+        .then(|| preview_style::GitHub::new(s.dark));
+    let style = github.map_or_else(
+        || preview_style::nomder(k, s.dark),
+        |colors| colors.markdown(k),
+    );
+    let reading_bg = github.map_or(reading_bg, |colors| colors.background);
     let mut md = if let Some((before, hit, after)) = disk_hit {
         let source = |s: &str| text(s.to_owned()).color(t.text)
             .font(TextStyle::new(12.0, 400.0).mono().lh(17.))
@@ -169,11 +163,18 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let content = col()
         .w_full()
         .px(if split { 18. } else { 27. })
-        .pt(if split { 27. } else { 48. })
+        .pt(if split { 27. } else if github.is_some() { 32. } else { 48. })
         .pb(35.)
         .child(md);
     let content = if split {
         scroll_sync::observe_content(content, d)
+    } else {
+        content
+    };
+    let content = if github.is_some() {
+        col().w_full().items_center().child(
+            content.key("github-preview-column").max_w(preview_style::GITHUB_COLUMN),
+        )
     } else {
         content
     };

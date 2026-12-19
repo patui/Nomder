@@ -94,6 +94,14 @@ fn icon_button(
 }
 
 fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
+    use nomder_core::preview_style::Style;
+
+    fn choose(s: &mut State, style: Style) {
+        if let Err(error) = s.preview_style.choose(style) {
+            s.status = format!("Could not save preview style: {error}");
+        }
+    }
+
     fn action(id: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> MenuItem {
         MenuItem::new(title)
             .key(id)
@@ -118,6 +126,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         |s, _| {
             s.tab_context = None;
             s.remote_images.borrow_mut().menu = false;
+            s.preview_style_menu = false;
             s.menu = !s.menu;
         },
     );
@@ -204,7 +213,28 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             s.remote_images.borrow().menu,
         )
         .on_submenu(|s: &mut State, open| s.remote_images.borrow_mut().menu = open);
+    let preview_style = MenuItem::new("Preview Style")
+        .key("preview-style")
+        .submenu(
+            vec![
+                MenuEntry::item(
+                    action("preview-style-nomder", "Nomder", |s, _| {
+                        choose(s, Style::Nomder);
+                    })
+                    .checked(s.preview_style.selected() == Style::Nomder),
+                ),
+                MenuEntry::item(
+                    action("preview-style-github", "GitHub", |s, _| {
+                        choose(s, Style::GitHub);
+                    })
+                    .checked(s.preview_style.selected() == Style::GitHub),
+                ),
+            ],
+            s.preview_style_menu,
+        )
+        .on_submenu(|s: &mut State, open| s.preview_style_menu = open);
     menu.item(image_settings)
+        .item(preview_style)
         .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
         .on_close(|s: &mut State| s.menu = false)
