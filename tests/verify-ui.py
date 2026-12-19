@@ -97,6 +97,22 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert node(tab_menu, "mode-preview")["rect"][0] > 850
     assert all(node(tab_menu, key) for key in ("custom-titlebar", "window-drag-region", "window-close"))
 
+    t = tmp / "中文 路径.md"
+    t.write_text("# File with a Chinese path", encoding="utf-8")
+    replay("tab-hover", [t, root / "TEST_REPORT.md"], 1.4, "0.1,0.35,0.95,1.4")
+    idle, hover, shown, left = (tmp / f"tab-hover.{i}.json" for i in range(4))
+    frames = [elements(path) for path in (idle, hover, shown, left)]
+    assert node(frames[0], "close-1") is None and node(frames[1], "close-1")
+    assert node(frames[-1], "close-1") is None
+    assert all(node(frame, "select-2")["rect"] == node(frames[0], "select-2")["rect"]
+               for frame in frames)
+    tip = json.loads(shown.read_text(encoding="utf-8"))["tooltip"]
+    expected = str(t.resolve())
+    assert tip["text"] == expected or tip["text"] == expected.removeprefix(chr(92)*2 + "?" + chr(92))
+    assert tip["rect"][1] > node(frames[2], "tab-1")["rect"][1]
+    assert "tooltip" not in json.loads(hover.read_text(encoding="utf-8"))
+    assert "tooltip" not in json.loads(left.read_text(encoding="utf-8"))
+
     edited = tmp / "Editable.md"
     original = "# Before\n\nOriginal.\n"
     edited.write_text(original, encoding="utf-8")
@@ -132,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert node(outline, "heading-0-0")["rect"][1] < 0
     assert 0 < node(outline, "heading-0-5")["rect"][1] < 522
 
-print("PASS: preview, file picker, split drag, both menus, quit guard, editing & save, search, outline")
+print("PASS: preview, file picker, split drag, tab hover, both menus, quit guard, editing & save, search, outline")
 
 
 # Traces from the selected build also protect against a config regression a fake picker misses.

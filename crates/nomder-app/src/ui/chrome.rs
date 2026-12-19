@@ -1,5 +1,4 @@
 use super::{
-    controls::button,
     panels::reveal_find,
     theme::{Palette, rgb},
 };
@@ -31,6 +30,11 @@ static CLOSE_ICON: Icon = Icon {
     name: "nomder-close",
     view: 24.,
     body: r#"<path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+static DIRTY_ICON: Icon = Icon {
+    name: "nomder-tab-unsaved",
+    view: 24.,
+    body: r#"<circle cx="12" cy="12" r="5"/>"#,
 };
 static MARKDOWN_ICON: Icon = Icon {
     name: "nomder-md-file",
@@ -234,8 +238,22 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                         title.clone()
                     };
                     let id = d.id;
+                    let hovered = s.hovered_tab == Some(id);
+                    let dirty = d.dirty();
+                    let path = d.path.as_deref().map(tab_path).unwrap_or_default();
                     col()
-                        .key(format!("tab-{}", d.id))
+                        .key(format!("tab-{id}"))
+                        .help(path)
+                        .help_delay(0.55)
+                        .on_hover_change(move |s: &mut State, inside, tx| {
+                            if inside && s.hovered_tab != Some(id) {
+                                s.hovered_tab = Some(id);
+                            } else if !inside && s.hovered_tab == Some(id) {
+                                s.hovered_tab = None;
+                            } else {
+                                tx.live_only();
+                            }
+                        })
                         .on_secondary_press(move |s: &mut State, p, _| {
                             s.menu = false;
                             s.tab_context = Some((id, p));
@@ -274,27 +292,33 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                                             s.status.clear();
                                         }),
                                 )
-                                .child(if d.dirty() || selected {
-                                    if d.dirty() {
-                                        button(
-                                            format!("close-{}", d.id),
-                                            "●",
-                                            s.dark,
-                                            move |s, _| s.request_close(i),
-                                        )
-                                    } else {
-                                        icon_button(
-                                            &format!("close-{}", d.id),
-                                            "Close tab",
-                                            &CLOSE_ICON,
-                                            chrome,
-                                            false,
-                                            s.dark,
-                                            move |s, _| s.request_close(i),
-                                        )
-                                    }
+                                .child(if dirty || selected || hovered {
+                                    icon_button(
+                                        &format!("close-{id}"),
+                                        if dirty {
+                                            "Close tab (unsaved changes)"
+                                        } else {
+                                            "Close tab"
+                                        },
+                                        if dirty && !hovered {
+                                            &DIRTY_ICON
+                                        } else {
+                                            &CLOSE_ICON
+                                        },
+                                        chrome,
+                                        false,
+                                        s.dark,
+                                        move |s, _| {
+                                            if let Some(i) = s.docs.iter().position(|d| d.id == id)
+                                            {
+                                                s.request_close(i);
+                                            }
+                                        },
+                                    )
+                                    // The whole tab supplies the file-path tooltip, including here.
+                                    .help("")
                                 } else {
-                                    el().w(12.)
+                                    el().size(20., 23.)
                                 }),
                         )
                         .child(el().w_full().h(4.).radius(3.).fill(if selected {
@@ -353,4 +377,47 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
         .child(toolbar);
 
     bar
+}
+
+// Windows canonicalization uses extended-length paths. Keep them for file I/O,
+// but show a familiar drive or UNC path in the tooltip.
+fn tab_path(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) {
+        return windows_path_label(&path);
+    }
+    path.into_owned()
+}
+
+fn windows_path_label(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    if let Some(drive) = path.strip_prefix(r"\\?\")
+        && matches!(drive.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
+    {
+        return drive.into();
+    }
+    path.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::windows_path_label;
+
+    #[test]
+    fn tab_path_hides_only_familiar_windows_prefixes() {
+        assert_eq!(
+            windows_path_label(r"\\?\C:\中文 文件\Demo.md"),
+            r"C:\中文 文件\Demo.md"
+        );
+        assert_eq!(
+            windows_path_label(r"\\?\UNC\host\shared\Demo.md"),
+            r"\\host\shared\Demo.md"
+        );
+        assert_eq!(
+            windows_path_label(r"\\?\Volume{ID}\Demo.md"),
+            r"\\?\Volume{ID}\Demo.md"
+        );
+    }
 }

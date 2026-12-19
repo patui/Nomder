@@ -327,3 +327,85 @@ fn tab_reveal_requests_the_right_clicked_file_from_host() {
     );
     assert_eq!(active_path(&rt), Some(b.as_path()));
 }
+
+#[test]
+fn tab_hover_shows_close_and_delayed_full_path_without_shifting_neighbors() {
+    let f = Fixture::new();
+    let a = f.file("中文 文件 with an intentionally long name.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a.clone(), b.clone()]);
+    let (x, y) = rt.find("select-1").unwrap();
+    let neighbor = rt.find("select-2").unwrap();
+    assert!(rt.find("close-1").is_none());
+
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.hovered_tab, Some(1));
+    assert!(rt.find("close-1").is_some());
+    assert_eq!(rt.find("select-2").unwrap(), neighbor);
+    assert!(
+        rt.help_tooltip().is_none(),
+        "path tooltip must wait for a hover"
+    );
+    rt.frame(0.60);
+    let (tip, rect) = rt.help_tooltip().expect("path tooltip after delay");
+    let display = a.to_string_lossy();
+    let display = display.strip_prefix(r"\\?\").unwrap_or(&display);
+    assert_eq!(tip, display);
+    assert!(rect[1] > y);
+
+    let (cx, cy) = rt.find("close-1").unwrap();
+    rt.pointer_move(cx, cy);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.hovered_tab,
+        Some(1),
+        "moving to × stays inside the tab"
+    );
+    rt.click("close-1");
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), vec![0, 2]);
+    assert_eq!(
+        active_path(&rt),
+        Some(b.as_path()),
+        "× must not select the inactive tab"
+    );
+}
+
+#[test]
+fn leaving_the_tab_hides_its_tooltip_and_close_and_unsaved_still_prompts() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a, b]);
+    let (x, y) = rt.find("select-1").unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    rt.frame(0.60);
+    assert!(rt.help_tooltip().is_some());
+    rt.pointer_leave();
+    settle(&mut rt);
+    assert!(rt.help_tooltip().is_none());
+    assert!(rt.find("close-1").is_none());
+
+    rt.click("select-1");
+    edit(&mut rt, "Unsaved");
+    rt.click("select-2");
+    settle(&mut rt);
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    rt.click("close-1");
+    settle(&mut rt);
+    assert!(matches!(rt.state.pending_close, Some(Close::Tab(1))));
+    assert_eq!(open_ids(&rt), vec![0, 1, 2]);
+}
+
+#[test]
+fn virtual_welcome_has_no_fake_file_path_tooltip() {
+    let mut rt = runtime(&[]);
+    let (x, y) = rt.find("select-0").unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+    rt.frame(0.70);
+    assert!(rt.help_tooltip().is_none());
+}

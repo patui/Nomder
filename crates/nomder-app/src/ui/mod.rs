@@ -12,7 +12,7 @@ pub(crate) use window::HEIGHT as TITLEBAR_HEIGHT;
 use crate::workspace::{Close, Mode, State};
 use controls::button;
 use rune::{
-    Cx, El, col, el, row, text,
+    Cx, El, HelpLook, col, el, row, text,
     tok::{self, type_},
 };
 use rune_kit::{
@@ -22,6 +22,11 @@ use rune_kit::{
 use theme::Palette;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.help_look(
+        HelpLook::system(s.dark)
+            .max_width(Some(720.))
+            .padding(10., 6.),
+    );
     let k = Kit::neutral(s.dark);
     let t = tok::theme(s.dark);
     let p = Palette::new(s.dark);

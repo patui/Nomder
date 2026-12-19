@@ -40,6 +40,7 @@ pub(crate) struct State {
     pub(crate) dark: bool,
     pub(crate) outline: bool,
     pub(crate) menu: bool,
+    pub(crate) hovered_tab: Option<u64>,
     pub(crate) tab_context: Option<(u64, PointerPress)>,
     pub(crate) find_open: bool,
     pub(crate) pending_close: Option<Close>,
@@ -63,6 +64,7 @@ impl Default for State {
             dark: false,
             outline: false,
             menu: false,
+            hovered_tab: None,
             tab_context: None,
             find_open: false,
             pending_close: None,
@@ -129,6 +131,9 @@ impl State {
     pub(crate) fn close(&mut self, i: usize) {
         if i >= self.docs.len() {
             return;
+        }
+        if self.hovered_tab == Some(self.docs[i].id) {
+            self.hovered_tab = None;
         }
         self.docs.remove(i);
         self.image_handles.borrow_mut().clear();
