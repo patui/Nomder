@@ -74,3 +74,18 @@ tested independently via `cargo test -p nomder-core --locked`.
 Add new modules at these boundaries instead of giving the core access to UI
 state. Introduce another crate only for an independently testable dependency
 boundary, not for every feature.
+
+## Split scrolling and window chrome
+
+- `ui/scroll_sync.rs` pairs source layout and preview layout at Markdown
+  block boundaries. It interpolates between anchors, clamps to both viewports,
+  and falls back to proportional scrolling if a layout anchor is unavailable.
+  Only user scroll and its momentum initiate synchronization; the matching
+  pane's programmatic movement is never fed back. Geometry belongs to each
+  document tab in `workspace/split_scroll.rs`.
+- `ui/window.rs` paints the titlebar and buttons from Nomder's own theme.
+  The Rune custom frame still provides the operating system's window handle,
+  platform movement/resize and maximize/minimize. Menu Exit and custom Close
+  both call the workspace's guarded exit command. The command checks every
+  tab for drafts before asking the host to terminate. OS close/quit callbacks
+  apply the same guard to system shortcuts.

@@ -147,7 +147,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             |s, _| s.dark = !s.dark,
         ))
         .separator()
-        .item(action("exit", "Exit Nomder", |_, tx| tx.request_quit()))
+        .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
         .on_close(|s: &mut State| s.menu = false)
         .build(k, overlays)

@@ -95,6 +95,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert all(node(tab_menu, key) for key in
                ["tab-close", "tab-close-others", "tab-close-right", "tab-copy-path", "tab-reveal"])
     assert node(tab_menu, "mode-preview")["rect"][0] > 850
+    assert all(node(tab_menu, key) for key in ("custom-titlebar", "window-drag-region", "window-close"))
 
     edited = tmp / "Editable.md"
     original = "# Before\n\nOriginal.\n"
@@ -102,6 +103,18 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     quit_tree = replay("quit-guard", edited, 1.5)
     assert node(quit_tree, "keep-editing") and node(quit_tree, "discard")
     assert edited.read_text(encoding="utf-8") == original
+
+    # Capture a tree after the exit would have happened. A normal process exit
+    # with no later frame tests the actual executable/host, not just a queued request.
+    for script in ("exit-clean", "exit-discard", "exit-titlebar"):
+        path = tmp / f"{script}.json"
+        run = subprocess.run(
+            [str(app), str(edited), "--size", "957x522", "--script", f"tests/{script}.json",
+             "--at", "2", "--snap", str(tmp / f"{script}.png"), "--tree", str(path)],
+            cwd=root, capture_output=True, text=True, timeout=30,
+        )
+        assert run.returncode == 0 and not path.exists(), (script, run.stderr)
+        assert edited.read_text(encoding="utf-8") == original
 
     saved = replay("workspace", edited, 3.3, "0.3,1.15,1.6,1.85,2.25,3.3")
     assert "Before" in text(elements(tmp / "workspace.0.json"), "input")

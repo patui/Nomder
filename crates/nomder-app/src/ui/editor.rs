@@ -1,5 +1,5 @@
-use crate::workspace::State;
-use nomder_core::outline::headings;
+use super::scroll_sync;
+use crate::workspace::{Mode, State};
 use rune::{Color, El, ScrollSpec, TextStyle, col};
 use rune_kit::{CodeEditor, Kit};
 
@@ -7,7 +7,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     let d = &s.docs[s.active];
 
     let id = d.id;
-    let source = CodeEditor::new(&d.edit)
+    let mut source = CodeEditor::new(&d.edit)
         .key(format!("source-{id}"))
         .label("Markdown source")
         .style(TextStyle::new(13., 400.).mono().lh(19.))
@@ -28,11 +28,13 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         })
         .on_change(move |s: &mut State, _| {
             if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
-                d.outline = headings(&d.edit.text);
+                d.refresh_markdown();
             }
-        })
-        .build(k);
-    col()
+        });
+    if d.mode == Mode::Split {
+        source = source.layout_handle(&d.scroll_sync.source);
+    }
+    let pane = col()
         .key(format!("editor-scroll-{id}"))
         .grow(1.)
         .h_full()
@@ -41,5 +43,10 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             stick_bottom: false,
         })
         .fill(reading_bg)
-        .child(source)
+        .child(source.build(k));
+    if d.mode == Mode::Split {
+        scroll_sync::viewport(pane, id, 0)
+    } else {
+        pane
+    }
 }

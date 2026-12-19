@@ -1,12 +1,11 @@
 pub(crate) mod commands;
 mod document;
+mod split_scroll;
 
 pub(crate) use document::Document;
-use nomder_core::{
-    files::{markdown_path, read_disk},
-    outline::headings,
-};
+use nomder_core::files::{markdown_path, read_disk};
 use rune::{PointerPress, TextEdit};
+pub(crate) use split_scroll::BlockId;
 use std::{fs, path::PathBuf, time::Instant};
 
 const INTRO: &str = include_str!("../../../../Welcome.md");
@@ -185,8 +184,8 @@ impl State {
                     d.bom = disk.bom;
                     d.disk_changed = false;
                     if differs {
-                        d.outline = headings(&disk.text);
                         d.edit = TextEdit::new(&disk.text);
+                        d.refresh_markdown();
                         d.edit.set_caret(0);
                         d.saved = disk.text;
                         changed = true;

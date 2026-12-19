@@ -1,77 +1,75 @@
-# Nomder 0.2.1 preview
+# Nomder
 
-A native Markdown workspace in Rust and Rune. No embedded web browser, server,
-or AI dependency. The workspace layout is inspired by
-[IntelliJ IDEA's Markdown editor](https://www.jetbrains.com/help/idea/markdown.html).
+Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器。界面参考 [IntelliJ IDEA 的 Markdown 编辑器](https://www.jetbrains.com/help/idea/markdown.html)，不嵌入浏览器，不需要服务器或 AI 服务。文档在本机打开、编辑和渲染。
 
-## Workspace
+## 功能
 
-- Multiple file tabs with per-tab editor, split and preview modes. Preview is
-  the initial mode; the three mode buttons are at the top right.
-- Editable Markdown with syntax coloring, line numbers, undo/redo and a live
-  side-by-side preview. Drag the divider to resize it.
-- The **⋮** menu contains Open, New Tab, Save, Save As, Find, Show Outline,
-  Reload from Disk, theme switching and Exit Nomder.
-- Right-click a tab for Close Tab, Close Other Tabs, Close Tabs to the Right,
-  Copy File Path and Show in File Manager. Batch close keeps unsaved tabs.
-- Native CommonMark/GFM rendering with code highlighting, supported Mermaid
-  diagrams and LaTeX. No automatic remote image downloads.
-- UTF-8 Markdown and plain text; 16 MiB per file. Save is explicit. External
-  changes do not silently replace a local draft.
-- App icon: editable SVG, 256 px PNG wired into the running window, and a
-  multi-size Windows ICO under `assets/`. Installer/executable icon resources
-  are a separate packaging step.
+- **多标签**：每个标签可独立切换「仅编辑」「编辑并预览」「仅预览」。默认打开预览，使用右上角三个按钮切换。
+- **分栏同步滚动**：在编辑区或预览区滚动，另一侧会跟随到对应的 Markdown 内容。可拖动分隔线调整两侧宽度。
+- **编辑与渲染**：语法高亮、行号、撤销／重做和实时预览。支持 CommonMark、GFM 表格、代码高亮，以及受支持的 Mermaid 图和 LaTeX 公式。不会自动下载远程图片。
+- **文件操作**：可用菜单打开，也可拖入窗口。支持 UTF-8 Markdown 和纯文本，单文件上限 16 MiB。外部修改不会静默覆盖未保存的编辑。
+- **窗口和主题**：自绘标题栏随浅色／深色主题切换，保留窗口拖动和边缘缩放。右上角关闭与菜单退出都会检查未保存的标签。
+- **菜单**：右上角「⋮」提供打开、新建标签、保存、另存、查找、大纲、从磁盘重新加载、主题切换和退出。标签右键可关闭当前、其他或右侧标签，也可复制路径或在文件管理器中定位；批量关闭会保留未保存的标签。
 
-**Keyboard:** Ctrl/Cmd+O opens and Ctrl/Cmd+N creates a tab. Ctrl/Cmd+S saves,
-Ctrl/Cmd+Shift+S saves under a new filename. Ctrl/Cmd+W closes a tab, Ctrl+Tab
-switches tabs, and Ctrl/Cmd+F searches the preview. F3 / Shift+F3 steps between
-results; Ctrl/Cmd+R reloads without replacing a draft.
+当前为 **v0.2.2 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上验证窗口交互和 Explorer 集成。
 
-## Build
+## 快捷键
 
-Install Git and Rust via rustup. On Linux install the system development package
-for xkbcommon (e.g. `sudo apt install libxkbcommon-dev` on Debian), and
-`libxkbcommon-x11-0` if using X11. The bootstrap scripts fetch the pinned Rune
-commit `60cc4d6173295bc40ed772d48fe60587ee4b1669` without modifying its source.
+| 操作 | 快捷键 |
+| --- | --- |
+| 打开文件／新建标签 | Ctrl/Cmd+O／Ctrl/Cmd+N |
+| 保存／另存为 | Ctrl/Cmd+S／Ctrl/Cmd+Shift+S |
+| 关闭标签／切换标签 | Ctrl/Cmd+W／Ctrl+Tab |
+| 查找／下一处／上一处 | Ctrl/Cmd+F／F3／Shift+F3 |
+| 从磁盘重新加载（保留未保存草稿） | Ctrl/Cmd+R |
+| 退出 Nomder | Ctrl/Cmd+Q |
 
-Linux/macOS:
+## 从源码构建
 
-```sh
-bash bootstrap.sh
-./target/release/nomder Welcome.md
-```
+先安装 Git 和 Rust（建议使用 rustup）。构建脚本会拉取锁定的 Rune 提交 `60cc4d6173295bc40ed772d48fe60587ee4b1669`，不会修改其源码。
 
-Windows PowerShell (Rust + native Visual Studio C++ build tools):
+### Windows（PowerShell）
+
+安装 Visual Studio C++ 生成工具和 Windows SDK。Surface 上先运行 `rustc -vV`，确认 `host` 为 `aarch64-pc-windows-msvc`，不要用 x64 仿真构建代替 ARM64 实测。
 
 ```powershell
 .\bootstrap.ps1
 .\target\release\nomder.exe Welcome.md
 ```
 
-For Surface, confirm `rustc -vV` reports `aarch64-pc-windows-msvc` before
-building. This preview was checked in cloud Linux x64, not on native Windows.
+已有本地仓库时，先运行 `git pull --ff-only`，再重新构建。
 
-## Windows file associations
+### Linux / macOS
 
-After building, keep nomder.exe and nomder.ico together. From the repository root,
-run the following to put Nomder in the current user's **Open with** list for .md,
-.markdown and .mdown. The script does not change the default editor.
-
-    .\packaging\windows\Set-NomderFileAssociation.ps1 -Mode Register
-
-Pass -Executable with an absolute path for a portable installation. To remove
-the registration, run it with -Mode Unregister and the same executable path.
-To open files by double-clicking, choose Nomder as the default in Windows.
-The script does not register .txt files.
-
-## Architecture and tests
-
-See [architecture and dependency rules](docs/ARCHITECTURE.md) and
-[verification results](TEST_REPORT.md) and the [full QA matrix](docs/QA_MATRIX.md).
+Linux 需要 xkbcommon 开发包，例如 Debian 上的 `libxkbcommon-dev`；X11 环境还需要 `libxkbcommon-x11-0`。
 
 ```sh
-cargo test --workspace --locked
-cargo run --locked -- TEST_REPORT.md --script tests/preview.json --snap nomder.png --size 957x522
+bash bootstrap.sh
+./target/release/nomder Welcome.md
 ```
 
-The pinned Rune and third-party components retain their own licenses.
+## Windows 文件关联
+
+构建完成后，保持 `nomder.exe` 和 `nomder.ico` 在同一目录。从仓库根目录运行：
+
+```powershell
+.\packaging\windows\Set-NomderFileAssociation.ps1 -Mode Register
+```
+
+脚本会将 Nomder 加入当前用户的「打开方式」，支持 `.md`、`.markdown`、`.mdown`，不会更改默认应用，也不会注册 `.txt`。如需双击时直接启动 Nomder，请在 Windows 中手动设为默认应用。
+
+便携部署可传入 `-Executable` 指定 EXE 的绝对路径。取消注册时使用 `-Mode Unregister`，并指定同一个 EXE 路径。
+
+## 架构与测试
+
+核心库 `nomder-core` 负责文件与 Markdown 解析规则；桌面端 `nomder-app` 将窗口生命周期、工作区状态和界面组件分开。详见[架构说明](docs/ARCHITECTURE.md)、[验证报告](TEST_REPORT.md)和[全功能验收矩阵](docs/QA_MATRIX.md)。
+
+```sh
+cargo test --workspace --locked -- --test-threads=1
+cargo build --locked
+python tests/verify-ui.py
+```
+
+Windows 可给回放脚本传入 `target/debug/nomder.exe`。回放不等于 Windows 实机验收。
+
+`assets/` 内含 Nomder 图标的 SVG、PNG 和 Windows ICO。Rune 及第三方组件保留各自许可证。

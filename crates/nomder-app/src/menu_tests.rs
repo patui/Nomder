@@ -223,33 +223,46 @@ fn more_theme_switches_both_ways() {
     more(&mut rt, "theme");
     assert!(!rt.state.dark);
 }
-fn deliver_host_quit(rt: &mut Runtime<State>) {
-    let pending = rt.core_mut().take_quit_consent();
-    assert!(pending.is_some(), "Exit menu did not issue a quit request");
-    // The production menu always requests the user-initiated exit path.
-    rt.request_quit(rune::QuitReason::User);
-}
 #[test]
-fn more_exit_accepts_clean_quit_and_guards_dirty_quit() {
-    let mut clean = runtime(&[]);
-    more(&mut clean, "exit");
-    // The in-process runtime yields a quit request; the host consumes it.
-    deliver_host_quit(&mut clean);
-    assert!(clean.quitted());
-    let f = Fixture::new();
-    let a = f.file("A.md", "# Alpha");
-    let mut dirty = runtime(std::slice::from_ref(&a));
-    edit(&mut dirty, "X");
-    more(&mut dirty, "exit");
-    deliver_host_quit(&mut dirty);
-    assert!(!dirty.quitted());
-    assert!(matches!(dirty.state.pending_close, Some(Close::Window)));
-    dirty.click("keep-editing");
-    settle(&mut dirty);
-    assert!(!dirty.quitted());
-    assert!(dirty.state.docs[1].dirty());
-    assert_eq!(fs::read_to_string(a).unwrap(), "# Alpha");
+fn exit_paths_emit_real_shell_quit_and_guard_dirty_tabs() {
+    for exit in ["exit", "window-close"] {
+        let invoke = |rt: &mut Runtime<State>| {
+            if exit == "exit" {
+                more(rt, exit);
+            } else {
+                rt.click(exit);
+                settle(rt);
+            }
+        };
+        let mut clean = runtime(&[]);
+        invoke(&mut clean);
+        assert_eq!(
+            clean.take_shell_request(),
+            Some(rune::Shell::Quit),
+            "{exit}"
+        );
+
+        let f = Fixture::new();
+        let a = f.file("A.md", "# Alpha");
+        let mut dirty = runtime(std::slice::from_ref(&a));
+        edit(&mut dirty, "X");
+        invoke(&mut dirty);
+        assert_eq!(dirty.take_shell_request(), None);
+        assert!(matches!(dirty.state.pending_close, Some(Close::Window)));
+        dirty.click("keep-editing");
+        settle(&mut dirty);
+        assert!(dirty.state.pending_close.is_none());
+        assert_eq!(dirty.take_shell_request(), None);
+        assert!(dirty.state.docs[1].dirty());
+
+        invoke(&mut dirty);
+        dirty.click("discard");
+        settle(&mut dirty);
+        assert_eq!(dirty.take_shell_request(), Some(rune::Shell::Quit));
+        assert_eq!(fs::read_to_string(a).unwrap(), "# Alpha");
+    }
 }
+
 #[test]
 fn tab_close_applies_to_right_clicked_tab_not_current() {
     let f = Fixture::new();

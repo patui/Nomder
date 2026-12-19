@@ -1,4 +1,4 @@
-use super::theme::rgb;
+use super::{scroll_sync, theme::rgb};
 use crate::workspace::{Mode, State};
 use nomder_core::files::linked_image_in;
 use rune::{
@@ -41,14 +41,23 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         .map(Path::to_path_buf);
     let cache = s.images.clone();
     let handles = s.image_handles.clone();
-    let md = Markdown::new(d.edit.text.as_str())
-        .key(d.key())
-        .block_keys(
-            d.outline
+    // Keep heading keys used by the outline, then key the remaining top-level blocks.
+    let mut keys: Vec<_> = d
+        .outline
+        .iter()
+        .enumerate()
+        .map(|(i, h)| (h.offset, format!("heading-{}-{i}", d.id)))
+        .collect();
+    if d.mode == Mode::Split {
+        keys.extend(
+            d.blocks
                 .iter()
-                .enumerate()
-                .map(|(i, h)| (h.offset, format!("heading-{}-{i}", d.id))),
-        )
+                .map(|&byte| (byte, scroll_sync::key(d, byte))),
+        );
+    }
+    let mut md = Markdown::new(d.edit.text.as_str())
+        .key(d.key())
+        .block_keys(keys)
         .highlights(hits)
         .selectable(true)
         .tasks_read_only()
@@ -77,6 +86,21 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             }
         })
         .render(&style);
+    let split = d.mode == Mode::Split;
+    if split {
+        scroll_sync::observe_blocks(&mut md, d);
+    }
+    let content = col()
+        .w_full()
+        .px(if split { 18. } else { 27. })
+        .pt(if split { 27. } else { 48. })
+        .pb(35.)
+        .child(md);
+    let content = if split {
+        scroll_sync::observe_content(content, d)
+    } else {
+        content
+    };
     let viewport = col()
         .key(format!("scroll-{}", d.id))
         .grow(1.)
@@ -86,14 +110,12 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             stick_bottom: false,
         })
         .fill(reading_bg)
-        .child(
-            col()
-                .w_full()
-                .px(if d.mode == Mode::Split { 18. } else { 27. })
-                .pt(if d.mode == Mode::Split { 27. } else { 48. })
-                .pb(35.)
-                .child(md),
-        );
+        .child(content);
+    let viewport = if split {
+        scroll_sync::viewport(viewport, d.id, 1)
+    } else {
+        viewport
+    };
     viewport
         .scroll_bar_styled(
             ScrollBarStyle::native(

@@ -4,6 +4,25 @@ use rune::{FileDialogOptions, Tx};
 use std::path::PathBuf;
 
 impl State {
+    pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
+        self.menu = false;
+        self.tab_context = None;
+        if self.docs.iter().any(Document::dirty) {
+            self.pending_close = Some(Close::Window);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// App-owned Exit and titlebar Close both make the same decision immediately. Do
+    /// not round-trip through host quit consent for an action we already handle here.
+    pub(crate) fn request_exit(&mut self, tx: &mut Tx) {
+        if !self.defer_exit_if_dirty() {
+            tx.quit();
+        }
+    }
+
     pub(crate) fn save_at(&mut self, i: usize, path: PathBuf) -> Result<(), String> {
         let path = canonical_destination(&path)?;
         if self

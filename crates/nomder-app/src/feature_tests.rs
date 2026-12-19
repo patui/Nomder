@@ -1,5 +1,5 @@
 use crate::{
-    menu_tests::{Fixture, active_path, edit, key, more, open_ids, runtime, settle},
+    menu_tests::{Fixture, active_path, edit, key, open_ids, runtime, settle},
     workspace::{Close, Mode, State},
 };
 use rune::{FileDialogKind, Key, KeyEvent, Mods, Runtime};
@@ -384,4 +384,55 @@ fn welcome_and_unsaved_tabs_do_not_offer_file_path_actions() {
         key(&mut rt, Key::Escape);
         settle(&mut rt);
     }
+}
+
+#[test]
+fn split_wheel_follows_markdown_blocks_both_ways_without_echo() {
+    use crate::menu_tests::{Fixture, runtime, settle};
+    let f = Fixture::new();
+    let mut md = String::new();
+    for i in 0..48 {
+        md.push_str(&format!("## Section {i}\n\n"));
+        for j in 0..(i % 7 + 1) {
+            md.push_str(&format!(
+                "Paragraph {j} has wrapped 中文 text. {}\n\n",
+                "Body words. ".repeat(j * 4)
+            ));
+        }
+    }
+    let mut rt = runtime(&[f.file("scroll.md", &md)]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    let offsets = |rt: &rune::Runtime<_>| {
+        ["editor-scroll-1", "scroll-1"].map(|key| rt.scroll_offset_f64(key).unwrap().1)
+    };
+    let wheel = |rt: &mut rune::Runtime<_>, key: &str, dy| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.wheel(x, y, dy);
+        settle(rt);
+    };
+    let geometry = &rt.state.docs[1].scroll_sync.preview;
+    assert!(
+        geometry.block_y.borrow().len() > 100,
+        "Markdown blocks did not expose layout anchors"
+    );
+    let start = offsets(&rt);
+    wheel(&mut rt, "editor-scroll-1", -1100.);
+    let a = offsets(&rt);
+    assert!(
+        a[0] > start[0] + 50. && a[1] > start[1] + 50.,
+        "{a:?} from {start:?}"
+    );
+    // Real wheel input on the preview must take over as the source, in the opposite direction.
+    wheel(&mut rt, "scroll-1", 400.);
+    let b = offsets(&rt);
+    assert!(b[0] < a[0] - 20. && b[1] < a[1] - 20., "{b:?} from {a:?}");
+    for _ in 0..3 {
+        settle(&mut rt);
+    }
+    assert_eq!(
+        offsets(&rt),
+        b,
+        "mirrored jumps must not keep scrolling each other"
+    );
 }

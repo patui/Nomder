@@ -1,5 +1,6 @@
+use super::split_scroll::ScrollSync;
 use super::{INTRO, Mode};
-use nomder_core::outline::{Heading, headings};
+use nomder_core::outline::{Heading, block_starts, headings};
 use rune::TextEdit;
 use std::{path::PathBuf, time::SystemTime};
 
@@ -13,6 +14,8 @@ pub(crate) struct Document {
     pub(crate) bom: bool,
     pub(crate) disk_changed: bool,
     pub(crate) outline: Vec<Heading>,
+    pub(crate) blocks: Vec<usize>,
+    pub(crate) scroll_sync: ScrollSync,
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
 }
@@ -25,6 +28,7 @@ impl Document {
         len: u64,
     ) -> Self {
         let outline = headings(&source);
+        let blocks = block_starts(&source);
         let mut edit = TextEdit::new(&source);
         edit.set_caret(0);
         Self {
@@ -37,10 +41,19 @@ impl Document {
             bom: false,
             disk_changed: false,
             outline,
+            blocks,
+            scroll_sync: ScrollSync::default(),
             modified,
             len,
         }
     }
+    pub(crate) fn refresh_markdown(&mut self) {
+        self.outline = headings(&self.edit.text);
+        self.blocks = block_starts(&self.edit.text);
+        self.scroll_sync
+            .retain_blocks(self.outline.len(), &self.blocks);
+    }
+
     pub(crate) fn dirty(&self) -> bool {
         self.edit.text != self.saved
     }

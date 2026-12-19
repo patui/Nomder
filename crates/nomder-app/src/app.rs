@@ -3,10 +3,10 @@ use crate::{
         panels::{find_step, reveal_find},
         view,
     },
-    workspace::{Close, Document, State, commands::open_dialog},
+    workspace::{State, commands::open_dialog},
 };
 use nomder_core::files::markdown_path;
-use rune::{App, AppSpec, CloseResponse, QuitResponse, TextEdit, Tx};
+use rune::{App, AppSpec, CloseResponse, QuitResponse, TextEdit, Titlebar, Tx};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -65,6 +65,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.query = TextEdit::new("");
         }
         true
+    } else if ev.is_command('q') {
+        s.request_exit(tx);
+        true
     } else if ev.is_command('o') {
         open_dialog(s, tx);
         true
@@ -107,21 +110,24 @@ pub(crate) fn build() -> App<State> {
         ..AppSpec::new("Nomder", (1100.0, 780.0), init, view)
     };
     App::new(spec)
+        .titlebar(
+            Titlebar::new(crate::ui::TITLEBAR_HEIGHT)
+                .controls(false)
+                .own_frame(true),
+        )
         .on_open_files(|s, files, tx| {
             s.open(files);
             tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
         })
         .on_close_request(|s, _| {
-            if s.docs.iter().any(Document::dirty) {
-                s.pending_close = Some(Close::Window);
+            if s.defer_exit_if_dirty() {
                 CloseResponse::Defer
             } else {
                 CloseResponse::Close
             }
         })
         .on_quit_request(|s, _| {
-            if s.docs.iter().any(Document::dirty) {
-                s.pending_close = Some(Close::Window);
+            if s.defer_exit_if_dirty() {
                 QuitResponse::Defer
             } else {
                 QuitResponse::Quit

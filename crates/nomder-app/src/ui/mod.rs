@@ -3,7 +3,11 @@ mod controls;
 mod editor;
 pub(crate) mod panels;
 mod preview;
+mod scroll_sync;
 mod theme;
+mod window;
+
+pub(crate) use window::HEIGHT as TITLEBAR_HEIGHT;
 
 use crate::workspace::{Close, Mode, State};
 use controls::button;
@@ -17,7 +21,7 @@ use rune_kit::{
 };
 use theme::Palette;
 
-pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(s.dark);
     let t = tok::theme(s.dark);
     let p = Palette::new(s.dark);
@@ -61,6 +65,7 @@ pub(crate) fn view(s: &State, _: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(reading_bg)
+        .child(window::titlebar(s, cx, &p))
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
     if s.find_open && d.mode.preview() {

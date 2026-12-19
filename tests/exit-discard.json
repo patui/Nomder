@@ -1,0 +1,6 @@
+[
+  {"t":0.10,"type":"tap","key":"mode-editor"},
+  {"t":0.27,"type":"type","text":"Unsaved"},
+  {"t":0.60,"type":"tap","key":"window-close"},
+  {"t":0.95,"type":"tap","key":"discard"}
+]
