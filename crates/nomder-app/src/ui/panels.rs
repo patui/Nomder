@@ -77,7 +77,8 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     if !d.mode.preview() || d.literal_page() {
         return;
     }
-    let count = markdown::find(d.preview_source(), &s.query.text, Case::Insensitive).len();
+    let hits = markdown::find(d.preview_source(), &s.query.text, Case::Insensitive);
+    let count = hits.len();
     if count == 0 {
         return;
     }
@@ -88,7 +89,15 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         (Some(current), false) => (current % count + count - 1) % count,
     };
     s.search_index = Some(index);
-    tx.scroll_into_view(Markdown::highlight_key(index));
+    let mark = Markdown::highlight_key(index);
+    if super::preview::windowed(d)
+        && let Some(range) = hits[index].first()
+        && let Some(row) = super::preview::row_key_at(d, range.start)
+    {
+        tx.scroll_center_highlight_in(format!("scroll-{}", d.id), row, mark);
+    } else {
+        tx.scroll_into_view(mark);
+    }
 }
 
 pub(super) fn large_reader(s: &State) -> El {

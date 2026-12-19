@@ -22,12 +22,17 @@ fn setup(s: &mut State, wake: rune::Waker) {
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after(Duration::from_secs(1));
     let mut changed = s.math.changed();
+    if s.docs[s.active].poll_preview(Instant::now(), tx) {
+        s.search_index = None;
+        changed = true;
+    }
     let ready = s
         .image_handles
         .borrow()
         .values()
         .filter(|i| i.is_ready())
         .count();
+    s.remote_images.borrow_mut().trim_windowed();
     let ready = ready + s.remote_images.borrow().ready_count();
     if ready != s.images_ready {
         s.images_ready = ready;

@@ -52,16 +52,61 @@ pub(crate) struct RemoteImages {
     seen: HashSet<Url>,
     next: u64,
     pass: u64,
+    windowed_doc: Option<u64>,
 }
 
 impl RemoteImages {
+    #[cfg(test)]
     pub(crate) fn begin(&mut self) {
+        self.begin_preview(None);
+    }
+
+    pub(crate) fn begin_preview(&mut self, windowed_doc: Option<u64>) {
         self.seen.clear();
+        if self.windowed_doc != windowed_doc {
+            self.handles
+                .retain(|_, entry| entry.image.frame_count() != 0);
+        }
+        self.windowed_doc = windowed_doc;
         self.pass += 1;
     }
 
     pub(crate) fn end(&mut self) {
-        self.prune(CACHE_ENTRIES, CACHE_DECODED_BYTES);
+        // Windowed rows ask for images after view(), including on scroll-only remounts.
+        // The eager pass's seen set cannot tell which of those rows is visible.
+        if self.windowed_doc.is_none() {
+            self.prune(CACHE_ENTRIES, CACHE_DECODED_BYTES);
+        }
+    }
+
+    pub(crate) fn trim_windowed(&mut self) {
+        if self.windowed_doc.is_some() {
+            self.trim_lazy(MAX_IMAGES, CACHE_DECODED_BYTES);
+        }
+    }
+
+    fn trim_lazy(&mut self, max_entries: usize, dec_budget: usize) {
+        let mut total = self
+            .handles
+            .values()
+            .map(|e| e.image.decoded_bytes())
+            .sum::<usize>();
+        if self.handles.len() <= max_entries && total <= dec_budget {
+            return;
+        }
+        let mut order: Vec<_> = self
+            .handles
+            .iter()
+            .map(|(url, entry)| (entry.last_used, url.clone(), entry.image.decoded_bytes()))
+            .collect();
+        order.sort_unstable_by_key(|(age, _, _)| *age);
+        for (_, url, bytes) in order {
+            if self.handles.len() <= max_entries && total <= dec_budget {
+                break;
+            }
+            self.handles.remove(&url);
+            total = total.saturating_sub(bytes);
+        }
     }
 
     fn prune(&mut self, max_entries: usize, max_decoded_bytes: usize) {
@@ -102,12 +147,10 @@ impl RemoteImages {
     }
 
     pub(crate) fn ready_count(&self) -> usize {
-        self.seen
+        self.handles
             .iter()
-            .filter(|url| {
-                self.handles
-                    .get(*url)
-                    .is_some_and(|entry| entry.image.is_ready())
+            .filter(|(url, entry)| {
+                (self.windowed_doc.is_some() || self.seen.contains(*url)) && entry.image.is_ready()
             })
             .count()
     }
@@ -130,13 +173,21 @@ impl RemoteImages {
             return None;
         }
         url.set_fragment(None);
-        if self.seen.len() >= MAX_IMAGES && !self.seen.contains(&url) {
-            return None;
+        let lazy = self.windowed_doc.is_some();
+        if lazy {
+            self.pass += 1;
+        } else {
+            if self.seen.len() >= MAX_IMAGES && !self.seen.contains(&url) {
+                return None;
+            }
+            self.seen.insert(url.clone());
         }
-        self.seen.insert(url.clone());
         if let Some(entry) = self.handles.get_mut(&url) {
             entry.last_used = self.pass;
             return Some(entry.image.clone());
+        }
+        if lazy {
+            self.trim_lazy(MAX_IMAGES - 1, CACHE_DECODED_BYTES);
         }
         // Scoped to this ImageCache and namespaced away from local content-addressed handles.
         self.next += 1;

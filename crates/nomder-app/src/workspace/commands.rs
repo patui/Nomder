@@ -186,7 +186,8 @@ impl State {
             self.status = READ_ONLY.into();
             return;
         }
-        d.mode = mode;
+        d.sync_mode(mode);
+        self.search_index = None;
         if mode.editor() {
             tx.focus("input", false);
         }

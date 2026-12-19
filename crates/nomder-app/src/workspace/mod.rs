@@ -6,7 +6,7 @@ mod session;
 mod split_scroll;
 mod untitled;
 
-pub(crate) use document::Document;
+pub(crate) use document::{Document, WINDOWED_PREVIEW_BYTES};
 use nomder_core::files::{MAX_BYTES, MAX_READING_BYTES, markdown_path, read_disk, read_document};
 use rune::{PointerPress, TextEdit};
 pub(crate) use split_scroll::BlockId;

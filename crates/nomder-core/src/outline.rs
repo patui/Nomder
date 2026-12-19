@@ -8,9 +8,45 @@ pub struct Heading {
 }
 
 pub fn headings(source: &str) -> Vec<Heading> {
+    index(source, true, false).0
+}
+
+/// Source line starts for rendered top-level blocks. The preview renderer may
+/// decline a key when its Markdown dialect disagrees; callers skip those anchors.
+pub fn block_starts(source: &str) -> Vec<usize> {
+    index(source, false, true).1
+}
+
+/// Build heading and top-level navigation offsets in the same parser pass.
+pub fn markdown_index(source: &str) -> (Vec<Heading>, Vec<usize>) {
+    index(source, true, true)
+}
+
+fn index(source: &str, collect_headings: bool, collect_starts: bool) -> (Vec<Heading>, Vec<usize>) {
     let mut out = Vec::new();
+    let mut starts = Vec::new();
+    let mut depth = 0usize;
     let mut current: Option<Heading> = None;
     for (event, span) in Parser::new_ext(source, Options::all()).into_offset_iter() {
+        if collect_starts && depth == 0 && matches!(&event, Event::Start(_) | Event::Rule) {
+            let start = source.as_bytes()[..span.start]
+                .iter()
+                .rposition(|&b| b == b'\n' || b == b'\r')
+                .map_or(0, |i| i + 1);
+            if starts.last() != Some(&start) {
+                starts.push(start);
+            }
+        }
+        if collect_starts {
+            match &event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if !collect_headings {
+            continue;
+        }
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 current = Some(Heading {
@@ -37,29 +73,40 @@ pub fn headings(source: &str) -> Vec<Heading> {
             _ => {}
         }
     }
-    out
+    (out, starts)
 }
 
-/// Source line starts for rendered top-level blocks. The preview renderer may
-/// decline a key when its Markdown dialect disagrees; callers skip those anchors.
-pub fn block_starts(source: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    let mut depth = 0usize;
-    for (event, span) in Parser::new_ext(source, Options::all()).into_offset_iter() {
-        if depth == 0 && matches!(event, Event::Start(_) | Event::Rule) {
-            let start = source.as_bytes()[..span.start]
-                .iter()
-                .rposition(|&b| b == b'\n' || b == b'\r')
-                .map_or(0, |i| i + 1);
-            if starts.last() != Some(&start) {
-                starts.push(start);
-            }
-        }
-        match event {
-            Event::Start(_) => depth += 1,
-            Event::End(_) => depth = depth.saturating_sub(1),
-            _ => {}
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_index_preserves_heading_and_block_boundaries() {
+        let src = concat!(
+            "# 标题 `code`\r\n\r\n",
+            "> 引用\r\n\r\n",
+            "| A |\r\n| - |\r\n| B |\r\n\r\n",
+            "```text\r\n# Not a heading\r\n```\r\n",
+        );
+        let (h, b) = markdown_index(src);
+        assert_eq!(
+            h,
+            vec![Heading {
+                offset: 0,
+                level: 1,
+                title: "标题 code".into()
+            }]
+        );
+        assert_eq!(
+            b,
+            vec![
+                0,
+                src.find('>').unwrap(),
+                src.find("| A").unwrap(),
+                src.find("```").unwrap()
+            ]
+        );
+        assert_eq!(h, headings(src));
+        assert_eq!(b, block_starts(src));
     }
-    starts
 }

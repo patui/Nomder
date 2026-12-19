@@ -2,14 +2,18 @@ use super::split_scroll::ScrollSync;
 use super::{INTRO, Mode};
 use nomder_core::{
     files::{Disk, MAX_BYTES},
-    outline::{Heading, block_starts, headings},
+    outline::{Heading, headings, markdown_index},
     paging::Pages,
 };
 use rune::TextEdit;
 use std::{
     path::PathBuf,
-    time::{Instant, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
+
+pub(crate) const WINDOWED_PREVIEW_BYTES: usize = 64 * 1024;
+const PREVIEW_IDLE: Duration = Duration::from_millis(90);
+const PREVIEW_MAX_WAIT: Duration = Duration::from_millis(275);
 
 pub(crate) struct LargeReader {
     pub(crate) pages: Pages,
@@ -35,6 +39,12 @@ pub(crate) struct Document {
     pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
     pub(crate) blocks: Vec<usize>,
+    // Only long split documents need a separate snapshot. Autosave always
+    // uses edit.text; all preview offsets refer to this snapshot's revision.
+    preview_text: Option<String>,
+    pub(crate) preview_revision: u64,
+    preview_pending: Option<(Instant, Instant)>,
+    index_dirty: bool,
     pub(crate) scroll_sync: ScrollSync,
     pub(crate) session_caret: Option<usize>,
     pub(crate) modified: Option<SystemTime>,
@@ -48,8 +58,7 @@ impl Document {
         modified: Option<SystemTime>,
         len: u64,
     ) -> Self {
-        let outline = headings(&source);
-        let blocks = block_starts(&source);
+        let (outline, blocks) = markdown_index(&source);
         let mut edit = TextEdit::new(&source);
         edit.set_caret(0);
         Self {
@@ -70,6 +79,10 @@ impl Document {
             autosave_note: None,
             outline,
             blocks,
+            preview_text: None,
+            preview_revision: 0,
+            preview_pending: None,
+            index_dirty: false,
             scroll_sync: ScrollSync::default(),
             session_caret: None,
             modified,
@@ -77,10 +90,58 @@ impl Document {
         }
     }
     pub(crate) fn refresh_markdown(&mut self) {
-        self.outline = headings(&self.edit.text);
-        self.blocks = block_starts(&self.edit.text);
-        self.scroll_sync
-            .retain_blocks(self.outline.len(), &self.blocks);
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+        (self.outline, self.blocks) = markdown_index(&self.edit.text);
+        self.scroll_sync.preview = Default::default();
+        self.index_dirty = false;
+        self.preview_pending = None;
+        self.preview_text = (self.mode == Mode::Split
+            && self.edit.text.len() >= WINDOWED_PREVIEW_BYTES)
+            .then(|| self.edit.text.clone());
+    }
+
+    pub(crate) fn sync_mode(&mut self, mode: Mode) {
+        let changed = self.mode != mode;
+        self.mode = mode;
+        if !mode.preview() {
+            self.preview_pending = None;
+            self.preview_text = None;
+        } else if self.large.is_none() && (changed || self.index_dirty) {
+            self.refresh_markdown();
+        }
+    }
+
+    pub(crate) fn edit_preview(&mut self, now: Instant) -> Option<Duration> {
+        self.index_dirty = true;
+        match self.mode {
+            Mode::Editor => None,
+            Mode::Split if self.preview_text.is_some() => {
+                let began = self.preview_pending.map_or(now, |(began, _)| began);
+                let due = (now + PREVIEW_IDLE).min(began + PREVIEW_MAX_WAIT);
+                self.preview_pending = Some((began, due));
+                Some(due.saturating_duration_since(now))
+            }
+            _ => {
+                self.refresh_markdown();
+                None
+            }
+        }
+    }
+
+    pub(crate) fn stale_preview(&self) -> bool {
+        self.preview_pending.is_some()
+    }
+
+    pub(crate) fn poll_preview(&mut self, now: Instant, tx: &mut rune::Tx) -> bool {
+        let Some((_, due)) = self.preview_pending else {
+            return false;
+        };
+        if now < due {
+            tx.wake_after(due - now);
+            return false;
+        }
+        self.refresh_markdown();
+        true
     }
 
     pub(crate) fn from_disk(id: u64, path: PathBuf, disk: Disk) -> Self {
@@ -95,6 +156,9 @@ impl Document {
         self.len = disk.len;
         self.bom = disk.bom;
         self.disk_changed = false;
+        self.preview_text = None;
+        self.preview_pending = None;
+        self.index_dirty = false;
         if disk.len > MAX_BYTES {
             let pages = Pages::new(disk.text);
             let current = page.min(pages.count() - 1);
@@ -125,9 +189,12 @@ impl Document {
     }
 
     pub(crate) fn preview_source(&self) -> &str {
-        self.large
-            .as_ref()
-            .map_or(self.edit.text.as_str(), |r| r.pages.page(r.current).0)
+        self.large.as_ref().map_or(
+            self.preview_text
+                .as_deref()
+                .unwrap_or(self.edit.text.as_str()),
+            |r| r.pages.page(r.current).0,
+        )
     }
 
     pub(crate) fn literal_page(&self) -> bool {
@@ -137,6 +204,7 @@ impl Document {
     }
 
     pub(crate) fn refresh_page_outline(&mut self) {
+        self.preview_revision = self.preview_revision.wrapping_add(1);
         self.outline = if self.literal_page() {
             Vec::new()
         } else {
@@ -172,5 +240,42 @@ impl Document {
         } else {
             format!("document-{}", self.id)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_split_preview_coalesces_while_live_editor_and_saved_text_are_independent() {
+        let text = "A full paragraph with line breaks.\n\n".repeat(4_000);
+        let mut d = Document::new(3, None, text.clone(), None, text.len() as u64);
+        d.sync_mode(Mode::Split);
+        let t = Instant::now();
+        for i in 0..8 {
+            d.edit.text.push_str(&format!("## New {i}\n\n"));
+            d.edit_preview(t + Duration::from_millis(i * 40));
+        }
+        assert!(d.stale_preview());
+        assert_eq!(d.preview_source(), text);
+        assert!(d.outline.is_empty());
+        assert!(d.dirty());
+        assert_eq!(d.saved, text);
+        d.sync_mode(Mode::Preview);
+        assert!(!d.stale_preview());
+        assert_eq!(d.preview_source(), d.edit.text);
+        assert_eq!(d.outline.last().unwrap().title, "New 7");
+    }
+
+    #[test]
+    fn editor_only_does_not_refresh_preview_metadata_until_preview_is_requested() {
+        let mut d = Document::new(3, None, "# Before\n".into(), None, 9);
+        d.sync_mode(Mode::Editor);
+        d.edit.text = "# After\n".into();
+        assert!(d.edit_preview(Instant::now()).is_none());
+        assert_eq!(d.outline[0].title, "Before");
+        d.sync_mode(Mode::Split);
+        assert_eq!(d.outline[0].title, "After");
     }
 }

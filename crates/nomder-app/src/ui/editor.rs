@@ -35,7 +35,11 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         })
         .on_change(move |s: &mut State, tx| {
             if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
-                d.refresh_markdown();
+                if let Some(delay) = d.edit_preview(std::time::Instant::now()) {
+                    tx.wake_after(delay);
+                } else {
+                    s.search_index = None;
+                }
                 s.note_edit(id, tx);
             }
         });

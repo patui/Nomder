@@ -1,7 +1,8 @@
 //! Map the two split viewports through corresponding Markdown blocks, not raw pixels.
 //! Only user scroll gestures drive the other pane; mirrored jumps cannot echo back.
+use super::preview;
 use crate::workspace::{BlockId, Document, Mode, State};
-use rune::{El, ScrollPos, ScrollSource, Tx};
+use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
@@ -11,9 +12,16 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
         }
         let before = d.scroll_sync.positions[side];
         d.scroll_sync.positions[side] = pos;
+        if d.stale_preview() {
+            return;
+        }
         if !matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
             || (before.offset[1] - pos.offset[1]).abs() < 0.01
         {
+            return;
+        }
+        if preview::windowed(d) {
+            follow_virtual(d, side, pos, tx);
             return;
         }
         let other = d.scroll_sync.positions[1 - side];
@@ -27,6 +35,114 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
             tx.scroll_to_instant(key, other.offset[0], target);
         }
     })
+}
+
+// Long previews do not have layout rectangles for offscreen blocks. Resolve a
+// keyed virtual row when the editor drives the preview, and read the live visible
+// row anchors when the preview drives the editor. Never retain offscreen rectangles.
+fn follow_virtual(d: &Document, side: usize, pos: ScrollPos, tx: &mut Tx) {
+    let id = d.id;
+    let other = d.scroll_sync.positions[1 - side];
+    let other_view = if side == 0 {
+        format!("scroll-{id}")
+    } else {
+        format!("editor-scroll-{id}")
+    };
+    if pos.offset[1] <= 0.5 || pos.offset[1] > pos.max[1] - 0.5 {
+        let end = if pos.offset[1] <= 0.5 {
+            0.
+        } else {
+            other.max[1]
+        };
+        if (other.offset[1] - end).abs() > 0.5 {
+            tx.scroll_to_instant(other_view, other.offset[0], end);
+        }
+        return;
+    }
+    if let Some(source) = d.scroll_sync.source.snapshot()
+        && d.scroll_sync.source.is_wrap_settled()
+    {
+        if side == 0 {
+            let anchor = source.anchor_at_scroll_y(pos.offset[1]);
+            if let Some(start) = d
+                .blocks
+                .get(
+                    d.blocks
+                        .partition_point(|&p| p <= anchor.byte)
+                        .saturating_sub(1),
+                )
+                .copied()
+                && let Some(row) = preview::row_key_at(d, start)
+            {
+                let y = source.y_for_byte(start) + source.pad_y();
+                let local = (pos.offset[1] - y).max(0.);
+                tx.scroll_to_anchor(ScrollAnchor::new(row, f64::from(local)));
+                return;
+            }
+        } else {
+            tx.read_anchors(
+                format!("{}/vblocks", d.key()),
+                2,
+                move |s: &mut State, anchors, tx| {
+                    let d = &s.docs[s.active];
+                    if d.id != id
+                        || d.mode != Mode::Split
+                        || !preview::windowed(d)
+                        || d.stale_preview()
+                        || (d.scroll_sync.positions[1].offset[1] - pos.offset[1]).abs() > 0.5
+                    {
+                        return;
+                    }
+                    let other = d.scroll_sync.positions[0];
+                    let mut target = mapped_y(d, 1, pos, other);
+                    if let Some(source) = d.scroll_sync.source.snapshot()
+                        && d.scroll_sync.source.is_wrap_settled()
+                    {
+                        let mut points = anchors.iter().filter_map(|anchor| {
+                            let byte = block_byte(d, anchor.key())?;
+                            Some((
+                                anchor.local_offset() as f32,
+                                source.y_for_byte(byte) + source.pad_y(),
+                            ))
+                        });
+                        if let Some((a, y)) = points.next() {
+                            target = y + a.max(0.);
+                            if let Some((b, next_y)) = points.next()
+                                && a >= 0.
+                                && b < 0.
+                                && next_y >= y
+                            {
+                                target = y + (next_y - y) * (a / (a - b));
+                            }
+                        }
+                    }
+                    if (target - other.offset[1]).abs() > 0.5 {
+                        tx.live_only();
+                        tx.scroll_to_instant(
+                            other_view,
+                            other.offset[0],
+                            target.clamp(0., other.max[1]),
+                        );
+                    }
+                },
+            );
+            return;
+        }
+    }
+    let target = mapped_y(d, side, pos, other);
+    if (target - other.offset[1]).abs() > 0.5 {
+        tx.scroll_to_instant(other_view, other.offset[0], target);
+    }
+}
+
+fn block_byte(d: &Document, key: &str) -> Option<usize> {
+    if let Some(offset) = key.strip_prefix(&format!("scroll-block-{}-", d.id)) {
+        return offset.parse().ok();
+    }
+    let offset = key.strip_prefix(&format!("heading-{}-", d.id))?;
+    d.outline
+        .get(offset.parse::<usize>().ok()?)
+        .map(|h| h.offset)
 }
 
 fn mapped_y(d: &Document, side: usize, pos: ScrollPos, other: ScrollPos) -> f32 {

@@ -1,5 +1,5 @@
 use super::{scroll_sync, theme::rgb};
-use crate::workspace::{Mode, State};
+use crate::workspace::{Document, Mode, State, WINDOWED_PREVIEW_BYTES};
 use nomder_core::files::linked_image_in;
 use rune::{
     Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, text,
@@ -7,18 +7,32 @@ use rune::{
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
-    markdown::{self, Case, MarkdownStyle},
+    markdown::{MarkdownStyle, StreamSourceKey},
 };
-use std::path::Path;
+use std::{borrow::Cow, ops::Range, path::Path};
 
-pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
+// Keep the lean existing path for short notes; Rune also requires enough
+// top-level blocks to create a window. Use the same parsed document and styling,
+// never replace the rich preview with text chunks or page the editable file.
+pub(super) fn windowed(d: &Document) -> bool {
+    d.large.is_none() && d.preview_source().len() >= WINDOWED_PREVIEW_BYTES && d.blocks.len() > 32
+}
+
+pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
+    let i = d
+        .blocks
+        .partition_point(|&start| start <= byte)
+        .checked_sub(1)?;
+    let start = d.blocks[i];
+    Some(match d.outline.binary_search_by_key(&start, |h| h.offset) {
+        Ok(index) => format!("heading-{}-{index}", d.id),
+        Err(_) => scroll_sync::key(d, start),
+    })
+}
+
+pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Vec<Vec<Range<usize>>>) -> El {
     let t = tok::theme(s.dark);
     let d = &s.docs[s.active];
-    let hits = if s.find_open && !d.literal_page() {
-        markdown::find(d.preview_source(), &s.query.text, Case::Insensitive)
-    } else {
-        Vec::new()
-    };
     let style = MarkdownStyle::from_kit(k)
         .body_font(TextStyle::new(13.0, 400.).lh(19.))
         .text(if s.dark { t.text } else { rgb(10, 10, 10) })
@@ -44,13 +58,14 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     let remote = s.remote_images.clone();
     let network = s.remote_images_enabled;
     // Keep heading keys used by the outline, then key the remaining top-level blocks.
+    let windowed = windowed(d);
     let mut keys: Vec<_> = d
         .outline
         .iter()
         .enumerate()
         .map(|(i, h)| (h.offset, format!("heading-{}-{i}", d.id)))
         .collect();
-    if d.mode == Mode::Split {
+    if d.mode == Mode::Split || windowed {
         keys.extend(
             d.blocks
                 .iter()
@@ -66,9 +81,20 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             .selectable(true)
             .w_full()
     } else {
-        Markdown::new(d.preview_source())
+        let builder = Markdown::borrowed();
+        let builder = if windowed {
+            builder.stream_key(StreamSourceKey::new(
+                d.id,
+                d.preview_revision,
+                d.preview_source().len(),
+            ))
+        } else {
+            builder
+        };
+        builder
             .key(d.key())
             .block_keys(keys)
+            .windowed(windowed)
             .highlights(hits)
             .selectable(true)
             .tasks_read_only()
@@ -89,7 +115,14 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 let path = linked_image_in(base, source)?;
                 let mut held = handles.borrow_mut();
                 if held.len() >= 64 && !held.contains_key(&path) {
-                    return None;
+                    if !windowed {
+                        return None;
+                    }
+                    // Lazy remounts must be allowed to open images lower in
+                    // the document. Live rows retain their own image handles.
+                    if let Some(old) = held.keys().next().cloned() {
+                        held.remove(&old);
+                    }
                 }
                 Some(
                     held.entry(path.clone())
@@ -106,10 +139,10 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                     s.status = "Only HTTP(S) links can be opened".into();
                 }
             })
-            .render(&style)
+            .render_str(&style, d.preview_source())
     };
     let split = d.mode == Mode::Split;
-    if split {
+    if split && !windowed {
         scroll_sync::observe_blocks(&mut md, d);
     }
     let content = col()
@@ -164,6 +197,38 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
 pub(super) fn outline(s: &State, nav_bg: Color) -> El {
     let t = tok::theme(s.dark);
     let d = &s.docs[s.active];
+    let list = col()
+        .key(format!("outline-scroll-{}", d.id))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    let list = if d.outline.len() > 256 {
+        list.child(
+            col()
+                .key("outline-rows")
+                .w_full()
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    d.outline.len(),
+                    32.,
+                    |_: &State, i| Cow::Owned(format!("outline-row-{i}")),
+                    |s: &State, i| {
+                        let d = &s.docs[s.active];
+                        if i < d.outline.len() {
+                            col().w_full().child(outline_row(d, i, s.dark))
+                        } else {
+                            el()
+                        }
+                    },
+                )
+                .virtual_rows_version(d.preview_revision),
+        )
+    } else {
+        list.children((0..d.outline.len()).map(|i| outline_row(d, i, s.dark)))
+    };
     col()
         .w(238.0)
         .h_full()
@@ -179,29 +244,25 @@ pub(super) fn outline(s: &State, nav_bg: Color) -> El {
             .font(type_::LABEL)
             .color(t.text_secondary),
         )
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec {
-                    stick_bottom: false,
-                })
-                .children(d.outline.iter().enumerate().map(|(i, h)| {
-                    let key = format!("heading-{}-{}", d.id, i);
-                    el().w_full()
-                        .px(8.0 + (h.level.saturating_sub(1).min(4) as f32) * 10.0)
-                        .py(6.0)
-                        .radius(5.0)
-                        .hover(t.hover)
-                        .cursor(Cursor::Pointer)
-                        .role("button")
-                        .focusable(true)
-                        .key(format!("toc-{}-{i}", d.id))
-                        .child(text(h.title.clone()).font(type_::LABEL).color(t.text))
-                        .on_press(move |_: &mut State, tx: &mut Tx| {
-                            tx.scroll_into_view(key.clone())
-                        })
-                })),
-        )
+        .child(list)
+}
+
+fn outline_row(d: &Document, i: usize, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let h = &d.outline[i];
+    let key = format!("heading-{}-{i}", d.id);
+    let scope = format!("scroll-{}", d.id);
+    el().w_full()
+        .px(8.0 + (h.level.saturating_sub(1).min(4) as f32) * 10.0)
+        .py(6.0)
+        .radius(5.0)
+        .hover(t.hover)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .focusable(true)
+        .key(format!("toc-{}-{i}", d.id))
+        .child(text(h.title.clone()).font(type_::LABEL).color(t.text))
+        .on_press(move |_: &mut State, tx: &mut Tx| {
+            tx.scroll_into_view_in(scope.clone(), key.clone());
+        })
 }

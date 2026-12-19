@@ -38,16 +38,19 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = &s.docs[s.active];
-    let count = if s.find_open && d.mode.preview() && !d.literal_page() {
-        markdown::find(d.preview_source(), &s.query.text, Case::Insensitive).len()
+    let hits = if s.find_open && d.mode.preview() && !d.literal_page() {
+        markdown::find(d.preview_source(), &s.query.text, Case::Insensitive)
     } else {
-        0
+        Vec::new()
     };
+    let count = hits.len();
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
-    s.remote_images.borrow_mut().begin();
+    s.remote_images
+        .borrow_mut()
+        .begin_preview((d.mode.preview() && preview::windowed(d)).then_some(d.id));
     let editor = || editor::pane(s, &k, p.reading);
-    let reading = || preview::pane(s, &k, p.reading);
+    let reading = || preview::pane(s, &k, p.reading, hits);
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
     if s.outline && d.mode.preview() && !d.literal_page() {
         body = body

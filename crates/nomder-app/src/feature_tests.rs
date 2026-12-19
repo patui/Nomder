@@ -898,3 +898,104 @@ fn drag_mouse_up_keeps_the_displayed_slot_across_small_release_jitter() {
     settle(&mut rt);
     assert_eq!(open_ids(&rt), [0, 2, 1]);
 }
+
+fn long_rich_fixture() -> String {
+    let mut md = String::new();
+    for i in 0..360 {
+        md.push_str(&format!(
+            "## Section {i:03}\n\nThe local preview should preserve **formatting**, wrapping, and text. \
+             Each hidden section remains part of the same document and can be selected.\n\n\
+             | Stage | Value |\n| --- | --- |\n| Alpha | 23 |\n\n"
+        ));
+    }
+    md.push_str("# Last section\n\n**OMEGA-UNIQUE**\n\n");
+    md
+}
+
+#[test]
+fn long_preview_mounts_only_nearby_rows_and_find_reveals_formatted_tail() {
+    let f = Fixture::new();
+    let doc = f.file("long.md", &long_rich_fixture());
+    let mut rt = runtime(&[doc]);
+    settle(&mut rt);
+    assert!(rt.find("vblocks").is_some());
+    let d = &rt.state.docs[1];
+    assert!(d.large.is_none(), "full rich document, not a page");
+    assert!(d.blocks.len() > 900);
+    assert!(rt.find("heading-1-360").is_none());
+    expect_text(&rt, "Section 000");
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("OMEGA-UNIQUE".into()));
+    settle(&mut rt);
+    rt.click("next");
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    assert!(
+        rt.find("md-mark-0").is_some(),
+        "offscreen hit did not mount"
+    );
+    expect_text(&rt, "OMEGA-UNIQUE");
+    assert!(
+        rt.find("heading-1-0").is_none(),
+        "offscreen leading row must unmount"
+    );
+}
+
+#[test]
+fn long_outline_mounts_an_offscreen_heading_without_opening_all_outline_rows() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("outline-long.md", &long_rich_fixture())]);
+    rt.update(|s, _: &mut rune::Tx| s.outline = true);
+    settle(&mut rt);
+    assert!(rt.find("toc-1-0").is_some());
+    assert!(rt.find("toc-1-360").is_none());
+    rt.update(|_, tx| tx.scroll_into_view_in("outline-scroll-1", "outline-row-360"));
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    rt.click("toc-1-360");
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    assert!(
+        rt.find("heading-1-360").is_some(),
+        "outline did not reveal the distant heading"
+    );
+}
+
+#[test]
+fn windowed_split_scroll_remains_bidirectional_without_echo() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("split-long.md", &long_rich_fixture())]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    assert!(rt.find("vblocks").is_some());
+    let offsets = |rt: &Runtime<State>| {
+        ["editor-scroll-1", "scroll-1"].map(|key| rt.scroll_offset_f64(key).unwrap().1)
+    };
+    let wheel = |rt: &mut Runtime<State>, key, dy| {
+        let (x, y) = rt.find(key).unwrap();
+        rt.wheel(x, y, dy);
+        for _ in 0..3 {
+            settle(rt);
+        }
+    };
+    let start = offsets(&rt);
+    wheel(&mut rt, "editor-scroll-1", -1700.);
+    let after_editor = offsets(&rt);
+    assert!(
+        after_editor[0] > start[0] + 50. && after_editor[1] > start[1] + 50.,
+        "source wheel did not drive lazy preview: {start:?} -> {after_editor:?}"
+    );
+    wheel(&mut rt, "scroll-1", 500.);
+    let after_preview = offsets(&rt);
+    assert!(
+        after_preview[0] < after_editor[0] - 10. && after_preview[1] < after_editor[1] - 10.,
+        "preview wheel did not drive source: {after_editor:?} -> {after_preview:?}"
+    );
+    for _ in 0..3 {
+        settle(&mut rt);
+    }
+    assert_eq!(after_preview, offsets(&rt));
+}

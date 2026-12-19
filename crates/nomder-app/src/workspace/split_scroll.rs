@@ -25,12 +25,3 @@ pub(crate) enum BlockId {
     Heading(usize),
     Body(usize),
 }
-
-impl ScrollSync {
-    pub(crate) fn retain_blocks(&self, headings: usize, blocks: &[usize]) {
-        self.preview.block_y.borrow_mut().retain(|id, _| match *id {
-            BlockId::Heading(index) => index < headings,
-            BlockId::Body(byte) => blocks.binary_search(&byte).is_ok(),
-        });
-    }
-}
