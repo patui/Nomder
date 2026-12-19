@@ -494,9 +494,10 @@ dependencies = [
 
 [[package]]
 name = "nomder"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "nomder-core",
+ "nomder-platform",
  "reqwest",
  "rune",
  "rune-kit",
@@ -506,9 +507,17 @@ dependencies = [
 
 [[package]]
 name = "nomder-core"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "pulldown-cmark",
+]
+
+[[package]]
+name = "nomder-platform"
+version = "0.2.14"
+dependencies = [
+ "rune-win32",
+ "winreg",
 ]
 
 [[package]]
@@ -1935,6 +1944,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
+]
+
+[[package]]
+name = "winreg"
+version = "0.56.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
+dependencies = [
+ "cfg-if",
+ "windows-sys",
 ]
 
 [[package]]

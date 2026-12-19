@@ -1,0 +1,13 @@
+[package]
+name = "nomder-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Native OS integration for Nomder"
+
+[features]
+test-model = []
+
+[target.'cfg(target_os = "windows")'.dependencies]
+rune-win32 = { path = "../../deps/rune/crates/rune-win32" }
+winreg = "0.56"

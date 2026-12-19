@@ -15,7 +15,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 - **窗口和主题**：自绘标题栏随浅色／深色主题切换。重启恢复上次的窗口大小、位置和最大化状态；最小化退出，下次仍正常显示。若原屏幕已经断开，窗口会在可见屏幕重新放置。目前 Wayland 不保存窗口状态，窗口位置由系统决定。右上角关闭与菜单退出都会检查未保存的标签。
 - **菜单**：右上角「⋮」提供打开、新建标签、保存、另存、查找、大纲、从磁盘重新加载、主题切换和退出。标签右键可关闭当前、其他或右侧标签，也可复制路径或在文件管理器中定位；关闭／退出前会保存原文件或草稿；无法安全写入时保留确认提示。
 
-当前为 **v0.2.13 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上复测。
+当前为 **v0.2.14 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上复测。
 
 ## 自动保存与恢复
 
@@ -71,19 +71,13 @@ bash bootstrap.sh
 
 ## Windows 文件关联
 
-构建完成后，保持 `nomder.exe` 和 `nomder.ico` 在同一目录。从仓库根目录运行：
+在 Nomder 右上角选择「⋮ → File Associations…」。点 **Add to Open with**，就能在当前 Windows 用户的「打开方式」里看到 Nomder，支持 `.md`、`.markdown`、`.mdown`，不关联 `.txt`，也不需要管理员权限。要让双击默认打开 Nomder，点击 **Windows Default apps**，然后在系统设置中逐个选择文件类型。Nomder 不会自行更改默认应用。
 
-```powershell
-.\packaging\windows\Set-NomderFileAssociation.ps1 -Mode Register
-```
-
-脚本会将 Nomder 加入当前用户的「打开方式」，支持 `.md`、`.markdown`、`.mdown`，不会更改默认应用，也不会注册 `.txt`。如需双击时直接启动 Nomder，请在 Windows 中手动设为默认应用。
-
-便携部署可传入 `-Executable` 指定 EXE 的绝对路径。取消注册时使用 `-Mode Unregister`，并指定同一个 EXE 路径。
+可在同一界面移除当前程序的注册，不会卸载另一个已注册的 Nomder 副本。如果移动了便携程序，可以用新位置打开 Nomder 后重新注册。批量部署仍可使用 `packaging/windows/Set-NomderFileAssociation.ps1`，但手动操作不再需要脚本。
 
 ## 架构与测试
 
-核心库 `nomder-core` 负责文件与 Markdown 解析规则；桌面端 `nomder-app` 将窗口生命周期、工作区状态和界面组件分开。详见[架构说明](docs/ARCHITECTURE.md)、[验证报告](TEST_REPORT.md)和[全功能验收矩阵](docs/QA_MATRIX.md)。
+核心库 `nomder-core` 负责文件与 Markdown 解析规则；`nomder-platform` 封装系统集成；桌面端 `nomder-app` 将窗口生命周期、工作区状态和界面组件分开。详见[架构说明](docs/ARCHITECTURE.md)、[验证报告](TEST_REPORT.md)和[全功能验收矩阵](docs/QA_MATRIX.md)。
 
 ```sh
 cargo test --workspace --locked -- --test-threads=1

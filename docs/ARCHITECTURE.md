@@ -161,3 +161,11 @@ The session stores their identity, order and view settings even when blank. A
 decoded draft with the same identity is reused on startup; document text stays
 in the recovery journal, not the session snapshot. Older named-only sessions
 and older drafts remain readable.
+
+## Windows file association settings
+
+`nomder-platform` wraps per-user Windows registration and the native shell
+notification and settings launch. The desktop settings dialog calls only
+that public interface; it never changes Windows' chosen defaults. The
+registry plan is shared with a memory-backed regression test, and deployment
+scripts keep the same registration identifiers.

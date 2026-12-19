@@ -473,3 +473,35 @@ fn recent_prunes_missing_paths_but_clear_leaves_open_tabs() {
     settle(&mut rt);
     assert!(!rt.state.recent_menu);
 }
+
+#[test]
+fn file_association_settings_can_register_open_defaults_and_remove() {
+    let mut rt = runtime(&[]);
+    more(&mut rt, "file-associations");
+    assert!(rt.find("file-associations-dialog").is_some());
+    let shown = |rt: &Runtime<State>, label: &str| {
+        rt.elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some(label))
+    };
+    assert!(shown(&rt, ".md    .markdown    .mdown"));
+    assert!(shown(&rt, "Not added to Open with."));
+    rt.click("association-register");
+    settle(&mut rt);
+    assert!(shown(
+        &rt,
+        "Added to Open with. Your default app was not changed."
+    ));
+    rt.click("association-defaults");
+    settle(&mut rt);
+    assert!(shown(
+        &rt,
+        "Choose the default app for each extension in Windows Settings."
+    ));
+    rt.click("association-unregister");
+    settle(&mut rt);
+    assert!(shown(&rt, "Removed Nomder's Open with registration."));
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.state.association_panel.is_none());
+}

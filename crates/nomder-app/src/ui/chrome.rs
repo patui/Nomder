@@ -120,7 +120,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             s.menu = !s.menu;
         },
     );
-    Menu::new("document-actions")
+    let menu = Menu::new("document-actions")
         .trigger(trigger)
         .label("Document actions")
         .placement(Placement::BottomEnd)
@@ -173,8 +173,14 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 "Switch to Dark Theme"
             },
             |s, _| s.dark = !s.dark,
-        ))
-        .separator()
+        ));
+    #[cfg(any(target_os = "windows", test))]
+    let menu = menu.separator().item(action(
+        "file-associations",
+        "File Associations…",
+        super::file_associations::open,
+    ));
+    menu.separator()
         .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
         .on_close(|s: &mut State| s.menu = false)

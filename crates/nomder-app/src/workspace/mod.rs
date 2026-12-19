@@ -47,6 +47,8 @@ pub(crate) struct State {
     pub(crate) dark: bool,
     pub(crate) outline: bool,
     pub(crate) menu: bool,
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) association_panel: Option<crate::ui::file_associations::Panel>,
     pub(crate) recent_menu: bool,
     pub(crate) recent: nomder_core::recent::Recent,
     pub(crate) session: nomder_core::session::Session,
@@ -81,6 +83,8 @@ impl Default for State {
             dark: false,
             outline: false,
             menu: false,
+            #[cfg(any(target_os = "windows", test))]
+            association_panel: None,
             recent_menu: false,
             recent: Default::default(),
             session: Default::default(),

@@ -1,6 +1,8 @@
 mod chrome;
 mod controls;
 mod editor;
+#[cfg(any(target_os = "windows", test))]
+pub(crate) mod file_associations;
 pub(crate) mod panels;
 mod path_label;
 mod preview;
@@ -160,5 +162,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         s.open(files);
         tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
     });
+    #[cfg(any(target_os = "windows", test))]
+    file_associations::dialog(s, &k, &mut overlays);
     rune_kit::root(root, overlays)
 }
