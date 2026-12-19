@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "nomder"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "nomder-core",
  "nomder-platform",
@@ -507,14 +507,14 @@ dependencies = [
 
 [[package]]
 name = "nomder-core"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "nomder-platform"
-version = "0.2.20"
+version = "0.2.21"
 dependencies = [
  "rune-win32",
  "winreg",

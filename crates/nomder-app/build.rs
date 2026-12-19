@@ -6,6 +6,7 @@ const RT_GROUP_ICON: u16 = 14;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    verify_rune_patch();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
     {
@@ -55,6 +56,26 @@ fn icon_resource(ico: &[u8]) -> io::Result<Vec<u8>> {
     }
     resource(&mut res, RT_GROUP_ICON, 1, &group);
     Ok(res)
+}
+
+// A direct Cargo build after a pull must not quietly compile the unpatched dependency.
+fn verify_rune_patch() {
+    let bidi = "../../deps/rune/crates/rune-kit-core/src/markdown/bidi.rs";
+    let patch = "../../patches/rune-leading-ascii-bidi.patch";
+    println!("cargo:rerun-if-changed={bidi}");
+    println!("cargo:rerun-if-changed={patch}");
+    let expected = include_str!("../../patches/rune-leading-ascii-bidi.patch")
+        .lines()
+        .filter(|line| !line.starts_with("+++ "))
+        .filter_map(|line| line.strip_prefix('+'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let present = fs::read_to_string(bidi)
+        .is_ok_and(|source| source.replace("\r\n", "\n").contains(&expected));
+    assert!(
+        !expected.is_empty() && present,
+        "Nomder's Rune patch is missing. Run bootstrap.ps1 -PrepareOnly or bash bootstrap.sh --prepare-only, then retry Cargo."
+    );
 }
 
 // DWORD-aligned RESOURCEHEADER with numeric type/name and neutral language.

@@ -16,7 +16,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 - **窗口和主题**：自绘标题栏随浅色／深色主题切换。重启恢复上次的窗口大小、位置和最大化状态；最小化退出，下次仍正常显示。若原屏幕已经断开，窗口会在可见屏幕重新放置。目前 Wayland 不保存窗口状态，窗口位置由系统决定。右上角关闭与菜单退出都会检查未保存的标签。
 - **菜单**：右上角「⋮」提供打开、新建标签、保存、另存、查找、大纲、从磁盘重新加载、主题切换和退出。鼠标中键可关闭所点标签。标签右键可关闭当前、其他或右侧标签，也可复制路径或在文件管理器中定位；关闭／退出前会保存原文件或草稿；无法安全写入时保留确认提示。
 
-当前为 **v0.2.20 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上复测。
+当前为 **v0.2.21 源码预览**，不是安装包。长文预览减少了普通英文文字的方向判断开销。[验证报告](TEST_REPORT.md#v0221长文预览准备阶段优化)区分阶段微测和整机首屏。此版本仍需在 Windows ARM64 Surface 上复测。
 
 ## 界面截图
 
@@ -62,7 +62,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 ## 从源码构建
 
-先安装 Git 和 Rust（建议使用 rustup）。构建脚本会拉取锁定的 Rune 提交 `60cc4d6173295bc40ed772d48fe60587ee4b1669`，不会修改其源码。
+先安装 Git 和 Rust（建议使用 rustup）。构建脚本会拉取锁定的 Rune 提交 `60cc4d6173295bc40ed772d48fe60587ee4b1669`，并对本地依赖副本应用仓库内的 Markdown 优化补丁，不更改 Rune 上游。脚本可重复运行；如依赖目录还有其他改动，会停止而不会覆盖。旧仓库拉取更新后请重新运行相应平台的 bootstrap。只准备依赖可加 Windows 的 `-PrepareOnly` 或 Bash 的 `--prepare-only`。
 
 ### Windows（PowerShell）
 
@@ -70,7 +70,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 ```powershell
 .\bootstrap.ps1
-.\target\release\nomder.exe Welcome.md
+.\target\release\nomder.exe
 ```
 
 已有本地仓库时，先运行 `git pull --ff-only`，再重新构建。
@@ -83,7 +83,7 @@ Linux 需要 xkbcommon 和 OpenSSL 开发包，例如 Debian 上的 `libxkbcommo
 
 ```sh
 bash bootstrap.sh
-./target/release/nomder Welcome.md
+./target/release/nomder
 ```
 
 Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 ICO。可用 `python tests/verify-windows-icon.py target/release/nomder.exe` 检查打包后的 GUI 子系统和图标资源（可选，需 Python）。

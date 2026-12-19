@@ -1,0 +1,22 @@
+diff --git a/crates/rune-kit-core/src/markdown/bidi.rs b/crates/rune-kit-core/src/markdown/bidi.rs
+index 90115fd5f0ea73b1ff5ea6741f7bee72073e53b3..218f2b4552d062c151025a55e38b0631bff2abd3 100644
+--- a/crates/rune-kit-core/src/markdown/bidi.rs
++++ b/crates/rune-kit-core/src/markdown/bidi.rs
+@@ -108,6 +108,17 @@ impl Dirs {
+ 
+ /// The direction of `inl`'s first strong character outside its isolated runs.
+ pub(super) fn inline_dir(inl: &Inline) -> Option<Direction> {
++    // An unstyled leading ASCII word with no link cannot be an isolated
++    // path, URL, code span, or numeric unit. Its first letter is strong LTR.
++    if inl.spans.is_empty() && inl.links.is_empty() {
++        let bytes = inl.text.as_bytes();
++        if bytes.first().is_some_and(u8::is_ascii_alphabetic) {
++            let end = bytes.iter().take_while(|c| c.is_ascii_alphabetic()).count();
++            if bytes.get(end).is_none_or(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 11 | 12)) {
++                return Some(Direction::Ltr);
++            }
++        }
++    }
+     if !inl.text.bytes().any(|b| b.is_ascii_alphabetic() || b >= 0x80) {
+         return None;
+     }
