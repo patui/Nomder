@@ -3,8 +3,6 @@ use super::theme::rgb;
 use rune::{Color, TextStyle, tok};
 use rune_kit::{Kit, markdown::MarkdownStyle};
 
-pub(super) const GITHUB_COLUMN: f32 = 920.;
-
 #[derive(Clone, Copy)]
 pub(super) struct GitHub {
     pub(super) background: Color,

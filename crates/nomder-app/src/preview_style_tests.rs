@@ -47,6 +47,15 @@ fn text_visible(rt: &Runtime<State>, needle: &str) -> bool {
         .any(|e| !e.exiting && e.text.as_deref().is_some_and(|text| text.contains(needle)))
 }
 
+fn heading_size(rt: &Runtime<State>, title: &str) -> f32 {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some(title))
+        .and_then(|e| e.text_style)
+        .unwrap_or_else(|| panic!("no resolved heading for {title}"))
+        .size
+}
+
 #[test]
 fn preview_style_menu_persists_without_changing_document_or_shell_theme() {
     let f = Fixture::new();
@@ -55,11 +64,11 @@ fn preview_style_menu_persists_without_changing_document_or_shell_theme() {
     let mut rt = runtime(&path, 1100., true);
     rt.state.preview_style = Store::load(settings.clone());
     assert_eq!(rt.state.preview_style.selected(), Style::Nomder);
-    assert!(rt.find("github-preview-column").is_none());
+    assert_eq!(heading_size(&rt, "Partitioned Reading"), 28.);
     let mode = rt.state.active_doc().unwrap().mode;
 
     choose_preview(&mut rt, "preview-style-github", false);
-    assert!(rt.find("github-preview-column").is_some());
+    assert_eq!(heading_size(&rt, "Partitioned Reading"), 30.);
     assert_eq!(Store::load(settings.clone()).selected(), Style::GitHub);
     assert!(rt.state.dark);
     assert_eq!(rt.state.active_doc().unwrap().mode, mode);
@@ -70,41 +79,74 @@ fn preview_style_menu_persists_without_changing_document_or_shell_theme() {
     assert!(!rt.state.dark);
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
     choose_preview(&mut rt, "preview-style-nomder", false);
-    assert!(rt.find("github-preview-column").is_none());
+    assert_eq!(heading_size(&rt, "Partitioned Reading"), 28.);
     assert_eq!(Store::load(settings).selected(), Style::Nomder);
     assert_eq!(fs::read_to_string(path).unwrap(), SAMPLE);
 }
 
 #[test]
-fn github_preview_measure_is_centered_wide_and_fits_smaller_windows_in_both_themes() {
+fn github_preview_shares_nomder_gutters_and_available_width_in_preview_and_split() {
     let f = Fixture::new();
-    let path = f.file("style.md", SAMPLE);
-    let sample = |width, dark| {
-        let mut rt = runtime(&path, width, dark);
-        choose_preview(&mut rt, "preview-style-github", false);
-        let nodes = rt.elements();
-        let el = |key: &str| {
-            nodes
-                .iter()
-                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("missing {key}"))
-        };
-        let [x, _, w, _] = el("github-preview-column").rect;
-        let [left, _, available, _] = el("scroll-1").rect;
-        assert!(
-            (w - available.min(920.)).abs() < 1.,
-            "column {w}, viewport {available}"
-        );
-        assert!(
-            (x - left - (available - w) * 0.5).abs() < 1.,
-            "not centered"
-        );
-        assert!(text_visible(&rt, "Partitioned Reading"));
-        el("scroll-1").fill
-    };
-    assert_ne!(sample(1160., false), sample(1160., true));
-    sample(635., false);
-    sample(635., true);
+    let path = f.file(
+        "style-geometry.md",
+        "# Shared left edge\n\n```text\nWidth probe\n```\n",
+    );
+    for width in [2320., 635.] {
+        for dark in [false, true] {
+            for split in [false, true] {
+                let mut rt = runtime(&path, width, dark);
+                if split {
+                    rt.click("mode-split");
+                    settle(&mut rt);
+                }
+                let geometry = |rt: &Runtime<State>| {
+                    let nodes = rt.elements();
+                    let find_key = |key: &str| {
+                        nodes
+                            .iter()
+                            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                    };
+                    let heading = nodes
+                        .iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some("Shared left edge"))
+                        .expect("unclipped heading");
+                    let [left, _, available, _] = find_key("scroll-1").rect;
+                    let [code_left, _, code_width, _] = find_key("copy-frame-code-1-0").rect;
+                    (
+                        [
+                            heading.rect[0] - left,
+                            code_left - left,
+                            code_width,
+                            available,
+                        ],
+                        heading.text_style.as_ref().unwrap().size,
+                        heading.text_color,
+                    )
+                };
+                let (baseline, size, color) = geometry(&rt);
+                choose_preview(&mut rt, "preview-style-github", false);
+                let (github, new_size, new_color) = geometry(&rt);
+                let gutter = if split { 18. } else { 27. };
+                assert!((github[0] - gutter).abs() < 1., "{github:?}");
+                assert!((github[1] - gutter).abs() < 1., "{github:?}");
+                assert!(
+                    (github[2] - (github[3] - 2. * gutter)).abs() < 1.,
+                    "{github:?}"
+                );
+                assert!(
+                    baseline
+                        .into_iter()
+                        .zip(github)
+                        .all(|(a, b)| (a - b).abs() < 1.),
+                    "width={width} dark={dark} split={split}: {baseline:?} vs {github:?}"
+                );
+                assert_eq!((size, new_size), (28., 30.));
+                assert_ne!(color, new_color);
+                assert_eq!(rt.state.dark, dark);
+            }
+        }
+    }
 }
 
 #[test]
@@ -128,7 +170,7 @@ fn github_preview_split_keeps_native_editor_and_bidirectional_scroll_sync() {
     assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
     assert_eq!(rt.state.active_doc().unwrap().edit.focus, 17);
     assert!(rt.find("input").is_some());
-    assert!(rt.find("github-preview-column").is_some());
+    assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
     assert_eq!(rt.state.active_doc().unwrap().edit.text, md);
     let offset = |rt: &Runtime<State>| {
         ["editor-scroll-1", "scroll-1"].map(|key| rt.scroll_offset_f64(key).unwrap().1)
@@ -150,6 +192,14 @@ fn github_preview_split_keeps_native_editor_and_bidirectional_scroll_sync() {
     assert!(up[0] < down[0] - 20. && up[1] < down[1] - 20., "{up:?}");
     settle(&mut rt);
     assert_eq!(offset(&rt), up, "mirrored scroll must not echo");
+    choose_preview(&mut rt, "preview-style-nomder", false);
+    let restored = offset(&rt);
+    assert!(
+        restored[0] > 50. && restored[1] > 50.,
+        "style switch reset split reading: {restored:?}"
+    );
+    settle(&mut rt);
+    assert_eq!(offset(&rt), restored, "style switch must not echo scroll");
 }
 
 #[test]
@@ -198,7 +248,7 @@ fn github_preview_applies_to_formatted_disk_pages_but_not_literal_source() {
     let d = rt.state.active_doc().unwrap();
     assert!(d.large.is_some());
     assert!(!d.literal_page());
-    assert!(rt.find("github-preview-column").is_some());
+    assert_eq!(heading_size(&rt, "A Readable Page"), 30.);
     assert!(text_visible(&rt, "A Readable Page"));
     assert!(rt.find("input").is_none());
 
@@ -207,7 +257,21 @@ fn github_preview_applies_to_formatted_disk_pages_but_not_literal_source() {
     let d = rt.state.active_doc().unwrap();
     assert!(d.large.is_some() && d.literal_page());
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
-    assert!(rt.find("github-preview-column").is_none());
+    assert!(text_visible(&rt, "xxxxxxxx"));
+    let literal_color = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.starts_with("xxxxxxxx")))
+            .expect("visible literal text")
+            .text_color
+    };
+    let github = literal_color(&rt);
+    choose_preview(&mut rt, "preview-style-nomder", false);
+    assert_eq!(
+        literal_color(&rt),
+        github,
+        "literal pages ignore preview style"
+    );
     assert!(rt.find("input").is_none());
 }
 
@@ -223,7 +287,7 @@ fn preview_style_remains_reachable_in_a_minimum_size_window() {
     settle(&mut rt);
     choose_preview(&mut rt, "preview-style-github", true);
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
-    assert!(rt.find("github-preview-column").is_some());
+    assert_eq!(heading_size(&rt, "Partitioned Reading"), 30.);
 }
 
 #[test]
@@ -278,7 +342,10 @@ fn github_preview_toggle_relayouts_cached_windowed_text_and_preserves_copy_memo(
         );
         if github {
             assert_eq!((current.0, current.1), (30., 38.));
-            assert!(current.2 > nomder.2 + 80.);
+            assert!(
+                (current.2 - nomder.2).abs() < 1.,
+                "switching styles moved the left edge"
+            );
             assert_ne!(current.3, nomder.3);
         } else {
             assert_eq!(current, nomder, "default style survived the round trip");

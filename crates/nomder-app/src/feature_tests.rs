@@ -1514,8 +1514,15 @@ fn reading_position_survives_a_github_preview_style_change_on_another_tab() {
     settle(&mut rt);
     rt.click("select-1");
     for _ in 0..3 { settle(&mut rt); }
-    assert!(rt.find("github-preview-column").is_some());
-    let after = rt.state.docs[1].reading_position.snapshot.as_ref().unwrap().position;
+    let snapshot = rt.state.docs[1].reading_position.snapshot.as_ref().unwrap();
+    assert!(matches!(
+        snapshot.layout,
+        crate::workspace::PreviewLayout::Markdown {
+            github: true,
+            split: false,
+        }
+    ));
+    let after = snapshot.position;
     assert!(after.offset[1] > 600.);
     assert!((before.offset[1] / before.max[1] - after.offset[1] / after.max[1]).abs() < 0.01);
 }

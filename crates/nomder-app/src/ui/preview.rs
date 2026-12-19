@@ -163,18 +163,11 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let content = col()
         .w_full()
         .px(if split { 18. } else { 27. })
-        .pt(if split { 27. } else if github.is_some() { 32. } else { 48. })
+        .pt(if split { 27. } else { 48. })
         .pb(35.)
         .child(md);
     let content = if split {
         scroll_sync::observe_content(content, d)
-    } else {
-        content
-    };
-    let content = if github.is_some() {
-        col().w_full().items_center().child(
-            content.key("github-preview-column").max_w(preview_style::GITHUB_COLUMN),
-        )
     } else {
         content
     };

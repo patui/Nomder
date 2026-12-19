@@ -2,9 +2,9 @@
 
 Nomder renders this **sample document** without a browser. Here is a [regular link](https://example.com/) and a small command, `uname`.
 
-## A measured reading column
+## A shared reading layout
 
-For comfortably readable lines, the preview can use a centered column. Laid out at normal window width, this paragraph illustrates the typography and the rhythm between sections. 中文段落也应该沿同一阅读栏清楚地换行。
+The Nomder and GitHub styles share a left-aligned preview and use the full available width. This paragraph illustrates how typography and the rhythm between sections can change without moving the left edge. 中文段落也应该沿同一阅读栏清楚地换行。
 
 > Start with a passage you can actually read.
 > Change the preview independently of the editor.
