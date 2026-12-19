@@ -1,5 +1,12 @@
 # Nomder 验证报告
 
+## v0.2.17：Windows 启动不再分配控制台
+
+- Debug 和 Release 均链接为 Windows GUI 程序。双击 EXE 或由文件关联启动时，不需要系统创建额外的命令行窗口。未改动 GPU 渲染路径。
+- ARM64／x64 的 Debug／Release 最小 PE 程序均通过 GUI 子系统及图标检查；反向用例可拒绝控制台 EXE。实际 Nomder 的 ARM64 构建检查通过，Surface 双击表现仍待实机复测。
+
+---
+
 ## v0.2.16：将 Nomder 图标嵌入 Windows 可执行文件
 
 - MSVC 目标下，Cargo 将多尺寸 ICO 转换并链接到 `nomder.exe`。窗口图标及已有文件关联不变。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the icon group and every image in a linked Windows Nomder executable."""
+"""Check the GUI subsystem and icon resources in a linked Windows Nomder executable."""
 import argparse
 from pathlib import Path
 from struct import unpack_from
@@ -17,6 +17,8 @@ def pe_resources(exe):
     header = pe + 24
     magic = u16(header)
     assert magic in (0x10B, 0x20B), "unsupported optional header"
+    subsystem = u16(header + 68)
+    assert subsystem == 2, f"expected Windows GUI subsystem (2); got {subsystem}"
     data = header + (112 if magic == 0x20B else 96)
     resource_rva = u32(data + 2 * 8)
     assert resource_rva, "executable has no resource directory"
@@ -73,7 +75,7 @@ def verify(path, ico_path):
         image_ids.add(image_id)
         size, start = unpack_from("<II", ico, offset + 8)
         assert read_resource(3, image_id) == ico[start:start + size], f"icon image {i} differs"
-    print(f"{path.name}: PE machine {machine:#06x}; all {count} embedded icon images match")
+    print(f"{path.name}: PE machine {machine:#06x}; GUI subsystem; all {count} embedded icon images match")
 
 
 if __name__ == "__main__":
