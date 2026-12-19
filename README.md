@@ -17,6 +17,22 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 当前为 **v0.2.17 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上复测。
 
+## 界面截图
+
+以下截图来自 Nomder 在 Linux 上的实际运行，使用中英文示例文档。
+
+### 浅色阅读
+
+![Nomder 浅色阅读：多标签、双语 Markdown 和 Mermaid 流程图](screenshots/nomder-light-preview.png)
+
+### 分栏编辑与预览
+
+![Nomder 分栏模式：左侧编辑 Markdown，右侧预览表格与代码块](screenshots/nomder-split-editing.png)
+
+### 深色主题
+
+![Nomder 深色主题：预览 Markdown 表格与代码块](screenshots/nomder-dark-theme.png)
+
 ## 自动保存与恢复
 
 默认开启。编辑后的写入通常在约一秒内完成，不需要按 Ctrl/Cmd+S；手动保存仍可立即触发。退出前会立即处理尚未保存的改动，只有原文件和本地草稿都无法写入时才提示。外部修改的原文件不会被自动覆盖。来不及落盘的最后一段输入在断电后仍可能丢失。
