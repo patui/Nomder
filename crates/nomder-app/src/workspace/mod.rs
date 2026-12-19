@@ -1,6 +1,7 @@
 mod autosave;
 pub(crate) mod commands;
 mod document;
+mod file_watch;
 mod pinned;
 mod preview_search;
 pub(crate) use preview_search::Hits;
@@ -12,7 +13,7 @@ pub(crate) use document::{Document, WINDOWED_PREVIEW_BYTES};
 use nomder_core::files::{MAX_BYTES, MAX_READING_BYTES, markdown_path, read_disk, read_document};
 use rune::{PointerPress, TextEdit};
 pub(crate) use split_scroll::BlockId;
-use std::{fs, path::PathBuf, time::Instant};
+use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
 const LARGE_TOTAL_BYTES: u64 = 2 * MAX_READING_BYTES;
 const LARGE_BUDGET: &str = "Large-file reading limit reached (128 MiB across open large files). Close a large tab and retry.";
@@ -67,6 +68,7 @@ pub(crate) struct State {
     pub(crate) preview_search: preview_search::PreviewSearch,
     pub(crate) last_query: String,
     pub(crate) last_check: Instant,
+    pub(crate) file_watch: Option<file_watch::FileWatch>,
     pub(crate) math: rune_kit::math::Client,
     pub(crate) images: Option<std::rc::Rc<rune::ImageCache>>,
     pub(crate) image_handles:
@@ -104,6 +106,7 @@ impl Default for State {
             preview_search: Default::default(),
             last_query: String::new(),
             last_check: Instant::now(),
+            file_watch: None,
             math: rune_kit::math::Client::default(),
             images: None,
             image_handles: Default::default(),
@@ -189,6 +192,7 @@ impl State {
         if recent_changed {
             self.persist_recent();
         }
+        self.sync_file_watch();
     }
     pub(crate) fn move_tab(&mut self, id: u64, to: usize) -> bool {
         let Some(from) = self.docs.iter().position(|doc| doc.id == id) else {
@@ -226,6 +230,7 @@ impl State {
             self.find_open = false;
             self.query = rune::TextEdit::new("");
         }
+        self.sync_file_watch();
         if self.docs.is_empty() || closed.id == 0 {
             self.persist_session();
         }
@@ -256,13 +261,56 @@ impl State {
             String::new()
         };
     }
+    #[cfg(not(test))]
+    pub(crate) fn start_file_watch(&mut self, wake: rune::Waker) {
+        if !std::env::var("NOMDER_FILE_WATCH").is_ok_and(|v| v == "0") {
+            self.file_watch = file_watch::FileWatch::start(wake);
+            self.sync_file_watch();
+        }
+    }
+
+    pub(crate) fn sync_file_watch(&self) {
+        if let Some(watch) = &self.file_watch {
+            watch.set_paths(self.docs.iter().filter_map(|d| d.path.as_deref()));
+        }
+    }
+
+    pub(crate) fn refresh_watched(&mut self, paths: &HashSet<PathBuf>) -> bool {
+        !paths.is_empty() && self.refresh_inner(Refresh::Notice(paths))
+    }
+
+    pub(crate) fn refresh_polling_except(&mut self, paths: &HashSet<PathBuf>) -> bool {
+        if paths.is_empty() {
+            self.refresh(false)
+        } else {
+            self.refresh_inner(Refresh::Poll(paths))
+        }
+    }
+
     pub(crate) fn refresh(&mut self, force: bool) -> bool {
+        self.refresh_inner(if force {
+            Refresh::Manual
+        } else {
+            Refresh::Periodic
+        })
+    }
+
+    fn refresh_inner(&mut self, reason: Refresh<'_>) -> bool {
+        let manual = matches!(reason, Refresh::Manual);
+        let verify_contents = manual || matches!(reason, Refresh::Notice(_));
         let mut changed = false;
         let mut large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
         for d in &mut self.docs {
             let Some(p) = &d.path else { continue };
+            match reason {
+                Refresh::Notice(paths) if !paths.contains(p) => continue,
+                Refresh::Poll(deferred) if deferred.contains(p) => continue,
+                _ => {}
+            }
+            let editing = d.dirty() || (!manual && d.edit.preedit().is_some());
             let meta = fs::metadata(p).ok();
-            if !force
+            if !verify_contents
+                && !d.disk_changed
                 && meta
                     .as_ref()
                     .is_some_and(|m| m.modified().ok() == d.modified && m.len() == d.len)
@@ -271,20 +319,20 @@ impl State {
             }
             // Do not re-read a big file every poll while the reading budget is full.
             let other_large = large_used - large_size(d.len);
-            if !d.dirty()
+            if !editing
                 && meta.as_ref().is_some_and(|m| {
                     m.len() <= MAX_READING_BYTES
                         && other_large + large_size(m.len()) > LARGE_TOTAL_BYTES
                 })
             {
-                if force || !d.disk_changed {
+                if manual || !d.disk_changed {
                     self.status = LARGE_BUDGET.into();
                     changed = true;
                 }
                 d.disk_changed = true;
                 continue;
             }
-            let result = if d.dirty() {
+            let result = if editing {
                 read_disk(p)
             } else {
                 read_document(p)
@@ -292,14 +340,14 @@ impl State {
             match result {
                 Ok(disk) => {
                     let differs = disk.text != d.disk_source() || disk.bom != d.bom;
-                    if d.dirty() {
+                    if editing {
                         changed |= differs != d.disk_changed;
                         d.disk_changed = differs;
                         continue;
                     }
                     let replacing_used = other_large + large_size(disk.len);
                     if replacing_used > LARGE_TOTAL_BYTES {
-                        if force || !d.disk_changed {
+                        if manual || !d.disk_changed {
                             self.status = LARGE_BUDGET.into();
                             changed = true;
                         }
@@ -309,7 +357,11 @@ impl State {
                     large_used = replacing_used;
                     changed |= d.disk_changed;
                     if differs || (disk.len > MAX_BYTES) != d.large.is_some() {
-                        d.replace_disk(disk);
+                        if manual {
+                            d.replace_disk(disk);
+                        } else {
+                            d.replace_disk_preserving_position(disk);
+                        }
                         changed = true;
                     } else {
                         d.modified = disk.modified;
@@ -318,29 +370,38 @@ impl State {
                         d.disk_changed = false;
                     }
                 }
-                Err(_) if d.dirty() => {
+                Err(_) if editing => {
                     changed |= !d.disk_changed;
                     d.disk_changed = true;
                 }
-                Err(err) if force || d.large.is_some() => {
-                    if force || !d.disk_changed {
+                Err(err) => {
+                    if manual {
                         self.status = format!("Unable to reload {}: {err}", p.display());
-                        changed = true;
                     }
-                    d.disk_changed = d.large.is_some();
+                    // Keep the last good copy across a delete, partial write or
+                    // invalid encoding. A later successful refresh clears this.
+                    changed |= !d.disk_changed || manual;
+                    d.disk_changed = true;
                 }
-                Err(_) => {}
             }
         }
-        if changed || force {
+        if changed || manual {
             self.search_index = None;
             self.image_handles.borrow_mut().clear();
         }
-        if force {
+        if manual {
             self.remote_images.borrow_mut().clear();
         }
         changed
     }
+}
+
+#[derive(Clone, Copy)]
+enum Refresh<'a> {
+    Manual,
+    Periodic,
+    Poll(&'a HashSet<PathBuf>),
+    Notice(&'a HashSet<PathBuf>),
 }
 
 fn large_size(bytes: u64) -> u64 {

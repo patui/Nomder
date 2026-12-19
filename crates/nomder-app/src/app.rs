@@ -17,10 +17,12 @@ use std::{
 
 fn setup(s: &mut State, wake: rune::Waker) {
     s.math.set_waker(wake.clone());
+    #[cfg(not(test))]
+    s.start_file_watch(wake.clone());
     s.images = Some(std::rc::Rc::new(rune::ImageCache::new(wake)));
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
-    tx.wake_after(Duration::from_secs(1));
+    let now = Instant::now();
     let mut changed = s.math.changed();
     if changed {
         s.preview_search.clear();
@@ -47,12 +49,31 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.last_query = s.query.text.clone();
         s.search_index = None;
     }
-    if s.last_check.elapsed() >= Duration::from_secs(1) {
-        s.last_check = Instant::now();
+    let poll_interval = Duration::from_secs(1);
+    let polling_due = now.saturating_duration_since(s.last_check) >= poll_interval;
+    let batch = s
+        .file_watch
+        .as_ref()
+        .map(|watch| watch.drain(now, polling_due));
+    if let Some(batch) = &batch {
+        changed |= s.refresh_watched(&batch.ready);
+        if let Some(after) = batch.wake_after {
+            tx.wake_after(after);
+        }
+    }
+    if polling_due {
+        s.last_check = now;
         s.persist_session();
         flush_window_geometry(s, tx);
-        changed |= s.refresh(false);
+        changed |= if let Some(batch) = &batch {
+            // Let debounced writes settle even if the fallback tick lands in a
+            // burst. Already processed paths need no duplicate read either.
+            s.refresh_polling_except(&batch.skip_poll)
+        } else {
+            s.refresh(false)
+        };
     }
+    tx.wake_after((s.last_check + poll_interval).saturating_duration_since(Instant::now()));
     s.reveal_session_caret(tx);
     changed | s.poll_autosave(tx)
 }

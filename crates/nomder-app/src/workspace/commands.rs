@@ -129,6 +129,9 @@ impl State {
         d.disk_changed = false;
         self.remove_draft_at(i);
         self.image_handles.borrow_mut().clear();
+        if !same_file {
+            self.sync_file_watch();
+        }
         if !same_file && self.recent.remember(&path) {
             // Do not turn a successful document save into a failed save when
             // the local history directory is unwritable.

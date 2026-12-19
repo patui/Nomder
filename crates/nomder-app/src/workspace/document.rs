@@ -182,6 +182,40 @@ impl Document {
         }
     }
 
+    pub(crate) fn replace_disk_preserving_position(&mut self, disk: Disk) {
+        let caret = if self.mode.editor() && disk.len <= MAX_BYTES {
+            let before = self.edit.text.get(..self.edit.focus).unwrap_or_default();
+            let line = before.bytes().filter(|&b| b == b'\n').count();
+            let column = before
+                .rsplit_once('\n')
+                .map_or(before.len(), |(_, tail)| tail.len());
+            let mut start = 0;
+            let mut size = 0;
+            for (i, part) in disk.text.split_inclusive('\n').enumerate() {
+                // Keep cursor out of LF and the CR in a CRLF line ending.
+                size = part.trim_end_matches(['\r', '\n']).len();
+                if i == line {
+                    break;
+                }
+                start += part.len();
+                if start == disk.text.len() {
+                    size = 0;
+                    break;
+                }
+            }
+            Some(start + size.min(column))
+        } else {
+            None
+        };
+        self.replace_disk(disk);
+        if let Some(caret) = caret {
+            // set_caret also clamps to a valid UTF-8 boundary.
+            self.edit.set_caret(caret);
+        }
+        // The scroll containers retain their document-id keys, so Rune can
+        // preserve their existing viewport offsets, bounded by the new length.
+    }
+
     pub(crate) fn disk_source(&self) -> &str {
         self.large
             .as_ref()

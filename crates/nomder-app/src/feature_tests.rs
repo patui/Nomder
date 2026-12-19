@@ -1037,3 +1037,30 @@ fn fifteen_mib_find_reveals_eight_matches_using_f3_and_wraps() {
         );
     }
 }
+
+#[test]
+fn external_preview_reload_preserves_the_existing_viewport_offset() {
+    use std::collections::HashSet;
+    let f = Fixture::new();
+    let sample =
+        "# First\n\n".to_owned() + &"One long reading paragraph for testing.\n\n".repeat(200);
+    let path = f.file("watch-preview.md", &sample);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    let (x, y) = rt.find("scroll-1").unwrap();
+    rt.wheel(x, y, -1070.);
+    for _ in 0..3 {
+        settle(&mut rt);
+    }
+    let before = rt.scroll_offset_f64("scroll-1").unwrap().1;
+    assert!(before > 700.0);
+    let edited = sample.replacen("# First", "# Third", 1);
+    fs::write(&path, &edited).unwrap();
+    rt.update(|s, _| assert!(s.refresh_watched(&HashSet::from([path]))));
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].edit.text, edited);
+    let after = rt.scroll_offset_f64("scroll-1").unwrap().1;
+    assert!(
+        (after - before).abs() < 2.0,
+        "viewport moved: {before} -> {after}"
+    );
+}

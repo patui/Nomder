@@ -117,3 +117,98 @@ fn batch_close_keeps_dirty_tabs() {
     fs::remove_file(left).unwrap();
     fs::remove_file(right).unwrap();
 }
+
+#[test]
+fn notification_reads_same_size_and_mtime_without_reloading_own_saved_bytes() {
+    use std::collections::HashSet;
+    let path = temp_doc("watch-same-stamp");
+    let other = temp_doc("watch-unrelated");
+    fs::write(&path, "# First").unwrap();
+    fs::write(&other, "# Other").unwrap();
+    let mut s = State::default();
+    s.open(&[path.clone(), other.clone()]);
+    let ids = HashSet::from([fs::canonicalize(&path).unwrap()]);
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, "# Third").unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    fs::write(&other, "# Unrelated edit").unwrap();
+    assert!(s.refresh_watched(&ids));
+    assert_eq!(s.docs[1].edit.text, "# Third");
+    assert_eq!(
+        s.docs[2].edit.text, "# Other",
+        "notification scope is just the changed path"
+    );
+    s.docs[1].edit = TextEdit::new("# Own save");
+    s.docs[1].edit.set_caret(4);
+    s.save_at(1, path.clone()).unwrap();
+    let rev = s.docs[1].preview_revision;
+    assert!(!s.refresh_watched(&ids));
+    assert_eq!(s.docs[1].preview_revision, rev);
+    assert_eq!(
+        s.docs[1].edit.focus, 4,
+        "a self-notification must not reload"
+    );
+    fs::remove_file(path).unwrap();
+    fs::remove_file(other).unwrap();
+}
+
+#[test]
+fn external_deletion_retains_last_copy_recreation_reloads_and_preserves_caret() {
+    use crate::workspace::Mode;
+    use std::collections::HashSet;
+    let path = temp_doc("watch-recreated");
+    fs::write(&path, "Start\nread here\nEnd\n").unwrap();
+    let mut s = State::default();
+    s.open(std::slice::from_ref(&path));
+    let ids = HashSet::from([fs::canonicalize(&path).unwrap()]);
+    s.docs[1].sync_mode(Mode::Split);
+    s.docs[1].edit.set_caret("Start\nread".len());
+    fs::remove_file(&path).unwrap();
+    assert!(s.refresh_watched(&ids));
+    assert!(s.docs[1].disk_changed);
+    assert_eq!(s.docs[1].edit.text, "Start\nread here\nEnd\n");
+    fs::write(&path, "# New intro\nnext here\n").unwrap();
+    assert!(s.refresh_watched(&ids));
+    assert!(!s.docs[1].disk_changed);
+    assert_eq!(s.docs[1].edit.text, "# New intro\nnext here\n");
+    assert_eq!(s.docs[1].mode, Mode::Split);
+    assert_eq!(s.docs[1].edit.focus, "# New intro\nnext".len());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn watcher_conflict_never_replaces_dirty_recovery_or_external_file() {
+    use crate::menu_tests::Fixture;
+    use std::collections::HashSet;
+    let f = Fixture::new();
+    let path = f.file("watch-recovery.md", "# Original");
+    let recovery = f.0.join("journal");
+    let mut s = State::default();
+    s.autosave = true;
+    s.load_drafts_at(&recovery).unwrap();
+    s.open(std::slice::from_ref(&path));
+    let ids = HashSet::from([fs::canonicalize(&path).unwrap()]);
+    s.docs[1].edit = TextEdit::new("# Private local edit");
+    fs::write(&path, "# Changed by another editor").unwrap();
+    assert!(s.refresh_watched(&ids));
+    assert!(s.docs[1].disk_changed);
+    assert_eq!(s.docs[1].edit.text, "# Private local edit");
+    assert!(s.auto_commit(1));
+    assert!(s.docs[1].draft_key.is_some());
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Changed by another editor"
+    );
+    drop(s); // A live process owns its journal until it exits.
+    let mut restored = State::default();
+    restored.autosave = true;
+    restored.load_drafts_at(&recovery).unwrap();
+    let d = restored.active_doc().unwrap();
+    assert_eq!(d.edit.text, "# Private local edit");
+    assert!(d.path.is_none());
+}
