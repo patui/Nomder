@@ -1,0 +1,77 @@
+name: Windows portable
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/windows-portable.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: ARM64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+          - arch: X64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+    env:
+      CARGO_INCREMENTAL: '0'
+      NOMDER_TARGET: ${{ matrix.target }}
+      NOMDER_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build native Windows executable
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ARCH -ne $env:NOMDER_ARCH) {
+            throw "Expected ${env:NOMDER_ARCH} runner, got ${env:RUNNER_ARCH}"
+          }
+          $channel = [regex]::Match(
+            (Get-Content rust-toolchain.toml -Raw), '(?m)^channel\s*=\s*"([^"]+)"'
+          ).Groups[1].Value
+          if (!$channel) { throw 'Missing pinned Rust toolchain' }
+          $toolchain = "$channel-${env:NOMDER_TARGET}"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Rust installation failed' }
+          $env:RUSTUP_TOOLCHAIN = $toolchain
+          $hostLine = "host: ${env:NOMDER_TARGET}"
+          $rustVersion = rustc -vV
+          if ($LASTEXITCODE -ne 0 -or $hostLine -notin $rustVersion) {
+            throw "Wrong Rust host: $rustVersion"
+          }
+          .\bootstrap.ps1
+
+      - name: Check and stage portable files
+        shell: pwsh
+        run: |
+          $exe = 'target/release/nomder.exe'
+          python tests/verify-windows-icon.py $exe --arch ($env:NOMDER_ARCH.ToLowerInvariant())
+          if ($LASTEXITCODE -ne 0) { throw 'Unexpected executable architecture or resources' }
+          $stage = New-Item -ItemType Directory -Force 'dist/portable'
+          Copy-Item -LiteralPath $exe, 'target/release/nomder.ico', 'README.md' -Destination $stage.FullName
+          if (Test-Path -LiteralPath 'LICENSE') {
+            Copy-Item -LiteralPath 'LICENSE' -Destination $stage.FullName
+          }
+
+      - name: Upload portable ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nomder-windows-${{ matrix.arch }}-${{ github.run_number }}
+          path: dist/portable/
+          if-no-files-found: error
+          retention-days: 30

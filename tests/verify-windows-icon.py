@@ -59,8 +59,11 @@ def pe_resources(exe):
     return u16(pe + 4), read_resource
 
 
-def verify(path, ico_path):
+def verify(path, ico_path, arch=None):
     machine, read_resource = pe_resources(path.read_bytes())
+    if arch:
+        expected = {"arm64": 0xAA64, "x64": 0x8664}[arch]
+        assert machine == expected, f"expected {arch}; got PE machine {machine:#06x}"
     ico = ico_path.read_bytes()
     count = unpack_from("<H", ico, 4)[0]
     group = read_resource(14, 1)  # RT_GROUP_ICON
@@ -82,5 +85,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
     parser.add_argument("--ico", type=Path, default=Path(__file__).resolve().parents[1] / "assets/nomder.ico")
+    parser.add_argument("--arch", choices=("arm64", "x64"))
     args = parser.parse_args()
-    verify(args.exe, args.ico)
+    verify(args.exe, args.ico, args.arch)
