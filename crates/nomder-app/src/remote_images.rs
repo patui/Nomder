@@ -27,6 +27,10 @@ use std::{
 
 const MAX_IMAGES: usize = 64;
 const CACHE_ENTRIES: usize = 96;
+const PARKED_DECODED_BYTES: usize = 24 * 1024 * 1024;
+fn parked_over_budget(entries: usize, bytes: usize, incoming: usize) -> bool {
+    entries >= CACHE_ENTRIES || bytes.saturating_add(incoming) > PARKED_DECODED_BYTES
+}
 const CACHE_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_URL: usize = 4096;
@@ -61,6 +65,8 @@ pub(crate) struct RemoteImages {
     pub(crate) menu: bool,
     service: Option<Arc<Service>>,
     doc_id: Option<u64>,
+    live: Option<(u64, u64, Option<usize>)>,
+    parked: HashMap<((u64, u64, Option<usize>), Url), (std::time::Instant, Entry)>,
     handles: HashMap<Url, Entry>,
     seen: HashSet<Url>,
     next: u64,
@@ -156,6 +162,7 @@ impl RemoteImages {
 
     pub(crate) fn clear(&mut self) {
         self.handles.clear();
+        self.parked.clear();
         self.seen.clear();
     }
 
@@ -211,6 +218,97 @@ impl RemoteImages {
         if let Some(s) = &self.service {
             s.settings(which);
             self.handles.clear();
+            self.parked.clear();
+        }
+    }
+    // Park bounded, already-rendered pixels for the same unchanged open preview only.
+    // This does not change HTTP policy or reuse an authorized response for another document.
+    pub(crate) fn live_document(
+        &mut self,
+        next: Option<(u64, u64, Option<usize>)>,
+        still_open: impl Fn(u64) -> bool,
+    ) {
+        const AGE: Duration = Duration::from_secs(60);
+        let offline = self.enabled(true);
+        self.parked.retain(|(owner, _), (since, _)| {
+            !offline && still_open(owner.0) && since.elapsed() < AGE
+        });
+        if self.live == next {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.live, next);
+        let urls: Vec<_> = self
+            .handles
+            .keys()
+            .filter(|u| attachment::is_origin(u))
+            .cloned()
+            .collect();
+        for url in urls {
+            let e = self.handles.remove(&url).unwrap();
+            if let Some(owner) =
+                previous.filter(|p| still_open(p.0) && next.is_none_or(|n| n.0 != p.0))
+            {
+                let t = e.ticket.lock().unwrap();
+                let allowed = !offline
+                    && !e.hidden
+                    && !e.recheck
+                    && e.candidate.is_none()
+                    && e.image.frame_count() > 0
+                    && t.replacement.is_none()
+                    && t.meta.as_ref().is_some_and(|m| {
+                        m.store
+                            && !m.object.is_empty()
+                            && !m.cc.split(',').any(|d| {
+                                matches!(
+                                    d.trim()
+                                        .split('=')
+                                        .next()
+                                        .unwrap_or("")
+                                        .trim()
+                                        .to_ascii_lowercase()
+                                        .as_str(),
+                                    "no-cache" | "no-store" | "must-revalidate" | "private"
+                                )
+                            })
+                    });
+                drop(t);
+                if allowed {
+                    while !self.parked.is_empty()
+                        && parked_over_budget(
+                            self.parked.len(),
+                            self.parked
+                                .values()
+                                .map(|(_, v)| v.image.decoded_bytes())
+                                .sum(),
+                            e.image.decoded_bytes(),
+                        )
+                    {
+                        let k = self
+                            .parked
+                            .iter()
+                            .min_by_key(|(_, (since, _))| *since)
+                            .unwrap()
+                            .0
+                            .clone();
+                        self.parked.remove(&k);
+                    }
+                    if e.image.decoded_bytes() <= PARKED_DECODED_BYTES {
+                        self.parked
+                            .insert((owner, url), (std::time::Instant::now(), e));
+                    }
+                }
+            }
+        }
+        self.document(next.map(|n| n.0));
+        let keys: Vec<_> = self
+            .parked
+            .keys()
+            .filter(|(owner, _)| Some(*owner) == next)
+            .cloned()
+            .collect();
+        for key in keys {
+            let (_, e) = self.parked.remove(&key).unwrap();
+            self.handles.insert(key.1, e);
         }
     }
     pub(crate) fn document(&mut self, id: Option<u64>) {
@@ -765,6 +863,14 @@ mod tests {
         Ok(Arc::from(
             include_bytes!("../../../assets/nomder.png").as_slice(),
         ))
+    }
+
+    #[test]
+    fn ten_max_size_frames_fit_but_an_eleventh_requires_eviction() {
+        let bytes = 780 * 780 * 4;
+        assert!(!parked_over_budget(9, 9 * bytes, bytes));
+        assert!(parked_over_budget(10, 10 * bytes, bytes));
+        assert!(parked_over_budget(CACHE_ENTRIES, 0, 4));
     }
 
     #[test]

@@ -7,8 +7,8 @@ pub(crate) mod file_associations;
 pub(crate) mod panels;
 mod path_label;
 mod preview;
-mod reading_position;
 mod preview_style;
+mod reading_position;
 mod recent;
 mod scroll_sync;
 pub(crate) mod tab_drag;
@@ -48,7 +48,16 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let count = hits.as_ref().map_or(0, |hits| hits.len());
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
-    s.remote_images.borrow_mut().document(d.map(|d| d.id));
+    s.remote_images.borrow_mut().live_document(
+        d.map(|d| {
+            (
+                d.id,
+                d.preview_revision,
+                d.large.as_ref().map(|r| r.current),
+            )
+        }),
+        |id| s.docs.iter().any(|d| d.id == id),
+    );
     s.remote_images.borrow_mut().begin_preview(
         d.filter(|d| d.mode.preview() && preview::windowed(d))
             .map(|d| d.id),

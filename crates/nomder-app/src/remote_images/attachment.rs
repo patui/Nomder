@@ -275,7 +275,7 @@ mod tests {
         assert!(!strong("W/\"v1\""));
     }
     #[test]
-    fn actual_preview_switch_keeps_same_frame_after_origin_validation() {
+    fn actual_preview_switch_keeps_same_open_frame_without_new_request() {
         use crate::menu_tests::{Fixture, runtime, settle};
         use std::sync::atomic::{AtomicUsize, Ordering};
         static REQUESTS: AtomicUsize = AtomicUsize::new(0);
@@ -308,7 +308,7 @@ mod tests {
         rt.update(|st, _| {
             st.images = Some(std::rc::Rc::new(ImageCache::new(Arc::new(|| {}))));
             st.remote_images.borrow_mut().service = Some(s.clone());
-            st.open(&[a, b]);
+            st.open(&[a.clone(), b]);
         });
         settle(&mut rt);
         let visible = |r: &rune::Runtime<crate::workspace::State>| {
@@ -333,22 +333,29 @@ mod tests {
         settle(&mut rt);
         assert!(!visible(&rt));
         rt.click("select-1");
-        settle(&mut rt);
-        assert!(
-            !visible(&rt),
-            "restricted alias must not display before origin check"
-        );
-        RELEASE.store(true, Ordering::SeqCst);
-        let start = std::time::Instant::now();
-        while !visible(&rt) {
-            assert!(
-                start.elapsed() < Duration::from_secs(6),
-                "304 never revealed image"
-            );
-            rt.frame(0.05);
-            std::thread::sleep(Duration::from_millis(5))
+        for _ in 0..12 {
+            rt.frame(1. / 60.);
+            assert!(visible(&rt), "switch introduced a placeholder");
         }
         assert_eq!(rt.state.remote_images.borrow().next, first_seq);
+        assert_eq!(REQUESTS.load(Ordering::SeqCst), 1);
+        rt.update(|st, _| st.close(st.active));
+        settle(&mut rt);
+        rt.update(|st, _| st.open(std::slice::from_ref(&a)));
+        settle(&mut rt);
+        assert!(!visible(&rt), "closed tab incorrectly reused a live frame");
+        let start = std::time::Instant::now();
+        while REQUESTS.load(Ordering::SeqCst) < 2 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            rt.frame(0.03);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        RELEASE.store(true, Ordering::SeqCst);
+        while !visible(&rt) {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            rt.frame(0.03);
+            std::thread::sleep(Duration::from_millis(3));
+        }
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
     }
     #[test]
