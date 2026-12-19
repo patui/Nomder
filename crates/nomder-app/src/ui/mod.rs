@@ -127,7 +127,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     root = root.child(body);
-    let warning = if !s.status.is_empty() {
+    let warning = if let Some(hint) = s.tab_drag.boundary_hint() {
+        Some(hint)
+    } else if !s.status.is_empty() {
         Some(s.status.as_str())
     } else if let Some(note) = &d.autosave_note {
         Some(note.as_str())

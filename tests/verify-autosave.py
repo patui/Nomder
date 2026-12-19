@@ -55,7 +55,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-autosave-") as temp:
                    env=env, cwd=ROOT, check=True, capture_output=True, timeout=30)
     elements = json.loads((home / "recovered.json").read_text(encoding="utf-8"))["elements"]
     assert any(e.get("key") == "input" and e.get("text") == "# Crash recovery draft" for e in elements)
-    assert any(e.get("role") == "tab" and "Recovered" in (e.get("label") or "") for e in elements)
+    assert any(e.get("role") == "tab" and e.get("label") == "Untitled-1.md" for e in elements)
     continuation = home / "continue.json"
     continuation.write_text(json.dumps([
         {"t": .15, "type": "tap", "key": "mode-editor"},

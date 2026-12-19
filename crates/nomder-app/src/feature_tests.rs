@@ -561,7 +561,7 @@ fn exit_flushes_named_files_and_restores_untitled_without_prompt() {
     let d = &reopened.state.docs[1];
     assert!(d.path.is_none() && d.dirty());
     assert_eq!(d.edit.text, draft);
-    assert!(d.title().starts_with("Recovered"));
+    assert_eq!(d.title(), "Untitled-1.md");
 }
 
 #[test]
@@ -832,4 +832,69 @@ fn holding_a_drag_at_the_tab_bar_edge_scrolls_to_more_tabs() {
     settle(&mut rt);
     let position = open_ids(&rt).iter().position(|&id| id == 1).unwrap();
     assert!(position >= 6, "dragged tab reached only slot {position}");
+}
+
+#[test]
+fn drag_stops_visually_at_the_other_pin_group() {
+    let f = Fixture::new();
+    let a = f.file("pinned.md", "# Pinned");
+    let b = f.file("ordinary.md", "# Ordinary");
+    let mut rt = runtime(&[a, b]);
+    rt.update(|s, _| {
+        assert!(s.set_tab_pinned(0, true));
+        assert!(s.set_tab_pinned(1, true));
+    });
+    settle(&mut rt);
+    let (from, y) = rt.find("select-1").unwrap();
+    let (blocked, _) = rt.find("select-2").unwrap();
+    rt.pointer_down(from, y);
+    rt.pointer_move(blocked + 22., y);
+    settle(&mut rt);
+    assert!((rt.find("select-1").unwrap().0 - from).abs() < 1.);
+    assert!((rt.find("select-2").unwrap().0 - blocked).abs() < 1.);
+    expect_text(&rt, "Can't move out of pinned tabs. Unpin this tab first.");
+    rt.pointer_up(blocked + 22., y);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2]);
+    expect_text(&rt, "Can't move out of pinned tabs. Unpin this tab first.");
+
+    rt.pointer_down(blocked, y);
+    rt.pointer_move(from - 12., y);
+    settle(&mut rt);
+    expect_text(&rt, "Can't move into pinned tabs. Pin this tab first.");
+    rt.pointer_up(from - 12., y);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2]);
+
+    let (allowed, _) = rt.find("select-0").unwrap();
+    rt.pointer_down(from, y);
+    rt.pointer_move(allowed, y);
+    rt.pointer_up(allowed, y);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [1, 0, 2]);
+}
+
+#[test]
+fn drag_mouse_up_keeps_the_displayed_slot_across_small_release_jitter() {
+    let f = Fixture::new();
+    let a = f.file("short.md", "# First");
+    let b = f.file("a long neighboring tag.md", "# Second");
+    let mut rt = runtime(&[a, b]);
+    settle(&mut rt);
+    let (from, y) = rt.find("select-1").unwrap();
+    let (neighbor, _) = rt.find("select-2").unwrap();
+    let width = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("tab-2"))
+        .unwrap()
+        .rect[2];
+    let threshold = from + width * 0.5;
+    rt.pointer_down(from, y);
+    rt.pointer_move(threshold + 2., y);
+    settle(&mut rt);
+    assert!(rt.find("select-2").unwrap().0 < neighbor - 20.);
+    rt.pointer_up(threshold - 2., y);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 2, 1]);
 }

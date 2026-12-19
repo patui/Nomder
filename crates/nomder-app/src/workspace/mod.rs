@@ -4,6 +4,7 @@ mod document;
 mod pinned;
 mod session;
 mod split_scroll;
+mod untitled;
 
 pub(crate) use document::Document;
 use nomder_core::files::{MAX_BYTES, MAX_READING_BYTES, markdown_path, read_disk, read_document};
@@ -41,6 +42,7 @@ pub(crate) struct State {
     pub(crate) docs: Vec<Document>,
     pub(crate) active: usize,
     pub(crate) next_id: u64,
+    pub(crate) next_untitled: u64,
     pub(crate) query: TextEdit,
     pub(crate) dark: bool,
     pub(crate) outline: bool,
@@ -74,6 +76,7 @@ impl Default for State {
             docs: vec![Document::new(0, None, INTRO.into(), None, 0)],
             active: 0,
             next_id: 1,
+            next_untitled: 1,
             query: TextEdit::new(""),
             dark: false,
             outline: false,

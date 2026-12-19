@@ -1,10 +1,11 @@
 use super::{Mode, State};
-use nomder_core::session::{Snapshot, Tab, View};
+use nomder_core::session::{Snapshot, Tab, Target, View};
 use rune::Tx;
 use std::time::Duration;
 
 impl State {
     pub(crate) fn restore_session(&mut self) {
+        self.reserve_untitled_numbers();
         let snapshot = self.session.snapshot().clone();
         if snapshot.tabs().is_empty() {
             return;
@@ -17,10 +18,25 @@ impl State {
         let mut selected = None;
         let mut missed = 0;
         for (slot, tab) in snapshot.tabs().iter().enumerate() {
-            self.open_batch(std::slice::from_ref(&tab.path), false);
-            if !self.status.is_empty() {
-                missed += 1;
-                continue;
+            match &tab.target {
+                Target::Named(path) => {
+                    self.open_batch(std::slice::from_ref(path), false);
+                    if !self.status.is_empty() {
+                        missed += 1;
+                        continue;
+                    }
+                }
+                Target::Untitled(key) => {
+                    if let Some(index) = self
+                        .docs
+                        .iter()
+                        .position(|d| d.untitled.is_some_and(|t| t.id == key.id))
+                    {
+                        self.active = index;
+                    } else {
+                        self.add_untitled(Some(*key));
+                    }
+                }
             }
             let d = &mut self.docs[self.active];
             d.pinned = tab.pinned;
@@ -67,7 +83,7 @@ impl State {
         let snapshot = Snapshot::new(
             self.docs.iter().filter_map(|d| {
                 Some(Tab {
-                    path: d.path.clone()?,
+                    target: tab_target(d)?,
                     view: match d.mode {
                         Mode::Preview => View::Preview,
                         Mode::Editor => View::Editor,
@@ -77,7 +93,7 @@ impl State {
                     pinned: d.pinned,
                 })
             }),
-            self.docs[self.active].path.as_deref(),
+            tab_target(&self.docs[self.active]).as_ref(),
         );
         if let Err(err) = self.session.save(snapshot) {
             eprintln!("nomder: could not save open tabs: {err}");
@@ -107,4 +123,11 @@ impl State {
             tx.wake_after(Duration::from_millis(50));
         }
     }
+}
+
+fn tab_target(d: &super::Document) -> Option<Target> {
+    d.path
+        .clone()
+        .map(Target::Named)
+        .or_else(|| d.untitled.map(Target::Untitled))
 }

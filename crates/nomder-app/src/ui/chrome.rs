@@ -186,6 +186,7 @@ fn toggle_pin(s: &mut State, id: u64, tx: &mut Tx) {
         return;
     };
     if s.set_tab_pinned(id, !pinned) {
+        tab_drag::TabDrag::clear_boundary_status(s);
         s.tab_drag.cancel();
         s.persist_session();
         tx.scroll_into_view(format!("tab-{id}"));

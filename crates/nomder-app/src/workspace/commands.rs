@@ -120,6 +120,7 @@ impl State {
         d.len = len;
         d.path = Some(path.clone());
         d.recovered_title = None;
+        d.untitled = None;
         d.autosave_due = None;
         d.autosave_note = None;
         d.disk_changed = false;
@@ -150,7 +151,9 @@ impl State {
             self.status = self.save_at(self.active, path).err().unwrap_or_default();
             return;
         }
-        let file_name = if copy {
+        let file_name = if let Some(tab) = d.untitled {
+            super::untitled::name(tab)
+        } else if copy {
             "Untitled.md".into()
         } else {
             d.title()
@@ -197,10 +200,7 @@ impl State {
     }
     pub(crate) fn new_tab(&mut self, tx: &mut Tx) {
         self.tab_drag.cancel();
-        self.docs
-            .push(Document::new(self.next_id, None, String::new(), None, 0));
-        self.active = self.docs.len() - 1;
-        self.next_id += 1;
+        self.add_untitled(None);
         self.menu = false;
         self.set_mode(Mode::Editor, tx);
         tx.scroll_into_view(format!("tab-{}", self.docs[self.active].id));

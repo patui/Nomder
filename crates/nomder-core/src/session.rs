@@ -1,20 +1,16 @@
-//! Last open named tabs. This stores paths and selection, never document contents.
+//! Open tab identities and selection, never document contents.
 use crate::{
     files::{markdown_path, replace},
     recent::{decode_path, encode_path, state_dir},
 };
-use std::{
-    collections::HashSet,
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, fs, io::Read, path::PathBuf};
 
 const MAGIC_V1: &[u8] = b"Nomder open tabs v1";
-const MAGIC: &[u8] = b"Nomder open tabs v2";
+const MAGIC_V2: &[u8] = b"Nomder open tabs v2";
+const MAGIC: &[u8] = b"Nomder open tabs v3";
 const MAX_TABS: usize = 64;
 const MAX_PATH: usize = 64 * 1024;
-const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (10 + MAX_PATH);
+const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (11 + MAX_PATH);
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,9 +21,38 @@ pub enum View {
     Split,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Untitled {
+    pub id: u128,
+    pub number: u64,
+}
+
+impl Untitled {
+    pub fn valid(self) -> bool {
+        self.id != 0 && (1..u64::MAX / 2).contains(&self.number)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Named(PathBuf),
+    Untitled(Untitled),
+}
+
+impl Target {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Named(path) => {
+                path.is_absolute() && markdown_path(path) && encode_path(path).len() <= MAX_PATH
+            }
+            Self::Untitled(key) => key.valid(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
-    pub path: PathBuf,
+    pub target: Target,
     pub view: View,
     pub caret: u32,
     pub pinned: bool,
@@ -40,18 +65,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn new(tabs: impl Iterator<Item = Tab>, active: Option<&Path>) -> Self {
+    pub fn new(tabs: impl Iterator<Item = Tab>, active: Option<&Target>) -> Self {
         let mut seen = HashSet::new();
         let tabs: Vec<_> = tabs
-            .filter(|tab| {
-                tab.path.is_absolute()
-                    && markdown_path(&tab.path)
-                    && encode_path(&tab.path).len() <= MAX_PATH
-                    && seen.insert(tab.path.clone())
-            })
+            .filter(|tab| tab.target.valid() && seen.insert(tab.target.clone()))
             .take(MAX_TABS)
             .collect();
-        let active = active.and_then(|p| tabs.iter().position(|tab| tab.path == p));
+        let active = active.and_then(|p| tabs.iter().position(|tab| &tab.target == p));
         Self { tabs, active }
     }
 
@@ -118,9 +138,19 @@ impl Session {
             });
             data.push(u8::from(tab.pinned));
             data.extend_from_slice(&tab.caret.to_le_bytes());
-            let raw = encode_path(&tab.path);
-            data.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-            data.extend_from_slice(&raw);
+            match &tab.target {
+                Target::Named(path) => {
+                    data.push(0);
+                    let raw = encode_path(path);
+                    data.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+                    data.extend_from_slice(&raw);
+                }
+                Target::Untitled(key) => {
+                    data.push(1);
+                    data.extend_from_slice(&key.id.to_le_bytes());
+                    data.extend_from_slice(&key.number.to_le_bytes());
+                }
+            }
         }
         replace(file, &data, false, || Ok(()))?;
         self.last = snapshot;
@@ -138,10 +168,12 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
     if bytes.len() > MAX_FILE {
         return None;
     }
-    let (mut bytes, has_pins) = if let Some(body) = bytes.strip_prefix(MAGIC) {
-        (body, true)
+    let (mut bytes, version) = if let Some(body) = bytes.strip_prefix(MAGIC) {
+        (body, 3)
+    } else if let Some(body) = bytes.strip_prefix(MAGIC_V2) {
+        (body, 2)
     } else {
-        (bytes.strip_prefix(MAGIC_V1)?, false)
+        (bytes.strip_prefix(MAGIC_V1)?, 1)
     };
     let count = read_u32(&mut bytes)? as usize;
     let active = read_u32(&mut bytes)?;
@@ -159,7 +191,7 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
             2 => View::Split,
             _ => return None,
         };
-        let pinned = if has_pins {
+        let pinned = if version >= 2 {
             let (&flag, rest) = bytes.split_first()?;
             bytes = rest;
             match flag {
@@ -171,18 +203,39 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
             false
         };
         let caret = read_u32(&mut bytes)?;
-        let len = read_u32(&mut bytes)? as usize;
-        if len > MAX_PATH {
-            return None;
-        }
-        let (raw, rest) = bytes.split_at_checked(len)?;
-        bytes = rest;
-        let path = decode_path(raw)?;
-        if !path.is_absolute() || !markdown_path(&path) || !seen.insert(path.clone()) {
+        let kind = if version >= 3 {
+            let (&kind, rest) = bytes.split_first()?;
+            bytes = rest;
+            kind
+        } else {
+            0
+        };
+        let target = match kind {
+            0 => {
+                let len = read_u32(&mut bytes)? as usize;
+                if len > MAX_PATH {
+                    return None;
+                }
+                let (raw, rest) = bytes.split_at_checked(len)?;
+                bytes = rest;
+                Target::Named(decode_path(raw)?)
+            }
+            1 => {
+                let (id, rest) = bytes.split_at_checked(16)?;
+                let (number, rest) = rest.split_at_checked(8)?;
+                bytes = rest;
+                Target::Untitled(Untitled {
+                    id: u128::from_le_bytes(id.try_into().ok()?),
+                    number: u64::from_le_bytes(number.try_into().ok()?),
+                })
+            }
+            _ => return None,
+        };
+        if !target.valid() || !seen.insert(target.clone()) {
             return None;
         }
         tabs.push(Tab {
-            path,
+            target,
             view,
             caret,
             pinned,
@@ -207,16 +260,54 @@ mod tests {
         let snapshot = Snapshot::new(
             paths.iter().cloned().map(|path| Tab {
                 pinned: path == paths[1],
-                path,
+                target: Target::Named(path),
                 view: View::Split,
                 caret: 512,
             }),
-            Some(&paths[0]),
+            Some(&Target::Named(paths[0].clone())),
         );
         store.save(snapshot.clone()).unwrap();
         assert_eq!(*Session::load(file.clone()).snapshot(), snapshot);
         store.save(Snapshot::default()).unwrap();
         assert_eq!(*Session::load(file).snapshot(), Snapshot::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn untitled_key_metadata_roundtrip_and_open_tabs_v2_compatibility() {
+        let dir =
+            std::env::temp_dir().join(format!("nomder-untitled-session-{}", std::process::id()));
+        let file = dir.join("open-tabs");
+        let path = dir.join("older.md");
+        let mut older = MAGIC_V2.to_vec();
+        older.extend_from_slice(&1u32.to_le_bytes());
+        older.extend_from_slice(&0u32.to_le_bytes());
+        older.extend_from_slice(&[2, 1]); // split, pinned
+        older.extend_from_slice(&12u32.to_le_bytes());
+        let raw = encode_path(&path);
+        older.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+        older.extend_from_slice(&raw);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&file, older).unwrap();
+        let mut store = Session::load(file.clone());
+        let mut tabs = store.snapshot().tabs().to_vec();
+        assert_eq!(tabs[0].target, Target::Named(path));
+        assert!(tabs[0].pinned);
+        assert_eq!((tabs[0].view, tabs[0].caret), (View::Split, 12));
+        let draft = Target::Untitled(Untitled {
+            id: 0x0123_4567_8abc,
+            number: 8,
+        });
+        tabs.push(Tab {
+            target: draft.clone(),
+            view: View::Editor,
+            caret: 0,
+            pinned: false,
+        });
+        let snapshot = Snapshot::new(tabs.into_iter(), Some(&draft));
+        store.save(snapshot.clone()).unwrap();
+        assert_eq!(*Session::load(file).snapshot(), snapshot);
+        assert_eq!(snapshot.active(), Some(1));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -233,12 +324,12 @@ mod tests {
             .collect();
         let snapshot = Snapshot::new(
             paths.iter().cloned().map(|path| Tab {
-                path,
+                target: Target::Named(path),
                 view: View::Preview,
                 caret: 0,
                 pinned: false,
             }),
-            paths.last().map(PathBuf::as_path),
+            paths.last().cloned().map(Target::Named).as_ref(),
         );
         assert_eq!(snapshot.tabs.len(), MAX_TABS);
         assert_eq!(snapshot.active, None);
@@ -263,7 +354,7 @@ mod tests {
         assert_eq!(
             recovered.tabs()[0],
             Tab {
-                path: paths[0].clone(),
+                target: Target::Named(paths[0].clone()),
                 view: View::Editor,
                 caret: 1,
                 pinned: false
@@ -272,7 +363,7 @@ mod tests {
         assert_eq!(
             recovered.tabs()[1],
             Tab {
-                path: paths[1].clone(),
+                target: Target::Named(paths[1].clone()),
                 view: View::Split,
                 caret: 2,
                 pinned: false

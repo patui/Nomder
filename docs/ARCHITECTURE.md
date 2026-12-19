@@ -155,3 +155,9 @@ placement and validates the saved position against connected displays before
 showing the window. The app batches unchanged or repeated events and atomically
 flushes pending bounds to the local profile on its maintenance tick and normal
 close. Transient minimized/fullscreen measurements do not replace normal bounds.
+
+Numbered unnamed tabs use a local identity independent of the displayed name.
+The session stores their identity, order and view settings even when blank. A
+decoded draft with the same identity is reused on startup; document text stays
+in the recovery journal, not the session snapshot. Older named-only sessions
+and older drafts remain readable.

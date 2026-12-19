@@ -30,6 +30,7 @@ pub(crate) struct Document {
     pub(crate) disk_changed: bool,
     pub(crate) draft_key: Option<nomder_core::drafts::Key>,
     pub(crate) recovered_title: Option<String>,
+    pub(crate) untitled: Option<nomder_core::session::Untitled>,
     pub(crate) autosave_due: Option<Instant>,
     pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
@@ -64,6 +65,7 @@ impl Document {
             disk_changed: false,
             draft_key: None,
             recovered_title: None,
+            untitled: None,
             autosave_due: None,
             autosave_note: None,
             outline,
@@ -153,6 +155,9 @@ impl Document {
             .unwrap_or_else(|| {
                 if let Some(title) = &self.recovered_title {
                     return format!("Recovered – {title}");
+                }
+                if let Some(tab) = self.untitled {
+                    return super::untitled::name(tab);
                 }
                 if self.saved == INTRO {
                     "Welcome.md".into()

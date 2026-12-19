@@ -1,5 +1,5 @@
 //! Policy for automatic writeback, recovery journals and conflict handling.
-use super::{Document, Mode, State};
+use super::{Document, Mode, State, untitled};
 use nomder_core::{
     drafts::{Drafts, Recovery, Snapshot},
     files::read_disk,
@@ -33,6 +33,13 @@ impl State {
     pub(crate) fn load_drafts_at(&mut self, profile: &Path) -> Result<(), String> {
         let (store, entries) = Drafts::open(profile)?;
         self.drafts = Some(store);
+        self.reserve_untitled_numbers();
+        for saved in entries
+            .iter()
+            .filter_map(|entry| untitled::from_hint(&entry.hint))
+        {
+            self.next_untitled = self.next_untitled.max(saved.number + 1);
+        }
         for entry in entries {
             self.restore_draft(entry);
         }
@@ -60,17 +67,40 @@ impl State {
         let mut d = if can_reopen_original {
             Document::from_disk(self.next_id, r.path.unwrap(), original.unwrap())
         } else {
-            let hint = if !r.hint.is_empty() {
-                r.hint
-            } else {
-                r.path.as_ref().and_then(|p| p.file_name()).map_or_else(
-                    || "Untitled.md".into(),
-                    |name| name.to_string_lossy().into_owned(),
-                )
-            };
             let mut d = Document::new(self.next_id, None, String::new(), None, 0);
             d.bom = r.bom;
-            d.recovered_title = Some(hint);
+            let known = if r.path.is_none() {
+                untitled::from_hint(&r.hint)
+            } else {
+                None
+            };
+            if r.path.is_none() && (known.is_some() || r.hint.is_empty() || r.hint == "Untitled.md")
+            {
+                let mut key = known.unwrap_or_else(|| self.new_untitled_key());
+                if self
+                    .docs
+                    .iter()
+                    .any(|d| d.untitled.is_some_and(|t| t.id == key.id))
+                {
+                    key = self.new_untitled_key();
+                } else if self
+                    .docs
+                    .iter()
+                    .any(|d| d.untitled.is_some_and(|t| t.number == key.number))
+                {
+                    key.number = self.next_untitled_number();
+                }
+                d.untitled = Some(key);
+            } else {
+                d.recovered_title = Some(if !r.hint.is_empty() {
+                    r.hint
+                } else {
+                    r.path.as_ref().and_then(|p| p.file_name()).map_or_else(
+                        || "Untitled.md".into(),
+                        |name| name.to_string_lossy().into_owned(),
+                    )
+                });
+            }
             d
         };
         d.edit = TextEdit::new(r.text);
@@ -154,11 +184,15 @@ impl State {
             .ok_or("Local draft storage is unavailable")?;
         let d = &mut self.docs[i];
         let key = d.draft_key.unwrap_or_else(|| store.new_key(d.id));
+        let hint = d.untitled.map(untitled::hint);
         store.save(
             key,
             Snapshot {
                 path: d.path.as_deref(),
-                hint: d.recovered_title.as_deref().unwrap_or(""),
+                hint: hint
+                    .as_deref()
+                    .or(d.recovered_title.as_deref())
+                    .unwrap_or(""),
                 saved: &d.saved,
                 text: &d.edit.text,
                 bom: d.bom,

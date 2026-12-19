@@ -6,10 +6,19 @@ use std::collections::HashMap;
 
 const SLOP: f32 = 5.;
 const EDGE: f32 = 28.;
+const RELEASE_SLOP: f32 = 5.;
 const ACROSS: f32 = 16.;
+const PIN_FIRST: &str = "Can't move into pinned tabs. Pin this tab first.";
+const UNPIN_FIRST: &str = "Can't move out of pinned tabs. Unpin this tab first.";
 pub(super) const SCROLL_KEY: &str = "tabs-scroll";
 
 pub(crate) const MOTION: rune::Spring = rune::Spring::new(0.17, 0.0);
+
+#[derive(Clone, Copy, Debug)]
+enum PinBoundary {
+    PinnedOnLeft,
+    RegularOnRight,
+}
 
 #[derive(Debug)]
 struct Lift {
@@ -23,7 +32,7 @@ struct Lift {
     max: usize,
     dx: f32,
     shifted: f32,
-    held: bool,
+    boundary: Option<PinBoundary>,
 }
 
 #[derive(Default)]
@@ -32,15 +41,30 @@ pub(crate) struct TabDrag {
     viewport: [f32; 4],
     scroll: ScrollPos,
     lift: Option<Lift>,
+    press: Option<(u64, f32)>,
 }
 
 impl TabDrag {
+    pub(super) fn clear_boundary_status(s: &mut State) -> bool {
+        if matches!(s.status.as_str(), PIN_FIRST | UNPIN_FIRST) {
+            s.status.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn boundary_hint(&self) -> Option<&'static str> {
+        let lift = self.lift.as_ref()?;
+        boundary_hint(lift, self.scroll.offset[0], lift.dx)
+    }
+
     pub(super) fn lifted(&self, id: u64) -> bool {
-        self.lift.as_ref().is_some_and(|l| l.held && l.id == id)
+        self.lift.as_ref().is_some_and(|l| l.id == id)
     }
 
     pub(super) fn offset(&self, index: usize) -> f32 {
-        let Some(l) = self.lift.as_ref().filter(|l| l.held) else {
+        let Some(l) = self.lift.as_ref() else {
             return 0.;
         };
         if index == l.from {
@@ -66,12 +90,13 @@ impl TabDrag {
 
     pub(crate) fn cancel(&mut self) {
         self.lift = None;
+        self.press = None;
     }
 
     fn update(&mut self) {
-        if let Some(l) = self.lift.as_mut().filter(|l| l.held) {
-            l.shifted = l.dx + self.scroll.offset[0] - l.start_scroll;
-            l.to = destination(&l.widths, l.from, l.shifted).clamp(l.min, l.max);
+        if let Some(l) = self.lift.as_mut() {
+            l.shifted = shift(l, self.scroll.offset[0], l.dx);
+            l.to = stable_destination(l, l.shifted);
         }
     }
 
@@ -113,7 +138,7 @@ pub(super) fn viewport(el: El) -> El {
     .on_scroll_offset_state(|s: &mut State, pos, tx| {
         let dx = s.tab_drag.scroll.offset[0] - pos.offset[0];
         s.tab_drag.scroll = pos;
-        if dx.abs() > 0.1 && s.tab_drag.lift.as_ref().is_some_and(|l| l.held) {
+        if dx.abs() > 0.1 && s.tab_drag.lift.is_some() {
             s.tab_drag.update();
             tx.animated();
         } else {
@@ -131,52 +156,83 @@ pub(super) fn measure(el: El, id: u64) -> El {
     })
 }
 
+fn create_lift(s: &State, id: u64, start_scroll: f32, dx: f32) -> Option<Lift> {
+    let from = s.docs.iter().position(|d| d.id == id)?;
+    let boundary = s.docs.partition_point(|d| d.pinned);
+    let (min, max) = if s.docs[from].pinned {
+        (0, boundary - 1)
+    } else {
+        (boundary, s.docs.len() - 1)
+    };
+    let widths: Vec<_> = s
+        .docs
+        .iter()
+        .map(|d| s.tab_drag.widths.get(&d.id).copied().unwrap_or(0.))
+        .collect();
+    // Layout can still be settling after an open/restore. Retry on the first
+    // actual move and accept any measured contiguous area of the same lane.
+    if widths[from] <= 0. {
+        return None;
+    }
+    let min = (min..from)
+        .rev()
+        .find(|&i| widths[i] <= 0.)
+        .map_or(min, |i| i + 1);
+    let max = (from + 1..=max)
+        .find(|&i| widths[i] <= 0.)
+        .map_or(max, |i| i - 1);
+    Some(Lift {
+        id,
+        widths,
+        from,
+        to: from,
+        start_scroll,
+        min,
+        max,
+        dx,
+        shifted: 0.,
+        boundary: if s.docs[from].pinned && boundary < s.docs.len() && max + 1 == boundary {
+            Some(PinBoundary::RegularOnRight)
+        } else if !s.docs[from].pinned && boundary > 0 && min == boundary {
+            Some(PinBoundary::PinnedOnLeft)
+        } else {
+            None
+        },
+        ids: s.docs.iter().map(|d| d.id).collect(),
+    })
+}
+
+fn threshold(d: &Drag) -> bool {
+    d.dx.is_finite() && d.dx.abs() >= SLOP && d.dx.abs() >= d.dy.abs()
+}
+
 pub(super) fn gesture(s: &mut State, id: u64, d: &Drag, tx: &mut Tx) {
     match d.phase {
         Phase::Down => {
-            if s.docs.len() < 2 {
-                tx.live_only();
-                return;
+            s.tab_drag.cancel();
+            if s.docs.len() > 1 {
+                s.tab_drag.press = Some((id, s.tab_drag.scroll.offset[0]));
             }
-            let ids: Vec<_> = s.docs.iter().map(|doc| doc.id).collect();
-            let from = ids.iter().position(|&key| key == id);
-            let widths: Option<Vec<_>> = ids
-                .iter()
-                .map(|id| s.tab_drag.widths.get(id).copied())
-                .collect();
-            s.tab_drag.lift = from.zip(widths).map(|(from, widths)| Lift {
-                id,
-                widths,
-                from,
-                to: from,
-                min: if s.docs[from].pinned {
-                    0
-                } else {
-                    s.docs.partition_point(|doc| doc.pinned)
-                },
-                max: if s.docs[from].pinned {
-                    s.docs.partition_point(|doc| doc.pinned) - 1
-                } else {
-                    ids.len() - 1
-                },
-                start_scroll: s.tab_drag.scroll.offset[0],
-                dx: 0.,
-                shifted: 0.,
-                held: false,
-                ids,
-            });
-            tx.live_only();
+            if !TabDrag::clear_boundary_status(s) {
+                tx.live_only();
+            }
         }
         Phase::Move => {
-            let Some(l) = s.tab_drag.lift.as_mut().filter(|l| l.id == id) else {
+            let Some((_, start_scroll)) = s.tab_drag.press.filter(|(key, _)| *key == id) else {
                 tx.live_only();
                 return;
             };
-            if !d.dx.is_finite() || (!l.held && (d.dx.abs() < SLOP || d.dx.abs() < d.dy.abs())) {
+            if !d.dx.is_finite() {
                 tx.live_only();
                 return;
             }
-            l.held = true;
+            if s.tab_drag.lift.is_none() && threshold(d) {
+                s.tab_drag.lift = create_lift(s, id, start_scroll, d.dx);
+            }
+            let Some(l) = s.tab_drag.lift.as_mut() else {
+                tx.live_only();
+                return;
+            };
             l.dx = d.dx;
             s.tab_drag.scroll_step(d.window_point(), tx);
             s.tab_drag.update();
@@ -184,28 +240,42 @@ pub(super) fn gesture(s: &mut State, id: u64, d: &Drag, tx: &mut Tx) {
             tx.animated();
         }
         Phase::Up => {
-            if !s.tab_drag.lift.as_ref().is_some_and(|l| l.id == id) {
-                tx.live_only();
-                return;
-            }
-            let Some(l) = s.tab_drag.lift.take().filter(|l| l.held) else {
+            let Some((_, start_scroll)) = s.tab_drag.press.filter(|(key, _)| *key == id) else {
                 tx.live_only();
                 return;
             };
-            if !d.cancelled()
-                && s.tab_drag.inside(d.window_point()[1])
-                && s.docs.iter().map(|x| x.id).eq(l.ids.iter().copied())
-            {
-                let to = if d.dx.is_finite() {
-                    destination(
-                        &l.widths,
-                        l.from,
-                        d.dx + s.tab_drag.scroll.offset[0] - l.start_scroll,
-                    )
+            s.tab_drag.press = None;
+            let lift = s.tab_drag.lift.take();
+            let shown = lift.is_some();
+            if d.cancelled() || !s.tab_drag.inside(d.window_point()[1]) {
+                if shown {
+                    tx.animated();
                 } else {
+                    tx.live_only();
+                }
+                return;
+            }
+            // Some native paths coalesce the final motion into pointer-up.
+            let lift = lift.or_else(|| {
+                threshold(d)
+                    .then(|| create_lift(s, id, start_scroll, d.dx))
+                    .flatten()
+            });
+            let Some(l) = lift else {
+                tx.live_only();
+                return;
+            };
+            if s.docs.iter().map(|x| x.id).eq(l.ids.iter().copied()) {
+                let to = if shown && (!d.dx.is_finite() || (d.dx - l.dx).abs() <= RELEASE_SLOP) {
+                    // Commit the insertion slot the user just saw, not a 1-pixel mouse-up wobble.
                     l.to
+                } else {
+                    stable_destination(&l, shift(&l, s.tab_drag.scroll.offset[0], d.dx))
                 };
-                if s.move_tab(id, to.clamp(l.min, l.max)) {
+                if let Some(hint) = boundary_hint(&l, s.tab_drag.scroll.offset[0], d.dx) {
+                    s.status = hint.into();
+                }
+                if s.move_tab(id, to) {
                     s.persist_session();
                 }
             }
@@ -214,18 +284,68 @@ pub(super) fn gesture(s: &mut State, id: u64, d: &Drag, tx: &mut Tx) {
     }
 }
 
-/// The centre of the held tab must pass the centre of each neighbour it replaces.
-fn destination(widths: &[f32], from: usize, dx: f32) -> usize {
-    let center = widths[..from].iter().sum::<f32>() + widths[from] * 0.5 + dx;
-    let mut start = 0.;
-    let mut target = 0;
-    for (index, &width) in widths.iter().enumerate() {
-        if index != from && center > start + width * 0.5 {
-            target += 1;
-        }
-        start += width;
+fn shift_limits(l: &Lift) -> (f32, f32) {
+    (
+        -l.widths[l.min..l.from].iter().sum::<f32>(),
+        l.widths[l.from + 1..=l.max].iter().sum::<f32>(),
+    )
+}
+
+fn boundary_hint(l: &Lift, scroll: f32, dx: f32) -> Option<&'static str> {
+    let boundary = l.boundary?;
+    let (min, max) = shift_limits(l);
+    let raw = if dx.is_finite() { dx } else { l.dx } + scroll - l.start_scroll;
+    match boundary {
+        PinBoundary::PinnedOnLeft if raw < min - SLOP => Some(PIN_FIRST),
+        PinBoundary::RegularOnRight if raw > max + SLOP => Some(UNPIN_FIRST),
+        _ => None,
     }
-    target
+}
+
+fn shift(l: &Lift, scroll: f32, pointer_dx: f32) -> f32 {
+    let (min, max) = shift_limits(l);
+    // Keep the floating tab itself inside its legal group, not just its
+    // eventual destination. Otherwise a prohibited cross-group drop looks real.
+    (pointer_dx + scroll - l.start_scroll).clamp(min, max)
+}
+
+fn stable_destination(l: &Lift, dx: f32) -> usize {
+    let next = destination(&l.widths, l.from, dx).clamp(l.min, l.max);
+    // Rune may synthesize a Move from the release coordinate before dispatching
+    // Up. Keep the neighboring slot until the pointer clearly retreats across
+    // its midpoint, rather than basing hysteresis on the size of a Move event.
+    if l.to > l.from && next < l.to && next >= l.from && dx > 0. {
+        destination(&l.widths, l.from, dx + RELEASE_SLOP).clamp(next, l.to)
+    } else if l.to < l.from && next > l.to && next <= l.from && dx < 0. {
+        destination(&l.widths, l.from, dx - RELEASE_SLOP).clamp(l.to, next)
+    } else {
+        next
+    }
+}
+
+/// Cross a neighboring tab's midpoint with the leading edge of the carried
+/// tab. This lets a wide tab trade places with a narrow one before overshoot.
+fn destination(widths: &[f32], from: usize, dx: f32) -> usize {
+    let mut to = from;
+    let mut distance = 0.;
+    if dx > 0. {
+        for (i, &width) in widths.iter().enumerate().skip(from + 1) {
+            if dx < distance + width * 0.5 {
+                break;
+            }
+            to = i;
+            distance += width;
+        }
+    } else if dx < 0. {
+        for (i, &width) in widths[..from].iter().enumerate().rev() {
+            if -dx < distance + width * 0.5 {
+                break;
+            }
+            to = i;
+            distance += width;
+        }
+    }
+    to
 }
 
 #[cfg(test)]
@@ -233,11 +353,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unequal_widths_use_visual_midpoints_and_clamp_at_both_ends() {
+    fn unequal_widths_use_the_neighbor_midpoint_without_requiring_overshoot() {
         let widths = [70., 180., 100., 110.];
         assert_eq!(destination(&widths, 1, 0.), 1);
-        assert_eq!(destination(&widths, 1, 139.), 1);
-        assert_eq!(destination(&widths, 1, 141.), 2);
+        assert_eq!(destination(&widths, 1, 49.), 1);
+        assert_eq!(destination(&widths, 1, 51.), 2);
         assert_eq!(destination(&widths, 1, 500.), 3);
         assert_eq!(destination(&widths, 1, -126.), 0);
         assert_eq!(destination(&widths, 3, -1000.), 0);
