@@ -25,6 +25,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         .values()
         .filter(|i| i.is_ready())
         .count();
+    let ready = ready + s.remote_images.borrow().ready_count();
     if ready != s.images_ready {
         s.images_ready = ready;
         changed = true;
@@ -35,17 +36,22 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if s.last_check.elapsed() >= Duration::from_secs(1) {
         s.last_check = Instant::now();
+        s.persist_session();
         changed |= s.refresh(false);
     }
+    s.reveal_session_caret(tx);
     changed | s.poll_autosave(tx)
 }
 fn init() -> State {
     let mut s = State {
         recent: nomder_core::recent::Recent::load_user(),
+        session: nomder_core::session::Session::load_user(),
         autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
+        remote_images_enabled: !std::env::var("NOMDER_REMOTE_IMAGES").is_ok_and(|v| v == "0"),
         ..State::default()
     };
     s.load_drafts();
+    s.restore_session();
     let paths: Vec<_> = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)

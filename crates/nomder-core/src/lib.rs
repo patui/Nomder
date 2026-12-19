@@ -5,3 +5,4 @@ pub mod files;
 pub mod outline;
 pub mod paging;
 pub mod recent;
+pub mod session;

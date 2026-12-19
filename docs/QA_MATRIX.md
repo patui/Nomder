@@ -33,6 +33,7 @@ Windows 可给脚本传入 target/debug/nomder.exe。Windows 原生用例须用�
 | TAB-01 | 20 标签，Ctrl+Tab 循环 | 标签横向可访问，回绕到首个；不丢标签。Rust 自动化。 |
 | TAB-02 | 鼠标或 Ctrl+Tab / Ctrl+Shift+Tab 切换 | 每页保持模式和草稿，不串页。Rust 与可执行文件回放。 |
 | TAB-03 | 单个关闭、关闭其他、关闭右侧、关闭最后一页 | 操作右键目标；批量跳过脏页；关闭最后页恢复 Welcome。Rust 自动化。 |
+| TAB-04 | 保存并关闭应用后不带路径重启；其中一个文件已经移走 | 还原存续标签的顺序、活动页、编辑模式和可见光标；跳过失效路径。verify-session.py。 |
 | TAB-04 | 有草稿时关闭标签/窗口或退出；保留或明确丢弃 | 不静默丢修改；保留继续编辑；丢弃不写盘。Rust 与可执行文件回放。 |
 | TAB-05 | 右键复制非活动标签的中文路径 | 剪贴板对应正确标签，当前标签不变。内存剪贴板自动化。 |
 | TAB-06 | 右键在文件管理器显示；无路径的标签 | 路径请求准确；未保存标签禁用路径项。原生 Explorer 行为见 WIN-05。 |
@@ -51,7 +52,8 @@ Windows 可给脚本传入 target/debug/nomder.exe。Windows 原生用例须用�
 | MD-01 | 标题、正文、列表、围栏代码、表格与中英混排 | 结构化输出而不是显示源码。可执行文件回放；代码颜色精细表现人工复核。 |
 | MD-02 | Mermaid、公式、本地 SVG | 渲染树和实际图片具有对应元素。可执行文件回放。 |
 | MD-03 | 预览选中带格式标题并复制 | 剪贴板是渲染文字，不含 Markdown 分隔符。Rust。 |
-| MD-04 | 点 HTTP、HTTPS、file 链接；远程图/越界图片/符号链接 | 只点击 HTTP(S) 才发打开请求，不自动下载或读取越界图片。Rust Core/GUI。 |
+| MD-04 | 点 HTTP、HTTPS、file 链接；远程图/越界图片/符号链接 | 普通链接只在点击时交给浏览器；本地图不越界，公开 HTTPS 图片后台自动加载，HTTP／私网图片保留替代文字。Rust Core/GUI、verify-images.py。 |
+| MD-05 | Windows ARM64 打开同时包含本地图片和可访问 HTTPS 图片的 Markdown | 两张图不点击即显示；断网或 HTTP 时预览不阻塞，显示替代文字。公开公网图可用 NOMDER_TEST_HTTPS_IMAGE 扩展回放。 |
 | ASSET-01 | PNG、ICO 和原生图标 | 自动检查 PNG 尺寸与 ICO 多尺寸目录；原生图标见 WIN-08。 |
 
 ## 自动保存与恢复

@@ -75,6 +75,7 @@ impl State {
     }
 
     pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
+        self.persist_session();
         self.menu = false;
         self.recent_menu = false;
         self.tab_context = None;

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod app;
+mod remote_images;
 mod ui;
 mod workspace;
 

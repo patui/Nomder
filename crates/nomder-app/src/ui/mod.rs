@@ -42,6 +42,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
+    s.remote_images.borrow_mut().begin();
     let editor = || editor::pane(s, &k, p.reading);
     let reading = || preview::pane(s, &k, p.reading);
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
@@ -68,6 +69,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .h_full()
             .min_w(0.),
     });
+    s.remote_images.borrow_mut().end();
     let mut root = col()
         .w_full()
         .h_full()

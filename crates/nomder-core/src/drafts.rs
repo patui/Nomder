@@ -11,7 +11,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const MAGIC: &[u8] = b"Nomder draft v1\n";
+const MAGIC_V1: &[u8] = b"Nomder draft v1\n";
+const MAGIC: &[u8] = b"Nomder draft v2\n";
 const PATH_BYTES: usize = 64 * 1024;
 const NAME_BYTES: usize = 4096;
 const RECORD_BYTES: u64 = MAX_BYTES + MAX_READING_BYTES + PATH_BYTES as u64 + 8192;
@@ -31,6 +32,7 @@ pub struct Recovery {
     pub saved: String,
     pub text: String,
     pub bom: bool,
+    pub caret: u32,
 }
 
 pub struct Snapshot<'a> {
@@ -39,6 +41,7 @@ pub struct Snapshot<'a> {
     pub saved: &'a str,
     pub text: &'a str,
     pub bom: bool,
+    pub caret: u32,
 }
 
 struct Session {
@@ -162,7 +165,7 @@ impl Drafts {
         }
         let mut bytes = Vec::with_capacity(
             MAGIC.len()
-                + 17
+                + 21
                 + path.len()
                 + snapshot.hint.len()
                 + snapshot.saved.len()
@@ -170,6 +173,7 @@ impl Drafts {
         );
         bytes.extend_from_slice(MAGIC);
         bytes.push(u8::from(snapshot.bom));
+        bytes.extend_from_slice(&snapshot.caret.to_le_bytes());
         for part in [
             path.as_slice(),
             snapshot.hint.as_bytes(),
@@ -260,7 +264,19 @@ fn read(path: &Path, key: Key) -> Option<Recovery> {
     if bytes.len() as u64 > RECORD_BYTES {
         return None;
     }
-    let (bom, mut rest) = bytes.strip_prefix(MAGIC)?.split_first()?;
+    let (record, has_caret) = if let Some(record) = bytes.strip_prefix(MAGIC) {
+        (record, true)
+    } else {
+        (bytes.strip_prefix(MAGIC_V1)?, false)
+    };
+    let (&bom, mut rest) = record.split_first()?;
+    let caret = if has_caret {
+        let (caret, fields) = rest.split_at_checked(4)?;
+        rest = fields;
+        u32::from_le_bytes(caret.try_into().ok()?)
+    } else {
+        0
+    };
     let raw_path = pull(&mut rest, PATH_BYTES)?;
     let path = if raw_path.is_empty() {
         None
@@ -289,7 +305,8 @@ fn read(path: &Path, key: Key) -> Option<Recovery> {
         hint,
         saved,
         text,
-        bom: *bom != 0,
+        bom: bom != 0,
+        caret,
     })
 }
 
@@ -311,6 +328,7 @@ mod tests {
                     saved: "# v1",
                     text: "# 草稿",
                     bom: true,
+                    caret: 5,
                 },
             )
             .unwrap();
@@ -324,11 +342,34 @@ mod tests {
         };
         assert_eq!(d.path.as_ref(), Some(&file));
         assert_eq!((&*d.saved, &*d.text, d.bom), ("# v1", "# 草稿", true));
+        assert_eq!(d.caret, 5);
         next.remove(d.key).unwrap();
         drop(next);
         let (last, none) = Drafts::open(&base).unwrap();
         assert!(none.is_empty());
         drop(last);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn reads_legacy_drafts_without_a_caret() {
+        let base = std::env::temp_dir().join(format!("nomder-draft-v1-{}", std::process::id()));
+        let folder = base.join("drafts").join("run-legacy");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("1.draft");
+        let mut bytes = MAGIC_V1.to_vec();
+        bytes.push(0);
+        for value in ["", "", "", "# Legacy 草稿"] {
+            bytes.extend_from_slice(&(value.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(value.as_bytes());
+        }
+        fs::write(&file, &bytes).unwrap();
+        let (store, drafts) = Drafts::open(&base).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].text, "# Legacy 草稿");
+        assert_eq!(drafts[0].caret, 0);
+        assert_eq!(fs::read(file).unwrap(), bytes);
+        drop(store);
         let _ = fs::remove_dir_all(base);
     }
 }

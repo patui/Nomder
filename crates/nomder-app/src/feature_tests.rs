@@ -332,7 +332,7 @@ fn preview_links_dispatch_only_http_and_https_and_only_after_the_click() {
 }
 
 #[test]
-fn local_images_loaded_but_remote_and_parent_paths_not_requested() {
+fn local_image_cache_accepts_only_images_inside_the_document_folder() {
     let f = Fixture::new();
     let sub = f.0.join("doc");
     fs::create_dir(&sub).unwrap();
@@ -344,7 +344,7 @@ fn local_images_loaded_but_remote_and_parent_paths_not_requested() {
     )
     .unwrap();
     let a = sub.join("A.md");
-    fs::write(&a,"# Images\n\n![Local](local.svg)\n\n![Remote](https://example.org/test.svg)\n\n![Outside](../outside.svg)").unwrap();
+    fs::write(&a,"# Images\n\n![Local](local.svg)\n\n![Remote](https://127.0.0.1/test.svg)\n\n![Outside](../outside.svg)").unwrap();
     let mut rt = runtime(&[a]);
     settle(&mut rt);
     let cache = rt.state.image_handles.borrow();
@@ -654,6 +654,7 @@ fn named_checkpoint_recovers_when_interrupted_between_journal_and_original_write
                 saved: "# Previous",
                 text: "# Recovered",
                 bom: false,
+                caret: 2,
             },
         )
         .unwrap();
@@ -663,6 +664,7 @@ fn named_checkpoint_recovers_when_interrupted_between_journal_and_original_write
     let d = &rt.state.docs[1];
     assert_eq!(d.path.as_ref(), Some(&file));
     assert_eq!(d.edit.text, "# Recovered");
+    assert_eq!(d.edit.focus, 2);
     assert!(d.dirty());
     rt.update(|s, _| assert!(s.flush_autosave()));
     assert_eq!(fs::read_to_string(file).unwrap(), "# Recovered");

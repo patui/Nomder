@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-autosave-") as temp:
         args = [str(APP), *map(str, items), "--size", "957x522", "--at", str(at),
                 "--snap", str(home / f"{name}.png"), "--tree", str(home / f"{name}.json")]
         if script:
-            args += ["--script", f"tests/{script}.json"]
+            args += ["--script", str(script) if isinstance(script, pathlib.Path) else f"tests/{script}.json"]
         if realtime:
             args.append("--realtime")
         return args
@@ -56,4 +56,13 @@ with tempfile.TemporaryDirectory(prefix="nomder-autosave-") as temp:
     elements = json.loads((home / "recovered.json").read_text(encoding="utf-8"))["elements"]
     assert any(e.get("key") == "input" and e.get("text") == "# Crash recovery draft" for e in elements)
     assert any(e.get("role") == "tab" and "Recovered" in (e.get("label") or "") for e in elements)
-    print("PASS: named file wrote itself; hard-killed untitled buffer reopened automatically")
+    continuation = home / "continue.json"
+    continuation.write_text(json.dumps([
+        {"t": .15, "type": "tap", "key": "mode-editor"},
+        {"t": .35, "type": "type", "text": "§"},
+    ]), encoding="utf-8")
+    subprocess.run(command([], "continued", .85, continuation),
+                   env=env, cwd=ROOT, check=True, capture_output=True, timeout=30)
+    elements = json.loads((home / "continued.json").read_text(encoding="utf-8"))["elements"]
+    assert any(e.get("key") == "input" and e.get("text") == "# §Crash recovery draft" for e in elements)
+    print("PASS: named file wrote itself; hard-killed untitled buffer and its caret recovered")

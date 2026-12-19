@@ -6,18 +6,25 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 - **多标签**：每个标签可独立切换「仅编辑」「编辑并预览」「仅预览」。默认打开预览，使用右上角三个按钮切换。 悬浮到标签会显示关闭按钮，停留后显示已打开文件的完整路径。
 - **分栏同步滚动**：在编辑区或预览区滚动，另一侧会跟随到对应的 Markdown 内容。可拖动分隔线调整两侧宽度。
-- **编辑与渲染**：语法高亮、行号、撤销／重做和实时预览。支持 CommonMark、GFM 表格、代码高亮，以及受支持的 Mermaid 图和 LaTeX 公式。不会自动下载远程图片。
+- **编辑与渲染**：语法高亮、行号、撤销／重做和实时预览。支持 CommonMark、GFM 表格、代码高亮，以及受支持的 Mermaid 图和 LaTeX 公式。本地图和公开 HTTPS 图片在预览中自动显示。
 - **文件操作**：可用菜单打开，也可拖入窗口。支持 UTF-8 Markdown 和纯文本。单文件不超过 16 MiB 可编辑；超过 16 MiB、最多 64 MiB 可分页只读。外部修改不会静默覆盖未保存的编辑。
 - **自动保存**：已有文件在编辑后自动写回。无路径或原文件已变更、只读时，将编辑保存为本地草稿并在重启后自动恢复，不覆盖原文件。
+- **会话恢复**：重启自动恢复上次打开的本地文件标签、顺序、选中项和编辑光标，不再从欢迎页重新开始；已删除的文件自动跳过。
 - **最近文件**：右上角「⋮ → Recent Files」或 Ctrl/Cmd+E。最近 20 个文件的路径仅保存在本机，重启后可再打开；清空历史不影响文件或当前标签。
 - **窗口和主题**：自绘标题栏随浅色／深色主题切换，保留窗口拖动和边缘缩放。右上角关闭与菜单退出都会检查未保存的标签。
 - **菜单**：右上角「⋮」提供打开、新建标签、保存、另存、查找、大纲、从磁盘重新加载、主题切换和退出。标签右键可关闭当前、其他或右侧标签，也可复制路径或在文件管理器中定位；关闭／退出前会保存原文件或草稿；无法安全写入时保留确认提示。
 
-当前为 **v0.2.6 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上验证窗口交互和 Explorer 集成。
+当前为 **v0.2.7 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上验证窗口交互和 Explorer 集成。
 
 ## 自动保存与恢复
 
 默认开启。编辑后的写入通常在约一秒内完成，不需要按 Ctrl/Cmd+S；手动保存仍可立即触发。退出前会立即处理尚未保存的改动，只有原文件和本地草稿都无法写入时才提示。外部修改的原文件不会被自动覆盖。来不及落盘的最后一段输入在断电后仍可能丢失。
+
+## 图片预览
+
+`![说明](assets/shot.png)` 从已保存文档的所在目录读取图片；`![说明](https://example.org/shot.png)` 在后台请求公开 HTTPS 图片。不需要点击，不会改写 Markdown。原始 HTTP、私网/本机地址和不安全的跳转不会被加载；加载失败显示替代文字。远程图默认会联系图片来源，但不发送浏览器 Cookie 或文档路径。严格离线时可在启动前设置 `NOMDER_REMOTE_IMAGES=0`（PowerShell：`$env:NOMDER_REMOTE_IMAGES = '0'`）；本地图不受影响。
+
+远程图支持 PNG、JPEG、WebP、GIF 和 SVG；单图下载最多 8 MiB（SVG 1 MiB），同一预览最多 64 张远程图，动画显示首帧。来源不能访问或超过限制时，文档仍可编辑和阅读。
 
 ## 大文件阅读
 
@@ -52,7 +59,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 ### Linux / macOS
 
-Linux 需要 xkbcommon 开发包，例如 Debian 上的 `libxkbcommon-dev`；X11 环境还需要 `libxkbcommon-x11-0`。
+Linux 需要 xkbcommon 和 OpenSSL 开发包，例如 Debian 上的 `libxkbcommon-dev`、`libssl-dev` 和 `pkg-config`；X11 环境还需要 `libxkbcommon-x11-0`。
 
 ```sh
 bash bootstrap.sh
@@ -79,6 +86,8 @@ bash bootstrap.sh
 cargo test --workspace --locked -- --test-threads=1
 cargo build --locked
 python tests/verify-ui.py
+python tests/verify-session.py
+python tests/verify-images.py
 ```
 
 Windows 可给回放脚本传入 `target/debug/nomder.exe`。回放不等于 Windows 实机验收。

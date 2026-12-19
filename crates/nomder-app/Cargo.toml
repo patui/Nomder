@@ -9,3 +9,8 @@ description = "A native Markdown workspace"
 nomder-core = { path = "../nomder-core" }
 rune = { path = "../../deps/rune/crates/rune", features = ["native-file-dialog"] }
 rune-kit = { path = "../../deps/rune/crates/rune-kit", default-features = false, features = ["markdown", "syntax", "mermaid", "math", "code-editor", "shell-layout", "menu"] }
+
+# Fetch preview images on a worker using the system TLS backend.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "default-tls"] }
+tokio = { version = "1", features = ["net"] }
+url = "2"

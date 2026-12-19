@@ -1,6 +1,7 @@
 mod autosave;
 pub(crate) mod commands;
 mod document;
+mod session;
 mod split_scroll;
 
 pub(crate) use document::Document;
@@ -45,6 +46,7 @@ pub(crate) struct State {
     pub(crate) menu: bool,
     pub(crate) recent_menu: bool,
     pub(crate) recent: nomder_core::recent::Recent,
+    pub(crate) session: nomder_core::session::Session,
     pub(crate) autosave: bool,
     pub(crate) drafts: Option<nomder_core::drafts::Drafts>,
     pub(crate) hovered_tab: Option<u64>,
@@ -60,6 +62,8 @@ pub(crate) struct State {
     pub(crate) image_handles:
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<PathBuf, rune::Image>>>,
     pub(crate) images_ready: usize,
+    pub(crate) remote_images: std::rc::Rc<std::cell::RefCell<crate::remote_images::RemoteImages>>,
+    pub(crate) remote_images_enabled: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -73,6 +77,7 @@ impl Default for State {
             menu: false,
             recent_menu: false,
             recent: Default::default(),
+            session: Default::default(),
             autosave: false,
             drafts: None,
             hovered_tab: None,
@@ -87,11 +92,17 @@ impl Default for State {
             images: None,
             image_handles: Default::default(),
             images_ready: 0,
+            remote_images: Default::default(),
+            remote_images_enabled: true,
         }
     }
 }
 impl State {
     pub(crate) fn open(&mut self, paths: &[PathBuf]) {
+        self.open_batch(paths, true);
+    }
+
+    fn open_batch(&mut self, paths: &[PathBuf], remember: bool) {
         self.status.clear();
         let mut errors = 0;
         let mut recent_changed = false;
@@ -115,13 +126,13 @@ impl State {
                 .position(|d| d.path.as_ref() == Some(&path))
             {
                 self.active = i;
-                recent_changed |= self.recent.remember(&path);
+                recent_changed |= remember && self.recent.remember(&path);
                 continue;
             }
             let large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
             match read_document(&path) {
                 Ok(disk) if large_used + large_size(disk.len) <= LARGE_TOTAL_BYTES => {
-                    recent_changed |= self.recent.remember(&path);
+                    recent_changed |= remember && self.recent.remember(&path);
                     self.docs
                         .push(Document::from_disk(self.next_id, path, disk));
                     self.next_id += 1;
@@ -265,6 +276,9 @@ impl State {
         if changed || force {
             self.search_index = None;
             self.image_handles.borrow_mut().clear();
+        }
+        if force {
+            self.remote_images.borrow_mut().clear();
         }
         changed
     }

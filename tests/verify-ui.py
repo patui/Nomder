@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     env = dict(os.environ, NOMDER_STATE_DIR=str(tmp / "app-state"), NOMDER_AUTO_SAVE="0")
 
     def replay(script, document, at, times=None, realtime=False):
+        # These replays share recent-file history but each starts a fresh tab session.
+        (tmp / "app-state" / "open-tabs-v1").unlink(missing_ok=True)
         path = tmp / f"{script}.json"
         args = [str(app)]
         if isinstance(document, list):
@@ -146,6 +148,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     # Capture a tree after the exit would have happened. A normal process exit
     # with no later frame tests the actual executable/host, not just a queued request.
     for script in ("exit-clean", "exit-discard", "exit-titlebar"):
+        (tmp / "app-state" / "open-tabs-v1").unlink(missing_ok=True)
         path = tmp / f"{script}.json"
         run = subprocess.run(
             [str(app), str(edited), "--size", "957x522", "--script", f"tests/{script}.json",

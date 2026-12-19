@@ -10,10 +10,12 @@ Nomder/
 │   ├── nomder-core/           # Markdown and filesystem policies; no UI runtime
 │   │   └── src/
 │   │       ├── files.rs       # UTF-8, safe saves, file conflicts and image-path validation
-│   │       └── outline.rs     # Parsed headings and source offsets
+│   │       ├── outline.rs     # Parsed headings and source offsets
+│   │       └── session.rs     # Bounded, versioned local workspace snapshot
 │   └── nomder-app/            # The Rune desktop executable
 │       └── src/
 │           ├── app.rs         # Desktop lifecycle, platform events and shortcut routing
+│           ├── remote_images.rs # Bounded HTTPS image transport; no document writes
 │           ├── workspace/     # Open tabs, document buffers, modes and file commands
 │           └── ui/            # Chrome, editor, rendered preview, panels and palette
 ├── assets/                    # Nomder SVG, PNG and ICO
@@ -56,9 +58,12 @@ tested independently via `cargo test -p nomder-core --locked`.
   untitled or conflicting documents close without a prompt and recover on launch.
   If neither the original nor the checkpoint can be written, the explicit
   keep/discard guard remains; batch close keeps unsafe-to-close tabs.
-- Only local images within the canonical document directory are permitted.
-  The preview does not auto-fetch remote resources. Only clicked HTTP(S)
-  links are handed to the system browser.
+- Local images are confined to the canonical document directory; regular links only
+  leave the application when clicked. Markdown images alone may use the bounded
+  HTTPS transport in `remote_images.rs`. It accepts only public 443 destinations,
+  filters resolved socket addresses, disables proxies, cookies and Referer, checks
+  each redirect, and applies download/decode caps on Rune's separate worker pools.
+  There is no persistent network image cache or document rewrite.
 - Automated tests cover both file rules and the shipped UI entry point.
   Headless tests do not stand in for native ARM64, Windows filename/IME,
   OS toolkit integration, or real large-file performance tests.
@@ -125,3 +130,10 @@ On launch, verified checkpoints from inactive instances are restored without
 asking. A missing, changed, or already-open original becomes a separate
 unsaved recovery tab rather than being overwritten. This is crash recovery,
 not a version history or a guarantee against edits made before a disk flush.
+
+## Workspace session
+
+The core atomically persists open native file paths, tab order, selected tab,
+view mode and editor caret in a local file. Draft recovery runs first, then
+the workspace restores existing file tabs without changing Recent Files. A
+file explicitly opened at launch takes focus. Session state contains no content.

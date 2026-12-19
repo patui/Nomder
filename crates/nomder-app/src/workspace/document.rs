@@ -34,6 +34,7 @@ pub(crate) struct Document {
     pub(crate) outline: Vec<Heading>,
     pub(crate) blocks: Vec<usize>,
     pub(crate) scroll_sync: ScrollSync,
+    pub(crate) session_caret: Option<usize>,
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
 }
@@ -66,6 +67,7 @@ impl Document {
             outline,
             blocks,
             scroll_sync: ScrollSync::default(),
+            session_caret: None,
             modified,
             len,
         }

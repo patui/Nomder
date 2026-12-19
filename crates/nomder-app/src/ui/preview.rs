@@ -41,6 +41,8 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         .map(Path::to_path_buf);
     let cache = s.images.clone();
     let handles = s.image_handles.clone();
+    let remote = s.remote_images.clone();
+    let network = s.remote_images_enabled;
     // Keep heading keys used by the outline, then key the remaining top-level blocks.
     let mut keys: Vec<_> = d
         .outline
@@ -72,8 +74,18 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             .tasks_read_only()
             .scroll_wide(true)
             .images(move |source| {
-                let base = base.as_ref()?;
                 let cache = cache.as_ref()?;
+                if source
+                    .get(..8)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                {
+                    return if network {
+                        remote.borrow_mut().image(source, cache)
+                    } else {
+                        None
+                    };
+                }
+                let base = base.as_ref()?;
                 let path = linked_image_in(base, source)?;
                 let mut held = handles.borrow_mut();
                 if held.len() >= 64 && !held.contains_key(&path) {

@@ -26,13 +26,20 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 false
             }
         })
+        .on_input_selection(move |s: &mut State, tx| {
+            if s.docs.iter().any(|d| d.id == id && d.draft_key.is_some()) {
+                // A checkpointed draft has no stable filename in the tab session.
+                // Keep its caret current after movement even when the text is unchanged.
+                s.note_edit(id, tx);
+            }
+        })
         .on_change(move |s: &mut State, tx| {
             if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
                 d.refresh_markdown();
                 s.note_edit(id, tx);
             }
         });
-    if d.mode == Mode::Split {
+    if d.mode == Mode::Split || d.session_caret.is_some() {
         source = source.layout_handle(&d.scroll_sync.source);
     }
     let pane = col()

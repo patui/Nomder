@@ -74,7 +74,8 @@ impl State {
             d
         };
         d.edit = TextEdit::new(r.text);
-        d.edit.set_caret(0);
+        d.edit.set_caret(r.caret as usize);
+        d.session_caret = (d.edit.focus > 0).then_some(d.edit.focus);
         d.mode = Mode::Editor;
         d.refresh_markdown();
         d.draft_key = Some(r.key);
@@ -161,6 +162,7 @@ impl State {
                 saved: &d.saved,
                 text: &d.edit.text,
                 bom: d.bom,
+                caret: d.edit.focus as u32,
             },
         )?;
         d.draft_key = Some(key);
