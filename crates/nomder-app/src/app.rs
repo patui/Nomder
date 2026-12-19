@@ -128,7 +128,7 @@ pub(crate) fn build() -> App<State> {
         scenes: &[("dark", |s| s.dark = true)],
         ..AppSpec::new("Nomder", (1100.0, 780.0), init, view)
     };
-    App::new(spec)
+    desktop_presentation(App::new(spec))
         .titlebar(
             Titlebar::new(crate::ui::TITLEBAR_HEIGHT)
                 .controls(false)
@@ -152,4 +152,15 @@ pub(crate) fn build() -> App<State> {
                 QuitResponse::Quit
             }
         })
+}
+
+/// Roll out the live resize presentation change on the platform that exposed the black band.
+/// Rune keeps the normal GPU swap chain outside a drag, and gates its synchronous drag path
+/// on the actual adapter, window and swap-chain capabilities.
+fn desktop_presentation(app: App<State>) -> App<State> {
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    let app = app
+        .cpu_first(rune::CpuFirst::Off)
+        .resize_sync(rune::ResizeSync::On);
+    app
 }
