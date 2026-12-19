@@ -62,7 +62,7 @@ fn read_limited(path: &Path, limit: u64) -> Result<Disk, String> {
 }
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-fn replace(
+pub(crate) fn replace(
     path: &Path,
     data: &[u8],
     create: bool,

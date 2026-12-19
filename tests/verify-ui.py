@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Replay desktop UI interactions on the actual executable via Rune's headless tooling."""
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -21,6 +22,7 @@ def text(tree, key):
 
 with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     tmp = pathlib.Path(tmp)
+    env = dict(os.environ, NOMDER_STATE_DIR=str(tmp / "app-state"))
 
     def replay(script, document, at, times=None, realtime=False):
         path = tmp / f"{script}.json"
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
             args.extend(("--tree-at", times))
         if realtime:
             args.append("--realtime")
-        run = subprocess.run(args, cwd=root, capture_output=True, text=True)
+        run = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
         assert run.returncode == 0 and path.is_file(), run.stderr
         return elements(path)
 
@@ -54,6 +56,15 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     start = replay("initial", [cli_first, cli_second], 0.35)
     assert node(start, "select-1") is not None and node(start, "select-2") is not None
     assert text(start, "heading-2-0") == "Command line Unicode"
+
+    # A fresh process sees the recent list from the CLI open above; it did
+    # not receive either path on its command line.
+    history = replay("recent-files", None, 0.9)
+    assert node(history, "recent-item-0")
+    assert node(history, "recent-item-1")
+    assert "空 格.markdown" in str([e for e in history if e.get("key") == "recent-item-0"])
+    assert "中文 A.md" in str([e for e in history if e.get("key") == "recent-item-1"])
+    assert node(history, "select-1") is None
 
     split = replay("drag-split", "tests/reading.md", 1.4, "0.36,1.3")
     a = node(elements(tmp / "drag-split.0.json"), "split-1-handle")
@@ -139,7 +150,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
         run = subprocess.run(
             [str(app), str(edited), "--size", "957x522", "--script", f"tests/{script}.json",
              "--at", "2", "--snap", str(tmp / f"{script}.png"), "--tree", str(path)],
-            cwd=root, capture_output=True, text=True, timeout=30,
+            cwd=root, env=env, capture_output=True, text=True, timeout=30,
         )
         assert run.returncode == 0 and not path.exists(), (script, run.stderr)
         assert edited.read_text(encoding="utf-8") == original
@@ -160,7 +171,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert node(outline, "heading-0-0")["rect"][1] < 0
     assert 0 < node(outline, "heading-0-5")["rect"][1] < 522
 
-print("PASS: preview, file picker, split drag, tab hover, large-file paging, both menus, quit guard, editing & save, search, outline")
+print("PASS: preview, file picker, split drag, tab hover, large-file paging, recent files, both menus, quit guard, editing & save, search, outline")
 
 
 # Traces from the selected build also protect against a config regression a fake picker misses.

@@ -26,8 +26,57 @@ impl State {
         tx.scroll_to_instant(format!("scroll-{}", d.id), 0., 0.);
     }
 
+    pub(crate) fn show_recent(&mut self, tx: &mut Tx) {
+        self.menu = false;
+        self.tab_context = None;
+        self.recent_menu = true;
+        if !self.recent.paths().is_empty() {
+            tx.focus("recent-item-0", true);
+        }
+    }
+
+    pub(crate) fn persist_recent(&mut self) {
+        if let Err(err) = self.recent.save() {
+            if self.status.is_empty() {
+                self.status = format!("Recent files could not be saved: {err}");
+            }
+        }
+    }
+
+    pub(crate) fn open_recent(&mut self, path: PathBuf, tx: &mut Tx) {
+        self.recent_menu = false;
+        if let Some(i) = self
+            .docs
+            .iter()
+            .position(|d| d.path.as_deref() == Some(&path))
+        {
+            self.active = i;
+            self.search_index = None;
+            self.status.clear();
+            if self.recent.remember(&path) {
+                self.persist_recent();
+            }
+            tx.scroll_into_view(format!("tab-{}", self.docs[i].id));
+        } else if path.try_exists().is_ok_and(|exists| !exists) {
+            self.recent.remove(&path);
+            self.status = format!("File no longer exists: {}", path.display());
+            self.persist_recent();
+        } else {
+            self.open(&[path]);
+            tx.scroll_into_view(format!("tab-{}", self.docs[self.active].id));
+        }
+    }
+
+    pub(crate) fn clear_recent(&mut self) {
+        self.recent_menu = false;
+        self.recent.clear();
+        self.status.clear();
+        self.persist_recent();
+    }
+
     pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
         self.menu = false;
+        self.recent_menu = false;
         self.tab_context = None;
         if self.docs.iter().any(Document::dirty) {
             self.pending_close = Some(Close::Window);
@@ -59,14 +108,22 @@ impl State {
             return Err("That file is already open in another tab".into());
         }
         let d = &mut self.docs[i];
-        let baseline = (d.path.as_ref() == Some(&path)).then_some((d.saved.as_str(), d.bom));
+        let same_file = d.path.as_ref() == Some(&path);
+        let baseline = same_file.then_some((d.saved.as_str(), d.bom));
         let (modified, len) = save_disk(&path, &d.edit.text, d.bom, baseline)?;
         d.saved.clone_from(&d.edit.text);
         d.modified = modified;
         d.len = len;
-        d.path = Some(path);
+        d.path = Some(path.clone());
         d.disk_changed = false;
         self.image_handles.borrow_mut().clear();
+        if !same_file && self.recent.remember(&path) {
+            // Do not turn a successful document save into a failed save when
+            // the local history directory is unwritable.
+            if let Err(err) = self.recent.save() {
+                eprintln!("nomder: could not store recent files: {err}");
+            }
+        }
         Ok(())
     }
 

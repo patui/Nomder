@@ -409,3 +409,67 @@ fn virtual_welcome_has_no_fake_file_path_tooltip() {
     rt.frame(0.70);
     assert!(rt.help_tooltip().is_none());
 }
+
+#[test]
+fn recent_menu_reopens_and_promotes_without_duplicate_tabs() {
+    let f = Fixture::new();
+    let a = f.file("中文 文件 A.md", "# Alpha");
+    let b = f.file("B.md", "# Beta");
+    let mut rt = runtime(&[a.clone(), b.clone()]);
+    assert_eq!(rt.state.recent.paths(), &[b.clone(), a.clone()]);
+    more(&mut rt, "show-recent");
+    assert!(rt.state.recent_menu);
+    assert!(rt.find("recent-item-1").is_some());
+    rt.click("recent-item-1");
+    settle(&mut rt);
+    assert!(!rt.state.recent_menu);
+    assert_eq!(open_ids(&rt), vec![0, 1, 2]);
+    assert_eq!(active_path(&rt), Some(a.as_path()));
+    assert_eq!(rt.state.recent.paths().first(), Some(&a));
+    rt.click("close-1");
+    settle(&mut rt);
+
+    let ev = KeyEvent {
+        key: Key::Command('e'),
+        mods: rune::Mods {
+            ctrl: !cfg!(target_os = "macos"),
+            cmd: true,
+            ..Default::default()
+        },
+    };
+    rt.key(ev);
+    settle(&mut rt);
+    assert!(rt.state.recent_menu, "Ctrl+E did not open Recent Files");
+    key(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert_eq!(active_path(&rt), Some(a.as_path()));
+    assert_eq!(open_ids(&rt), vec![0, 2, 3]);
+}
+
+#[test]
+fn recent_prunes_missing_paths_but_clear_leaves_open_tabs() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Alpha");
+    let b = f.file("Missing.md", "# Beta");
+    let mut rt = runtime(&[a, b.clone()]);
+    rt.click("close-2");
+    settle(&mut rt);
+    fs::remove_file(&b).unwrap();
+    more(&mut rt, "show-recent");
+    rt.click("recent-item-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.recent.paths().len(), 1);
+    assert!(rt.state.status.contains("no longer exists"));
+    assert_eq!(open_ids(&rt), vec![0, 1]);
+
+    more(&mut rt, "show-recent");
+    rt.click("recent-clear");
+    settle(&mut rt);
+    assert!(rt.state.recent.paths().is_empty());
+    assert_eq!(open_ids(&rt), vec![0, 1]);
+    more(&mut rt, "show-recent");
+    assert!(rt.find("recent-empty").is_some());
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(!rt.state.recent_menu);
+}

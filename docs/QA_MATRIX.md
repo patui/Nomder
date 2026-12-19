@@ -54,6 +54,14 @@ Windows 可给脚本传入 target/debug/nomder.exe。Windows 原生用例须用�
 | MD-04 | 点 HTTP、HTTPS、file 链接；远程图/越界图片/符号链接 | 只点击 HTTP(S) 才发打开请求，不自动下载或读取越界图片。Rust Core/GUI。 |
 | ASSET-01 | PNG、ICO 和原生图标 | 自动检查 PNG 尺寸与 ICO 多尺寸目录；原生图标见 WIN-08。 |
 
+## 最近打开的文件
+
+| ID | 操作 | 预期／覆盖 |
+| --- | --- | --- |
+| RECENT-01 | 通过启动参数、打开菜单、拖放打开数个 Markdown，重启后用 Ctrl/Cmd+E 查看 | 最近打开排前；含中文、空格路径可回读；列表只存路径，不自动打开文件。 |
+| RECENT-02 | 从最近文件列表打开已在标签中的项目；关闭再重开；打开被删掉的旧记录 | 已打开时切到原标签不重复；可以重新打开；失效条目移除并提示。 |
+| RECENT-03 | 清空最近记录 | 重启后列表仍为空，当前标签和磁盘文件不受影响。 |
+
 ## 大文件只读阅读
 
 | ID | 操作 | 预期／覆盖 |
@@ -90,3 +98,23 @@ macOS/Linux 正式发布前也要复用对应原生场景。Linux 文件对话�
 在同一块屏幕上用 Release 版打开 `Welcome.md`，将窗口从右边快速拉宽、缩窄，再试左边和角落。重点看正在拖动时的露黑面积，及松开后是否恢复。用户的 ARM64 录屏显示，拉宽时黑带可延伸至窗口右侧大部分高度，松手后恢复；这不是仅由标题栏按钮颜色造成的。
 
 对照运行时，在 PowerShell 分别设置 `$env:RUNE_RESIZE_SYNC = '0'` 和 `$env:RUNE_RESIZE_SYNC = '1'`，每次都重新运行 EXE。可额外设置 `$env:RUNE_GPU_LOG = '1'` 记录实际渲染路径。对照结束后清除临时环境变量。本开关只适用于满足条件的 Windows D3D12 窗口；未证实 Surface 上生效前不改变默认行为。
+
+### GPU 呈现对照（不使用 CPU 渲染）
+
+先关闭已有 Nomder 进程。以下两轮都用 DX12 GPU：第一轮走默认
+DirectComposition Visual，第二轮走 HWND。每轮用同一文件、屏幕与拖动方向。
+运行任一轮后须退出进程，环境变量不作用于已打开的实例。
+
+```powershell
+$env:RUNE_CPU_FIRST = '0'
+$env:RUNE_RESIZE_SYNC = '0'
+$env:RUNE_GPU_LOG = '1'
+$env:WGPU_DX12_PRESENTATION_SYSTEM = 'visual'
+.\target\release\nomder.exe Welcome.md
+$env:WGPU_DX12_PRESENTATION_SYSTEM = 'hwnd'
+.\target\release\nomder.exe Welcome.md
+```
+
+结束后关闭该 PowerShell，恢复原环境。两轮都保持同步缩放关闭，使呈现方式为唯一对照差异。
+如果仅 HWND 有改善，说明应优先验证呈现路径；如果两边都黑，再用 Rune 帧日志检查。
+这不是已验证的修复，发布版没有切换默认呈现路径。

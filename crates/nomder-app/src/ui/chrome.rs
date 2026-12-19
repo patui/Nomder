@@ -1,5 +1,7 @@
 use super::{
     panels::reveal_find,
+    path_label::display_path,
+    recent,
     theme::{Palette, rgb},
 };
 use crate::workspace::{Mode, State, commands::open_dialog};
@@ -113,6 +115,10 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .gutter(5.)
         .min_width(225.)
         .item(action("open", "Open…", open_dialog).shortcut(format!("{modifier}O")))
+        .item(
+            action("show-recent", "Recent Files", State::show_recent)
+                .shortcut(format!("{modifier}E")),
+        )
         .item(action("new", "New Tab", State::new_tab).shortcut(format!("{modifier}N")))
         .item(
             action("save", "Save", |s, tx| s.save(tx, false))
@@ -246,7 +252,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     let id = d.id;
                     let hovered = s.hovered_tab == Some(id);
                     let dirty = d.dirty();
-                    let path = d.path.as_deref().map(tab_path).unwrap_or_default();
+                    let path = d.path.as_deref().map(display_path).unwrap_or_default();
                     col()
                         .key(format!("tab-{id}"))
                         .help(path)
@@ -378,7 +384,8 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
             |s, tx| s.set_mode(Mode::Preview, tx),
         ))
         .child(el().w(1.).h(21.).fill(divider))
-        .child(more_menu(s, k, chrome, overlays));
+        .child(more_menu(s, k, chrome, overlays))
+        .child(recent::popup(s, k, overlays));
     let bar = row()
         .w_full()
         .h(44.)
@@ -389,47 +396,4 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
         .child(toolbar);
 
     bar
-}
-
-// Windows canonicalization uses extended-length paths. Keep them for file I/O,
-// but show a familiar drive or UNC path in the tooltip.
-fn tab_path(path: &std::path::Path) -> String {
-    let path = path.to_string_lossy();
-    if cfg!(windows) {
-        return windows_path_label(&path);
-    }
-    path.into_owned()
-}
-
-fn windows_path_label(path: &str) -> String {
-    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-        return format!(r"\\{unc}");
-    }
-    if let Some(drive) = path.strip_prefix(r"\\?\")
-        && matches!(drive.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic())
-    {
-        return drive.into();
-    }
-    path.into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::windows_path_label;
-
-    #[test]
-    fn tab_path_hides_only_familiar_windows_prefixes() {
-        assert_eq!(
-            windows_path_label(r"\\?\C:\中文 文件\Demo.md"),
-            r"C:\中文 文件\Demo.md"
-        );
-        assert_eq!(
-            windows_path_label(r"\\?\UNC\host\shared\Demo.md"),
-            r"\\host\shared\Demo.md"
-        );
-        assert_eq!(
-            windows_path_label(r"\\?\Volume{ID}\Demo.md"),
-            r"\\?\Volume{ID}\Demo.md"
-        );
-    }
 }

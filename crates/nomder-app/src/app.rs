@@ -40,7 +40,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 fn init() -> State {
-    let mut s = State::default();
+    let mut s = State {
+        recent: nomder_core::recent::Recent::load_user(),
+        ..State::default()
+    };
     let paths: Vec<_> = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
@@ -52,6 +55,9 @@ fn init() -> State {
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == rune::Key::Tab && ev.mods.ctrl {
         s.cycle_tab(ev.mods.shift, tx);
+        true
+    } else if ev.key == rune::Key::Escape && s.recent_menu {
+        s.recent_menu = false;
         true
     } else if ev.key == rune::Key::Escape
         && (s.menu || s.tab_context.is_some() || s.find_open || s.pending_close.is_some())
@@ -70,6 +76,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         true
     } else if ev.is_command('o') {
         open_dialog(s, tx);
+        true
+    } else if ev.is_command('e') {
+        s.show_recent(tx);
         true
     } else if ev.is_command('f') {
         reveal_find(s, tx);

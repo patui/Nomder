@@ -42,6 +42,8 @@ pub(crate) struct State {
     pub(crate) dark: bool,
     pub(crate) outline: bool,
     pub(crate) menu: bool,
+    pub(crate) recent_menu: bool,
+    pub(crate) recent: nomder_core::recent::Recent,
     pub(crate) hovered_tab: Option<u64>,
     pub(crate) tab_context: Option<(u64, PointerPress)>,
     pub(crate) find_open: bool,
@@ -66,6 +68,8 @@ impl Default for State {
             dark: false,
             outline: false,
             menu: false,
+            recent_menu: false,
+            recent: Default::default(),
             hovered_tab: None,
             tab_context: None,
             find_open: false,
@@ -85,6 +89,7 @@ impl State {
     pub(crate) fn open(&mut self, paths: &[PathBuf]) {
         self.status.clear();
         let mut errors = 0;
+        let mut recent_changed = false;
         for p in paths {
             let path = match fs::canonicalize(p) {
                 Ok(p) => p,
@@ -105,11 +110,13 @@ impl State {
                 .position(|d| d.path.as_ref() == Some(&path))
             {
                 self.active = i;
+                recent_changed |= self.recent.remember(&path);
                 continue;
             }
             let large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
             match read_document(&path) {
                 Ok(disk) if large_used + large_size(disk.len) <= LARGE_TOTAL_BYTES => {
+                    recent_changed |= self.recent.remember(&path);
                     self.docs
                         .push(Document::from_disk(self.next_id, path, disk));
                     self.next_id += 1;
@@ -132,6 +139,9 @@ impl State {
             );
         }
         self.search_index = None;
+        if recent_changed {
+            self.persist_recent();
+        }
     }
     pub(crate) fn close(&mut self, i: usize) {
         if i >= self.docs.len() {

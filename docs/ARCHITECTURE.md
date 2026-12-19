@@ -101,3 +101,12 @@ active page and jump field; the UI owns the page controls. An additional
 workspace budget limits the aggregate raw size of open large documents.
 Markdown references and structure are page-local; hard-split lines and
 spanning code fences fall back to literal text rather than dropping content.
+
+## Recently opened files
+
+The core owns the bounded, versioned list of native paths and its per-user
+atomic persistence. The workspace records only successful opens and new save
+destinations. Reopening goes through the normal workspace open action;
+existing tabs and their drafts are reused. The Recent Files popup and its
+keyboard shortcut share the same workspace command. Clearing this history
+never closes tabs or removes a document from disk.
