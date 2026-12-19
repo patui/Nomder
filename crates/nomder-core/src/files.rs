@@ -103,6 +103,14 @@ pub(crate) fn replace(
     if create || result.is_err() {
         let _ = fs::remove_file(&target);
     }
+    // The file contents were synced before replace; sync the parent directory
+    // entry as well where that is supported, before clearing a recovery journal.
+    #[cfg(unix)]
+    if result.is_ok() {
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|e| format!("File was written, but the directory could not be synced: {e}"))?;
+    }
     result
 }
 

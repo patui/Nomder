@@ -22,7 +22,7 @@ def text(tree, key):
 
 with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     tmp = pathlib.Path(tmp)
-    env = dict(os.environ, NOMDER_STATE_DIR=str(tmp / "app-state"))
+    env = dict(os.environ, NOMDER_STATE_DIR=str(tmp / "app-state"), NOMDER_AUTO_SAVE="0")
 
     def replay(script, document, at, times=None, realtime=False):
         path = tmp / f"{script}.json"

@@ -26,9 +26,10 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 false
             }
         })
-        .on_change(move |s: &mut State, _| {
+        .on_change(move |s: &mut State, tx| {
             if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
                 d.refresh_markdown();
+                s.note_edit(id, tx);
             }
         });
     if d.mode == Mode::Split {

@@ -44,16 +44,18 @@ tested independently via `cargo test -p nomder-core --locked`.
 
 ## Editing and disk invariants
 
-- Unsaved content is not auto-written. Clean files may reload after external
-  edits; dirty files keep the draft. Saving checks the disk contents and BOM
-  against the loaded baseline, including when timestamp metadata is unchanged.
+- Automatic write-back checks the disk contents and BOM against the loaded
+  baseline, even when timestamp metadata is unchanged. Clean files may reload
+  after external edits; dirty files keep their local changes.
 - Existing files are written to a same-directory temporary file and replaced
   only after it has been flushed and the final baseline checked. This is not
   a cross-process file-lock protocol. Save As creates a new filename without
   overwriting an existing file; on a filesystem without hard-link support,
   it currently reports failure and retains the draft.
-- Closing a dirty tab or exiting with dirty tabs requires an explicit discard
-  decision. Batch close skips dirty tabs and reports that they were kept.
+- Closing or exiting flushes scheduled saves. Successful local checkpoints let
+  untitled or conflicting documents close without a prompt and recover on launch.
+  If neither the original nor the checkpoint can be written, the explicit
+  keep/discard guard remains; batch close keeps unsafe-to-close tabs.
 - Only local images within the canonical document directory are permitted.
   The preview does not auto-fetch remote resources. Only clicked HTTP(S)
   links are handed to the system browser.
@@ -110,3 +112,16 @@ destinations. Reopening goes through the normal workspace open action;
 existing tabs and their drafts are reused. The Recent Files popup and its
 keyboard shortcut share the same workspace command. Clearing this history
 never closes tabs or removes a document from disk.
+
+
+## Automatic write-back and recovery
+
+The workspace queues edited tabs on a short fixed deadline so continued typing
+cannot postpone write-back indefinitely. The core commits a local recovery
+checkpoint before attempting the same guarded atomic replace used by manual
+Save. Successful original writes clear their checkpoints. A locked directory
+per instance prevents a second running Nomder from adopting a live draft.
+On launch, verified checkpoints from inactive instances are restored without
+asking. A missing, changed, or already-open original becomes a separate
+unsaved recovery tab rather than being overwritten. This is crash recovery,
+not a version history or a guarantee against edits made before a disk flush.

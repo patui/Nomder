@@ -1,3 +1,4 @@
+mod autosave;
 pub(crate) mod commands;
 mod document;
 mod split_scroll;
@@ -44,6 +45,8 @@ pub(crate) struct State {
     pub(crate) menu: bool,
     pub(crate) recent_menu: bool,
     pub(crate) recent: nomder_core::recent::Recent,
+    pub(crate) autosave: bool,
+    pub(crate) drafts: Option<nomder_core::drafts::Drafts>,
     pub(crate) hovered_tab: Option<u64>,
     pub(crate) tab_context: Option<(u64, PointerPress)>,
     pub(crate) find_open: bool,
@@ -70,6 +73,8 @@ impl Default for State {
             menu: false,
             recent_menu: false,
             recent: Default::default(),
+            autosave: false,
+            drafts: None,
             hovered_tab: None,
             tab_context: None,
             find_open: false,
@@ -169,7 +174,7 @@ impl State {
             if i == selected || (right_only && i < selected) {
                 continue;
             }
-            if self.docs[i].dirty() {
+            if self.docs[i].dirty() && !(self.autosave && self.auto_commit(i)) {
                 skipped += 1;
             } else {
                 self.close(i);

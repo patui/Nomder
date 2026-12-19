@@ -78,6 +78,9 @@ impl State {
         self.menu = false;
         self.recent_menu = false;
         self.tab_context = None;
+        if self.autosave && self.flush_autosave() {
+            return false;
+        }
         if self.docs.iter().any(Document::dirty) {
             self.pending_close = Some(Close::Window);
             true
@@ -115,7 +118,11 @@ impl State {
         d.modified = modified;
         d.len = len;
         d.path = Some(path.clone());
+        d.recovered_title = None;
+        d.autosave_due = None;
+        d.autosave_note = None;
         d.disk_changed = false;
+        self.remove_draft_at(i);
         self.image_handles.borrow_mut().clear();
         if !same_file && self.recent.remember(&path) {
             // Do not turn a successful document save into a failed save when
@@ -181,7 +188,7 @@ impl State {
         }
     }
     pub(crate) fn request_close(&mut self, i: usize) {
-        if self.docs[i].dirty() {
+        if self.docs[i].dirty() && !(self.autosave && self.auto_commit(i)) {
             self.pending_close = Some(Close::Tab(self.docs[i].id));
         } else {
             self.close(i);

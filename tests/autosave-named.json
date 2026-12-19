@@ -1,0 +1,6 @@
+[
+  {"t":0.10,"type":"tap","key":"mode-editor"},
+  {"t":0.24,"type":"key","name":"a","cmd":true},
+  {"t":0.32,"type":"type","text":"# Auto-saved by Nomder","every":0.005},
+  {"t":0.50,"type":"pointer-leave"}
+]

@@ -20,30 +20,9 @@ pub struct Recent {
 impl Recent {
     /// Resolve the conventional per-user app-data directory, never the project directory.
     pub fn load_user() -> Self {
-        if let Some(base) = std::env::var_os("NOMDER_STATE_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-        {
-            return Self::load(base.join("recent-files-v1"));
-        }
-        let file = match () {
-            #[cfg(windows)]
-            () => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
-            #[cfg(target_os = "macos")]
-            () => std::env::var_os("HOME")
-                .map(|p| PathBuf::from(p).join("Library/Application Support")),
-            #[cfg(not(any(windows, target_os = "macos")))]
-            () => std::env::var_os("XDG_STATE_HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state"))
-                }),
-        };
-        match file.filter(|p| p.is_absolute()) {
-            Some(base) => Self::load(base.join("Nomder").join("recent-files-v1")),
-            None => Self::default(), // no usable app-data directory: keep this session only
-        }
+        state_dir()
+            .map(|base| Self::load(base.join("recent-files-v1")))
+            .unwrap_or_default()
     }
 
     pub fn load(file: PathBuf) -> Self {
@@ -115,6 +94,30 @@ impl Recent {
     }
 }
 
+/// Per-user local application state, optionally isolated for tests or portable profiles.
+pub fn state_dir() -> Option<PathBuf> {
+    if let Some(base) = std::env::var_os("NOMDER_STATE_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        return Some(base);
+    }
+    let base = match () {
+        #[cfg(windows)]
+        () => std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        #[cfg(target_os = "macos")]
+        () => {
+            std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        () => std::env::var_os("XDG_STATE_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state"))),
+    };
+    base.filter(|p| p.is_absolute()).map(|p| p.join("Nomder"))
+}
+
 fn decode(bytes: &[u8]) -> Option<Vec<PathBuf>> {
     if bytes.len() > MAX_FILE {
         return None;
@@ -141,7 +144,7 @@ fn decode(bytes: &[u8]) -> Option<Vec<PathBuf>> {
 }
 
 #[cfg(windows)]
-fn encode_path(path: &Path) -> Vec<u8> {
+pub(crate) fn encode_path(path: &Path) -> Vec<u8> {
     use std::os::windows::ffi::OsStrExt;
     path.as_os_str()
         .encode_wide()
@@ -150,7 +153,7 @@ fn encode_path(path: &Path) -> Vec<u8> {
 }
 
 #[cfg(windows)]
-fn decode_path(raw: &[u8]) -> Option<PathBuf> {
+pub(crate) fn decode_path(raw: &[u8]) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     if raw.len() % 2 != 0 {
         return None;
@@ -166,13 +169,13 @@ fn decode_path(raw: &[u8]) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn encode_path(path: &Path) -> Vec<u8> {
+pub(crate) fn encode_path(path: &Path) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt;
     path.as_os_str().as_bytes().to_vec()
 }
 
 #[cfg(unix)]
-fn decode_path(raw: &[u8]) -> Option<PathBuf> {
+pub(crate) fn decode_path(raw: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     if raw.contains(&0) {
         return None;
@@ -181,11 +184,11 @@ fn decode_path(raw: &[u8]) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn encode_path(path: &Path) -> Vec<u8> {
+pub(crate) fn encode_path(path: &Path) -> Vec<u8> {
     path.to_string_lossy().as_bytes().to_vec()
 }
 #[cfg(not(any(windows, unix)))]
-fn decode_path(raw: &[u8]) -> Option<PathBuf> {
+pub(crate) fn decode_path(raw: &[u8]) -> Option<PathBuf> {
     String::from_utf8(raw.to_vec()).ok().map(PathBuf::from)
 }
 

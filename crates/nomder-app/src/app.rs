@@ -37,19 +37,23 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.last_check = Instant::now();
         changed |= s.refresh(false);
     }
-    changed
+    changed | s.poll_autosave(tx)
 }
 fn init() -> State {
     let mut s = State {
         recent: nomder_core::recent::Recent::load_user(),
+        autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
         ..State::default()
     };
+    s.load_drafts();
     let paths: Vec<_> = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
         .filter(|p| p.is_file() && markdown_path(p))
         .collect();
-    s.open(&paths);
+    if !paths.is_empty() {
+        s.open(&paths);
+    }
     s
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {

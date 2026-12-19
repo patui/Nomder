@@ -108,10 +108,16 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         match action {
                             Close::Tab(id) => {
                                 if let Some(i) = s.docs.iter().position(|d| d.id == id) {
+                                    s.remove_draft_at(i);
                                     s.close(i);
                                 }
                             }
-                            Close::Window => tx.quit(),
+                            Close::Window => {
+                                for i in 0..s.docs.len() {
+                                    s.remove_draft_at(i);
+                                }
+                                tx.quit();
+                            }
                         }
                     },
                 )),
@@ -120,6 +126,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(body);
     let warning = if !s.status.is_empty() {
         Some(s.status.as_str())
+    } else if let Some(note) = &d.autosave_note {
+        Some(note.as_str())
     } else if d.disk_changed && !d.dirty() {
         Some("Could not reload this file. The last loaded copy is still shown.")
     } else if d.disk_changed {

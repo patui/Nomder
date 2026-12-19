@@ -6,7 +6,10 @@ use nomder_core::{
     paging::Pages,
 };
 use rune::TextEdit;
-use std::{path::PathBuf, time::SystemTime};
+use std::{
+    path::PathBuf,
+    time::{Instant, SystemTime},
+};
 
 pub(crate) struct LargeReader {
     pub(crate) pages: Pages,
@@ -24,6 +27,10 @@ pub(crate) struct Document {
     pub(crate) split: f32,
     pub(crate) bom: bool,
     pub(crate) disk_changed: bool,
+    pub(crate) draft_key: Option<nomder_core::drafts::Key>,
+    pub(crate) recovered_title: Option<String>,
+    pub(crate) autosave_due: Option<Instant>,
+    pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
     pub(crate) blocks: Vec<usize>,
     pub(crate) scroll_sync: ScrollSync,
@@ -52,6 +59,10 @@ impl Document {
             split: 0.5,
             bom: false,
             disk_changed: false,
+            draft_key: None,
+            recovered_title: None,
+            autosave_due: None,
+            autosave_note: None,
             outline,
             blocks,
             scroll_sync: ScrollSync::default(),
@@ -128,7 +139,7 @@ impl Document {
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.large.is_none() && self.edit.text != self.saved
+        self.large.is_none() && (self.edit.text != self.saved || self.recovered_title.is_some())
     }
     pub(crate) fn title(&self) -> String {
         self.path
@@ -136,6 +147,9 @@ impl Document {
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| {
+                if let Some(title) = &self.recovered_title {
+                    return format!("Recovered – {title}");
+                }
                 if self.saved == INTRO {
                     "Welcome.md".into()
                 } else {

@@ -506,3 +506,166 @@ fn large_file_reload_preserves_read_only_then_restores_editing_if_file_shrinks()
     assert_eq!(state.docs[1].edit.text, "# Small again\n");
     assert!(!state.docs[1].dirty());
 }
+
+fn enable_autosave(rt: &mut Runtime<State>, root: &std::path::Path) {
+    rt.update(|s, _| {
+        s.autosave = true;
+        s.load_drafts_at(root).unwrap();
+    });
+    settle(rt);
+}
+
+#[test]
+fn autosave_writes_a_named_file_without_save_key_or_exit() {
+    let f = Fixture::new();
+    let path = f.file("中文 文档.md", "# Before");
+    let mut rt = runtime(std::slice::from_ref(&path));
+    enable_autosave(&mut rt, &f.0);
+    edit(&mut rt, "X");
+    let expected = rt.state.docs[1].edit.text.clone();
+    assert!(rt.state.docs[1].autosave_due.is_some());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Before");
+    rt.update(|s, tx| {
+        s.docs[1].autosave_due = Some(std::time::Instant::now());
+        assert!(s.poll_autosave(tx));
+    });
+    settle(&mut rt);
+    assert_eq!(fs::read_to_string(path).unwrap(), expected);
+    assert!(!rt.state.docs[1].dirty());
+    assert!(rt.state.docs[1].draft_key.is_none());
+}
+
+#[test]
+fn exit_flushes_named_files_and_restores_untitled_without_prompt() {
+    let f = Fixture::new();
+    let path = f.file("Note.md", "original");
+    let mut rt = runtime(std::slice::from_ref(&path));
+    enable_autosave(&mut rt, &f.0);
+    edit(&mut rt, "X");
+    let expected = rt.state.docs[1].edit.text.clone();
+    rt.update(|s, tx| s.new_tab(tx));
+    settle(&mut rt);
+    key(&mut rt, Key::Text("新草稿".into()));
+    let draft = rt.state.docs[2].edit.text.clone();
+    assert_eq!(draft, "新草稿");
+    rt.update(|s, tx| s.request_exit(tx));
+    settle(&mut rt);
+    assert_eq!(rt.take_shell_request(), Some(rune::Shell::Quit));
+    assert!(rt.state.pending_close.is_none());
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    drop(rt);
+
+    let mut reopened = runtime(&[]);
+    enable_autosave(&mut reopened, &f.0);
+    assert_eq!(reopened.state.docs.len(), 2);
+    let d = &reopened.state.docs[1];
+    assert!(d.path.is_none() && d.dirty());
+    assert_eq!(d.edit.text, draft);
+    assert!(d.title().starts_with("Recovered"));
+}
+
+#[test]
+fn autosave_preserves_external_version_and_recovers_local_edit_separately() {
+    let f = Fixture::new();
+    let path = f.file("Conflict.md", "# Disk before");
+    let mut rt = runtime(std::slice::from_ref(&path));
+    enable_autosave(&mut rt, &f.0);
+    edit(&mut rt, "Local ");
+    let draft = rt.state.docs[1].edit.text.clone();
+    fs::write(&path, "# External version").unwrap();
+    rt.update(|s, _| {
+        assert!(s.auto_commit(1)); // local checkpoint succeeded; original save did not
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# External version");
+    assert!(
+        rt.state.docs[1]
+            .autosave_note
+            .as_deref()
+            .unwrap()
+            .contains("File changed on disk")
+    );
+    drop(rt);
+
+    let mut reopened = runtime(std::slice::from_ref(&path));
+    enable_autosave(&mut reopened, &f.0);
+    assert_eq!(reopened.state.docs.len(), 3);
+    assert_eq!(reopened.state.docs[1].edit.text, "# External version");
+    assert!(reopened.state.docs[2].path.is_none());
+    assert_eq!(reopened.state.docs[2].edit.text, draft);
+}
+
+#[test]
+fn exit_still_guards_changes_if_neither_an_original_nor_a_draft_can_be_written() {
+    let mut rt = runtime(&[]);
+    rt.update(|s, tx| {
+        s.autosave = true; // intentionally no draft store, and the tab has no file path
+        s.new_tab(tx);
+    });
+    settle(&mut rt);
+    key(&mut rt, Key::Text("Keep these edits".into()));
+    rt.update(|s, tx| s.request_exit(tx));
+    settle(&mut rt);
+    assert_eq!(rt.take_shell_request(), None);
+    assert!(matches!(rt.state.pending_close, Some(Close::Window)));
+    assert!(rt.state.docs[1].dirty());
+}
+
+#[test]
+fn autosave_does_not_replace_a_read_only_file_even_with_a_writable_parent() {
+    let f = Fixture::new();
+    let path = f.file("Read only.md", "# Before");
+    let previous = fs::metadata(&path).unwrap().permissions();
+    let mut readonly = previous.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&path, readonly).unwrap();
+    let mut rt = runtime(std::slice::from_ref(&path));
+    enable_autosave(&mut rt, &f.0);
+    edit(&mut rt, "X");
+    rt.update(|s, _| {
+        assert!(
+            s.auto_commit(1),
+            "read-only edit should still reach a local draft"
+        );
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# Before");
+    assert!(
+        rt.state.docs[1]
+            .autosave_note
+            .as_deref()
+            .unwrap()
+            .contains("marked read-only")
+    );
+    assert!(rt.state.docs[1].draft_key.is_some());
+    fs::set_permissions(path, previous).unwrap();
+}
+
+#[test]
+fn named_checkpoint_recovers_when_interrupted_between_journal_and_original_write() {
+    use nomder_core::drafts::{Drafts, Snapshot};
+    let f = Fixture::new();
+    let file = f.file("Named draft.md", "# Previous");
+    let (store, _) = Drafts::open(&f.0).unwrap();
+    store
+        .save(
+            store.new_key(4),
+            Snapshot {
+                path: Some(&file),
+                hint: "",
+                saved: "# Previous",
+                text: "# Recovered",
+                bom: false,
+            },
+        )
+        .unwrap();
+    drop(store);
+    let mut rt = runtime(&[]);
+    enable_autosave(&mut rt, &f.0);
+    let d = &rt.state.docs[1];
+    assert_eq!(d.path.as_ref(), Some(&file));
+    assert_eq!(d.edit.text, "# Recovered");
+    assert!(d.dirty());
+    rt.update(|s, _| assert!(s.flush_autosave()));
+    assert_eq!(fs::read_to_string(file).unwrap(), "# Recovered");
+    assert!(!rt.state.docs[1].dirty());
+    assert!(rt.state.docs[1].draft_key.is_none());
+}
