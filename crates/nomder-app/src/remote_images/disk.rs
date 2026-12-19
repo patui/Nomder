@@ -105,7 +105,7 @@ impl Meta {
             swr,
             restricted: no_cache || must,
             store: good
-                && !h.contains_key("vary")
+                && stable_vary(h)
                 && !h.contains_key("set-cookie")
                 && cc.len() <= 1024
                 && !cc.contains("://")
@@ -120,6 +120,35 @@ impl Meta {
         }
     }
 }
+// Keep this allowlist in sync with the fixed headers in transfer(). No Vary
+// wildcard, cookie, authorization, or representation chosen by environment is accepted.
+fn stable_vary(headers: &HeaderMap) -> bool {
+    headers.get_all("vary").iter().all(|value| {
+        value.to_str().is_ok_and(|value| {
+            value.split(',').all(|name| {
+                let name = name.trim();
+                name.eq_ignore_ascii_case("accept") || name.eq_ignore_ascii_case("accept-encoding")
+            })
+        })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn vary_only_accepts_representation_fields_fixed_by_nomder() {
+    use reqwest::header::HeaderValue;
+    let mut headers = HeaderMap::new();
+    headers.append("vary", HeaderValue::from_static("Accept-Encoding"));
+    headers.append("vary", HeaderValue::from_static("accept, ACCEPT-Encoding"));
+    let old = Meta::response(&headers, 1, 1, None);
+    assert!(old.store);
+    for bad in ["*", "Cookie", "Authorization", "Accept-Language", ""] {
+        let mut denied = headers.clone();
+        denied.append("vary", HeaderValue::from_static(bad));
+        assert!(!Meta::response(&denied, 2, 2, Some(&old)).store);
+    }
+}
+
 pub(super) fn key(u: &Url) -> Option<String> {
     let path = u.path().to_ascii_lowercase();
     // Query-bearing and recognizable path-signed URLs stay ephemeral, even without cache headers.

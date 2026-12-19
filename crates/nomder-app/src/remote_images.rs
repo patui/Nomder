@@ -6,7 +6,7 @@ use reqwest::{
     StatusCode, Url,
     blocking::Client,
     dns::{Addrs, Name, Resolve, Resolving},
-    header::{ACCEPT, CONTENT_TYPE},
+    header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE},
     redirect::Policy,
 };
 use rune::{Image, ImageCache, ImageError, ImageLimits};
@@ -181,8 +181,8 @@ impl RemoteImages {
             dir.join("image-prefs"),
         ));
     }
-    pub(crate) fn init_user(&mut self) {
-        self.service = Service::for_user();
+    pub(crate) fn init_user(&mut self, wake: rune::Waker) {
+        self.service = Service::for_user(wake);
     }
     pub(crate) fn enabled(&self, offline: bool) -> bool {
         self.service.as_ref().is_some_and(|s| {
@@ -481,10 +481,15 @@ fn transfer(
     old: Option<&disk::Meta>,
 ) -> Result<Reply, &'static str> {
     let start = disk::now();
-    let mut request = client.get(url.clone()).header(
-        ACCEPT,
-        "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
-    );
+    // The disk cache may accept Vary on these two headers because all requests use
+    // these exact values for both initial loads and conditional revalidation.
+    let mut request = client
+        .get(url.clone())
+        .header(
+            ACCEPT,
+            "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
+        )
+        .header(ACCEPT_ENCODING, "identity");
     if let Some(m) = old {
         if !m.etag.is_empty() {
             request = request.header("if-none-match", &m.etag);
@@ -628,6 +633,7 @@ mod tests {
             let count = stream.read(&mut request).unwrap();
             let request = String::from_utf8_lossy(&request[..count]).to_ascii_lowercase();
             assert!(request.starts_with("get /image "));
+            assert!(request.contains("accept-encoding: identity"));
             assert!(!request.contains("referer:") && !request.contains("cookie:"));
             stream.write_all(raw_response).unwrap();
         });
@@ -701,6 +707,46 @@ mod tests {
         Ok(Arc::from(
             include_bytes!("../../../assets/nomder.png").as_slice(),
         ))
+    }
+
+    #[test]
+    fn closing_last_tab_and_reopening_fresh_image_keeps_decoded_handle() {
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let mut remote = RemoteImages::default();
+        let url = "https://images.example.org/a.png";
+        let ticket = Ticket::default();
+        let state = ticket.clone();
+        remote.document(Some(1));
+        remote.begin();
+        remote
+            .image_with_ticket(url, &cache, ticket, move |url, cap| {
+                let now = disk::now();
+                state.lock().unwrap().meta = Some(disk::Meta {
+                    store: true,
+                    stamp: now,
+                    fresh: now + 3600,
+                    ..Default::default()
+                });
+                fixture_image(url, cap)
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        remote.end();
+        remote.document(None);
+        remote.begin();
+        remote.end();
+        remote.document(Some(2));
+        remote.begin();
+        let reopened = remote
+            .image_with(url, &cache, |_, _| {
+                panic!("fresh tab reopened from network")
+            })
+            .unwrap();
+        assert!(
+            reopened.frame_count() > 0,
+            "reopening must not show the initial decode placeholder"
+        );
     }
 
     #[test]

@@ -16,7 +16,7 @@ use std::{
 };
 
 fn setup(s: &mut State, wake: rune::Waker) {
-    s.remote_images.borrow_mut().init_user();
+    s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
     #[cfg(not(test))]
     s.start_file_watch(wake.clone());

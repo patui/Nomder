@@ -25,8 +25,9 @@ with tempfile.TemporaryDirectory(prefix="nomder-image-restart-") as temp:
     stamp = int(time.time())
     meta = f"NIMG1\n{stamp} {stamp+1800} 0 0\n:\"fixture\"\n:\n:max-age=1800\n:\n{digest(data)}\n\n"
     entry.write_bytes(meta.encode() + data)
-    env = dict(os.environ, NOMDER_STATE_DIR=str(state), NOMDER_REMOTE_IMAGES="1")
-    for offline, should_render in [(False, True), (True, True), (True, False)]:
+    env = dict(os.environ, NOMDER_STATE_DIR=str(state), NOMDER_REMOTE_IMAGES="1", NOMDER_IMAGE_CACHE_TRACE="1")
+    expected = ["disk-fresh", "disk-fresh", "offline-unavailable"]
+    for (offline, should_render), event in zip([(False, True), (True, True), (True, False)], expected):
         if offline:
             (state / "image-cache-settings-v1").write_text("disk=1\noffline=1\n")
         if not should_render:
@@ -34,7 +35,12 @@ with tempfile.TemporaryDirectory(prefix="nomder-image-restart-") as temp:
         tree = home / "tree.json"
         cmd = [str(app), str(doc), "--size", "957x620", "--at", "2.5", "--realtime",
                "--tree", str(tree), "--snap", str(home / "view.png")]
-        subprocess.run(cmd, cwd=root, env=env, check=True, capture_output=True, timeout=25)
+        run = subprocess.run(cmd, cwd=root, env=env, check=True, capture_output=True,
+                             text=True, timeout=25)
+        actual = [line.split()[-1] for line in run.stderr.splitlines()
+                  if line.startswith("nomder-image-cache ")]
+        assert actual == [event], actual
+        assert url not in run.stderr, "diagnostics printed a private address"
         els = json.loads(tree.read_text(encoding="utf-8"))["elements"]
         painted = any(e.get("role") == "image" and e.get("label") == "Restart bitmap"
                       and e["rect"][3] >= 30 for e in els)

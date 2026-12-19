@@ -12,6 +12,14 @@ use std::{
         mpsc::{SyncSender, sync_channel},
     },
 };
+// Opt-in diagnostics contain neither URLs nor names, headers or filesystem paths.
+fn cache_event(kind: &'static str) {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("NOMDER_IMAGE_CACHE_TRACE").is_some_and(|v| v == "1"))
+    {
+        eprintln!("nomder-image-cache {kind}");
+    }
+}
 type Bytes = Arc<[u8]>;
 type ErrMsg = &'static str;
 #[derive(Clone)]
@@ -45,6 +53,7 @@ pub(super) struct Service {
     generation: AtomicU64,
     files: Mutex<()>,
     work: SyncSender<Job>,
+    wake: OnceLock<rune::Waker>,
 }
 fn locations() -> Option<(PathBuf, PathBuf)> {
     let state = nomder_core::recent::state_dir()?;
@@ -66,9 +75,11 @@ fn locations() -> Option<(PathBuf, PathBuf)> {
     ))
 }
 impl Service {
-    pub fn for_user() -> Option<Arc<Self>> {
+    pub fn for_user(wake: rune::Waker) -> Option<Arc<Self>> {
         let (d, p) = locations()?;
-        Some(Self::new(d, p))
+        let service = Self::new(d, p);
+        let _ = service.wake.set(wake);
+        Some(service)
     }
     pub fn new(dir: PathBuf, prefs: PathBuf) -> Arc<Self> {
         let p = fs::read_to_string(&prefs).unwrap_or_default();
@@ -86,6 +97,7 @@ impl Service {
             generation: AtomicU64::new(0),
             files: Mutex::new(()),
             work: tx,
+            wake: OnceLock::new(),
             flights: Mutex::default(),
             settings_jobs: Mutex::default(),
         })
@@ -160,16 +172,22 @@ impl Service {
         let offline = self.offline.load(Ordering::SeqCst);
         if let Some((m, b)) = &old {
             if now >= m.stamp && (now < m.fresh || (offline && !m.restricted)) {
+                cache_event(if now < m.fresh {
+                    "disk-fresh"
+                } else {
+                    "disk-offline-stale"
+                });
                 ticket.lock().unwrap().meta = Some(m.clone());
                 return Ok(Arc::from(b.as_slice()));
             }
             if !offline && now >= m.stamp && now < m.fresh.saturating_add(m.swr) && !m.restricted {
+                cache_event("disk-stale-revalidate");
                 let result: Bytes = Arc::from(b.as_slice());
                 ticket.lock().unwrap().meta = Some(m.clone());
                 let s = self.clone();
                 let u = url.clone();
                 let _ = self.work.try_send(Box::new(move || {
-                    let _ = s.refresh(
+                    if s.refresh(
                         &u,
                         max,
                         key.as_deref(),
@@ -178,14 +196,24 @@ impl Service {
                         ticket,
                         true,
                         fetch,
-                    );
+                    )
+                    .is_ok()
+                    {
+                        s.wake_preview();
+                    }
                 }));
                 return Ok(result);
             }
         }
         if offline {
+            cache_event("offline-unavailable");
             return Err("Remote image unavailable offline");
         }
+        cache_event(if old.is_some() {
+            "blocking-validation"
+        } else {
+            "disk-miss"
+        });
         self.refresh(
             url,
             max,
@@ -196,6 +224,11 @@ impl Service {
             false,
             fetch,
         )
+    }
+    fn wake_preview(&self) {
+        if let Some(wake) = self.wake.get() {
+            wake();
+        }
     }
     pub fn recheck(self: &Arc<Self>, url: Url, ticket: Ticket) {
         let s = self.clone();
@@ -226,6 +259,7 @@ impl Service {
             .is_ok()
             {
                 ticket.lock().unwrap().validated = true;
+                s.wake_preview();
             }
         }));
     }
@@ -295,6 +329,13 @@ impl Service {
                 Reply::Body(m, b) => (m, b, true),
             };
         m.store &= key.is_some();
+        cache_event(if !m.store {
+            "not-persistable"
+        } else if changed {
+            "received-body"
+        } else {
+            "not-modified"
+        });
         if let Some(k) = key {
             if !m.store {
                 self.disk_action(generation, |dir| disk::remove(dir, k));
@@ -394,6 +435,54 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+    #[test]
+    fn ordinary_negotiated_cdn_image_survives_restart_without_another_request() {
+        use std::{
+            io::Write,
+            net::{SocketAddr, TcpListener},
+        };
+        static FIXTURE: OnceLock<SocketAddr> = OnceLock::new();
+        fn fixture(_: &Url, max: usize, old: Option<&Meta>) -> WireResult {
+            let url = Url::parse(&format!("http://{}/image", FIXTURE.get().unwrap())).unwrap();
+            let client = Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap();
+            transfer(&client, &url, max, old)
+        }
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        FIXTURE.set(listener.local_addr().unwrap()).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut request = [0; 2048];
+            let n = peer.read(&mut request).unwrap();
+            assert!(
+                String::from_utf8_lossy(&request[..n])
+                    .to_ascii_lowercase()
+                    .contains("accept-encoding: identity")
+            );
+            write!(peer, "HTTP/1.1 200 OK\r\nVary: Accept-Encoding\r\nCache-Control: max-age=600, stale-while-revalidate=60\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", PNG.len()).unwrap();
+            peer.write_all(PNG).unwrap();
+        });
+        let f = Fixture::new();
+        let first = f.service();
+        assert_eq!(
+            &*first
+                .load(&url(), MAX_BYTES as usize, Ticket::default(), fixture)
+                .unwrap(),
+            PNG
+        );
+        server.join().unwrap();
+        drop(first);
+        let restarted = f.service();
+        assert_eq!(
+            &*restarted
+                .load(&url(), MAX_BYTES as usize, Ticket::default(), missed)
+                .unwrap(),
+            PNG
+        );
     }
     #[test]
     fn simultaneous_same_url_mounts_share_one_request() {
