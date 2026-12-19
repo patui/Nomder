@@ -273,6 +273,74 @@ fn tab_close_applies_to_right_clicked_tab_not_current() {
     assert_eq!(open_ids(&rt), vec![0, 2]);
     assert_eq!(active_path(&rt), Some(b.as_path()));
 }
+fn middle_click(rt: &mut Runtime<State>, target: &str) {
+    let (x, y) = rt
+        .find(target)
+        .expect("middle-click target must be visible");
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(x, y, rune::PointerButton::Middle);
+    settle(rt);
+}
+
+#[test]
+fn middle_click_closes_inactive_tab_without_activating_it() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a, b.clone()]);
+    middle_click(&mut rt, "empty-tab-strip");
+    assert_eq!(open_ids(&rt), vec![0, 1, 2]);
+    let (x, y) = rt.find("select-1").unwrap();
+    let (to_x, to_y) = rt.find("select-2").unwrap();
+    rt.button_down(x, y, rune::PointerButton::Middle);
+    rt.button_up(to_x, to_y, rune::PointerButton::Middle);
+    settle(&mut rt);
+    assert_eq!(
+        open_ids(&rt),
+        vec![0, 1, 2],
+        "release outside the pressed tab cancels"
+    );
+    middle_click(&mut rt, "select-1");
+    assert_eq!(open_ids(&rt), vec![0, 2]);
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+}
+
+#[test]
+fn middle_click_uses_normal_unsaved_guard_without_switching_tabs() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a.clone(), b.clone()]);
+    rt.click("select-1");
+    settle(&mut rt);
+    edit(&mut rt, "X");
+    rt.click("select-2");
+    settle(&mut rt);
+    middle_click(&mut rt, "select-1");
+    assert!(matches!(rt.state.pending_close, Some(Close::Tab(1))));
+    assert_eq!(open_ids(&rt), vec![0, 1, 2]);
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+    rt.click("keep-editing");
+    settle(&mut rt);
+    assert!(rt.state.pending_close.is_none());
+    assert!(rt.state.docs[1].dirty());
+    assert_eq!(fs::read_to_string(a).unwrap(), "# A");
+}
+
+#[test]
+fn middle_click_autosaves_named_changes_before_close() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let mut rt = runtime(std::slice::from_ref(&a));
+    edit(&mut rt, "X");
+    let latest = rt.state.docs[1].edit.text.clone();
+    rt.update(|s, _| s.autosave = true);
+    middle_click(&mut rt, "select-1");
+    assert_eq!(open_ids(&rt), vec![0]);
+    assert!(rt.state.pending_close.is_none());
+    assert_eq!(fs::read_to_string(a).unwrap(), latest);
+}
+
 #[test]
 fn tab_close_others_preserves_target_and_dirty_tab() {
     let f = Fixture::new();

@@ -321,6 +321,11 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                                     s.menu = false;
                                     s.tab_context = Some((id, p));
                                 })
+                                .on_middle_press(move |s: &mut State| {
+                                    if let Some(i) = s.docs.iter().position(|d| d.id == id) {
+                                        s.request_close(i);
+                                    }
+                                })
                                 .h(44.)
                                 .child(
                                     row()
