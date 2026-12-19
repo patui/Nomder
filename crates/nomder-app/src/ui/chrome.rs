@@ -38,7 +38,7 @@ static DIRTY_ICON: Icon = Icon {
     view: 24.,
     body: r#"<circle cx="12" cy="12" r="5"/>"#,
 };
-// Matching outline and solid pushpins, designed on the same 24 pt grid as the tab icons.
+// An outline pushpin tilts until fixed; the solid pushpin then points down.
 static PIN_ICON: Icon = Icon {
     name: "nomder-tab-pin",
     view: 24.,
@@ -47,7 +47,7 @@ static PIN_ICON: Icon = Icon {
 static PINNED_ICON: Icon = Icon {
     name: "nomder-tab-pinned",
     view: 24.,
-    body: r#"<g transform="rotate(32 12 12)"><path d="M8 3.5h8a1 1 0 0 1 1 1v1.3c0 .35-.17.68-.46.89l-1.7 1.2v3.3l2.63 2.18c.34.28.53.7.53 1.14v.99a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-.99c0-.44.2-.86.53-1.14l2.63-2.18v-3.3l-1.7-1.2A1.1 1.1 0 0 1 7 5.8V4.5a1 1 0 0 1 1-1Z"/><path d="M12 16v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></g>"#,
+    body: r#"<path d="M8 3.5h8a1 1 0 0 1 1 1v1.3c0 .35-.17.68-.46.89l-1.7 1.2v3.3l2.63 2.18c.34.28.53.7.53 1.14v.99a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-.99c0-.44.2-.86.53-1.14l2.63-2.18v-3.3l-1.7-1.2A1.1 1.1 0 0 1 7 5.8V4.5a1 1 0 0 1 1-1Z"/><path d="M12 16v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
 static MARKDOWN_ICON: Icon = Icon {
     name: "nomder-md-file",

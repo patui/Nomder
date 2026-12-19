@@ -5,7 +5,10 @@ use crate::{
     },
     workspace::{State, commands::open_dialog},
 };
-use nomder_core::files::markdown_path;
+use nomder_core::{
+    files::markdown_path,
+    window_geometry::{Bounds, DEFAULT_SIZE, MIN_SIZE, Store},
+};
 use rune::{App, AppSpec, CloseResponse, QuitResponse, TextEdit, Titlebar, Tx};
 use std::{
     path::PathBuf,
@@ -37,6 +40,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if s.last_check.elapsed() >= Duration::from_secs(1) {
         s.last_check = Instant::now();
         s.persist_session();
+        flush_window_geometry(s, tx);
         changed |= s.refresh(false);
     }
     s.reveal_session_caret(tx);
@@ -46,6 +50,7 @@ fn init() -> State {
     let mut s = State {
         recent: nomder_core::recent::Recent::load_user(),
         session: nomder_core::session::Session::load_user(),
+        window_geometry: Store::load_user(),
         autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
         remote_images_enabled: !std::env::var("NOMDER_REMOTE_IMAGES").is_ok_and(|v| v == "0"),
         ..State::default()
@@ -121,19 +126,48 @@ pub(crate) fn run() {
 
 pub(crate) fn build() -> App<State> {
     let spec = AppSpec {
-        min_size: Some((580.0, 400.0)),
+        min_size: Some(MIN_SIZE),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(keyboard),
         scenes: &[("dark", |s| s.dark = true)],
-        ..AppSpec::new("Nomder", (1100.0, 780.0), init, view)
+        ..AppSpec::new("Nomder", DEFAULT_SIZE, init, view)
     };
-    desktop_presentation(App::new(spec))
+    let app = App::new(spec);
+    // Rune validates the saved title bar against current displays before showing the window.
+    let app = if let Some(saved) = Store::load_user().placement() {
+        app.window_placement(rune::WindowPlacement {
+            position: saved.normal.position,
+            content_size: saved.normal.size,
+            scale: saved.normal.scale,
+            maximized: saved.maximized,
+            ..Default::default()
+        })
+    } else {
+        app
+    };
+    desktop_presentation(app)
         .titlebar(
             Titlebar::new(crate::ui::TITLEBAR_HEIGHT)
                 .controls(false)
                 .own_frame(true),
         )
+        .on_placement(|s, placement, _| {
+            let bounds = |position, size| Bounds {
+                position,
+                size,
+                scale: placement.scale,
+            };
+            s.window_geometry.observe(
+                bounds(placement.position, placement.content_size),
+                placement.restore.map(|(pos, size)| bounds(pos, size)),
+                placement.maximized,
+                placement.minimized || placement.full_screen,
+            );
+            false
+        })
+        .on_close(flush_window_geometry)
+        .on_quit(flush_window_geometry)
         .on_open_files(|s, files, tx| {
             s.open(files);
             tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
@@ -163,4 +197,10 @@ fn desktop_presentation(app: App<State>) -> App<State> {
         .cpu_first(rune::CpuFirst::Off)
         .resize_sync(rune::ResizeSync::On);
     app
+}
+
+fn flush_window_geometry(s: &mut State, _: &mut Tx) {
+    if let Err(err) = s.window_geometry.flush() {
+        eprintln!("Could not save Nomder window geometry: {err}");
+    }
 }

@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "nomder"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "nomder-core",
  "reqwest",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "nomder-core"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "pulldown-cmark",
 ]

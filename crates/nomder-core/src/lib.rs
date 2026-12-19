@@ -6,3 +6,4 @@ pub mod outline;
 pub mod paging;
 pub mod recent;
 pub mod session;
+pub mod window_geometry;

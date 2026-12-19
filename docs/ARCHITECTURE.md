@@ -146,3 +146,11 @@ stable IDs preserve document state and active focus on a committed drop;
 layout motion glides to the reordered positions. The pinned prefix and the
 ordinary suffix are separate reorder lanes. Pin actions change the prefix and
 are persisted for named files; old snapshots decode without any pins.
+
+## Native window placement
+
+Window placement is separate from the editor session. Rune supplies native
+placement and validates the saved position against connected displays before
+showing the window. The app batches unchanged or repeated events and atomically
+flushes pending bounds to the local profile on its maintenance tick and normal
+close. Transient minimized/fullscreen measurements do not replace normal bounds.
