@@ -26,12 +26,18 @@ with tempfile.TemporaryDirectory(prefix="nomder-image-restart-") as temp:
     meta = f"NIMG1\n{stamp} {stamp+1800} 0 0\n:\"fixture\"\n:\n:max-age=1800\n:\n{digest(data)}\n\n"
     entry.write_bytes(meta.encode() + data)
     env = dict(os.environ, NOMDER_STATE_DIR=str(state), NOMDER_REMOTE_IMAGES="1", NOMDER_IMAGE_CACHE_TRACE="1")
-    expected = ["disk-fresh", "disk-fresh", "offline-unavailable"]
-    for (offline, should_render), event in zip([(False, True), (True, True), (True, False)], expected):
+    expected = ["disk-fresh", "disk-fresh", "offline-unavailable","disk-stale-revalidate","blocking-validation","blocking-validation"]
+    for ix, ((offline, should_render),event) in enumerate(zip([(False, True), (True, True), (True, False),(False,True),(False,False),(False,False)], expected)):
         if offline:
             (state / "image-cache-settings-v1").write_text("disk=1\noffline=1\n")
-        if not should_render:
+        if ix == 2:
             entry.unlink()
+        if ix >= 3:
+            (state / "image-cache-settings-v1").write_text("disk=1\noffline=0\n")
+            policy = ["max-age=0, stale-while-revalidate=3600", "no-cache", "max-age=0, must-revalidate"][ix-3]
+            old = int(time.time())-10
+            meta = f'NIMG1\n{old} {old} {3600 if ix==3 else 0} {0 if ix==3 else 1}\n:"fixture"\n:\n:{policy}\n:\n{digest(data)}\n\n'
+            entry.write_bytes(meta.encode()+data)
         tree = home / "tree.json"
         cmd = [str(app), str(doc), "--size", "957x620", "--at", "2.5", "--realtime",
                "--tree", str(tree), "--snap", str(home / "view.png")]
@@ -45,4 +51,4 @@ with tempfile.TemporaryDirectory(prefix="nomder-image-restart-") as temp:
         painted = any(e.get("role") == "image" and e.get("label") == "Restart bitmap"
                       and e["rect"][3] >= 30 for e in els)
         assert painted == should_render, [(e.get("label"),e.get("text"),e.get("role")) for e in els]
-    print("PASS: real process first open from fresh L2, restart offline hit, restart offline miss")
+    print("PASS: real process first open from fresh L2, restart offline hit, restart offline miss, permitted stale paints before network, restricted stale stays hidden")

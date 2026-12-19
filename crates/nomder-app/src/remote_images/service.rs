@@ -44,6 +44,8 @@ struct Flight {
 }
 type Flights = HashMap<(Url, Option<String>, u64, usize), Arc<Flight>>;
 pub(super) struct Service {
+    #[cfg(test)]
+    pub(super) fixture_fetch: OnceLock<Fetch>,
     flights: Mutex<Flights>,
     settings_jobs: Mutex<Vec<std::thread::JoinHandle<()>>>,
     dir: PathBuf,
@@ -98,6 +100,8 @@ impl Service {
             files: Mutex::new(()),
             work: tx,
             wake: OnceLock::new(),
+            #[cfg(test)]
+            fixture_fetch: OnceLock::new(),
             flights: Mutex::default(),
             settings_jobs: Mutex::default(),
         })
@@ -170,7 +174,9 @@ impl Service {
         });
         let now = disk::now();
         let offline = self.offline.load(Ordering::SeqCst);
-        if let Some((m, b)) = &old {
+        if let Some((m, b)) = &old
+            && !attachment::is_origin(url)
+        {
             if now >= m.stamp && (now < m.fresh || (offline && !m.restricted)) {
                 cache_event(if now < m.fresh {
                     "disk-fresh"
@@ -235,17 +241,31 @@ impl Service {
         let generation = s.generation.load(Ordering::SeqCst);
         let _ = self.work.try_send(Box::new(move || {
             let key = disk::key(&url);
-            let old = key
-                .as_ref()
-                .and_then(|k| {
-                    s.disk_action(generation, |dir| disk::read(dir, k).ok())
-                        .flatten()
+            // The active renderer already owns this checked decoded frame. A successful 304
+            // only reveals that frame; don't re-read and rewrite multi-MiB bytes on a tab switch.
+            let warm = ticket
+                .lock()
+                .unwrap()
+                .meta
+                .clone()
+                .filter(|m| !m.object.is_empty());
+            let old = warm
+                .map(|m| (m, Vec::new()))
+                .or_else(|| {
+                    key.as_ref().and_then(|k| {
+                        s.disk_action(generation, |dir| disk::read(dir, k).ok())
+                            .flatten()
+                    })
                 })
                 .or_else(|| {
                     (!s.disk.load(Ordering::SeqCst))
                         .then(|| ticket.lock().unwrap().meta.clone().map(|m| (m, Vec::new())))
                         .flatten()
                 });
+            #[cfg(test)]
+            let fetch = s.fixture_fetch.get().copied().unwrap_or(network);
+            #[cfg(not(test))]
+            let fetch = network;
             if s.refresh(
                 &url,
                 MAX_BYTES as usize,
@@ -254,7 +274,7 @@ impl Service {
                 old,
                 ticket.clone(),
                 true,
-                network,
+                fetch,
             )
             .is_ok()
             {
@@ -274,7 +294,7 @@ impl Service {
     ) -> WireResult {
         let key = (
             url.clone(),
-            old.map(|m| format!("{}\n{}", m.etag, m.modified)),
+            old.map(|m| format!("{}\n{}\n{}", m.object, m.etag, m.modified)),
             generation,
             max,
         );
@@ -320,14 +340,21 @@ impl Service {
         {
             return Err("Image request cancelled");
         }
-        let (mut m, b, changed) =
-            match self.wire(url, max, generation, old.as_ref().map(|p| &p.0), fetch)? {
-                Reply::Same(m) => {
-                    let (_, b) = old.ok_or("Unexpected image validation response")?;
-                    (m, Bytes::from(b), false)
+        let (mut m, b, changed) = match self
+            .wire(url, max, generation, old.as_ref().map(|p| &p.0), fetch)
+            .inspect_err(|e| {
+                if *e == "Image access withdrawn" {
+                    if let Some(k) = key {
+                        self.disk_action(generation, |dir| disk::remove(dir, k));
+                    }
                 }
-                Reply::Body(m, b) => (m, b, true),
-            };
+            })? {
+            Reply::Same(m) => {
+                let (_, b) = old.ok_or("Unexpected image validation response")?;
+                (m, Bytes::from(b), false)
+            }
+            Reply::Body(m, b) => (m, b, true),
+        };
         m.store &= key.is_some();
         cache_event(if !m.store {
             "not-persistable"
@@ -358,7 +385,7 @@ impl Service {
                 return Err("Image did not decode within preview limits");
             }
         }
-        if m.store {
+        if m.store && (changed || !b.is_empty()) {
             if let Some(k) = key {
                 self.disk_action(generation, |dir| {
                     let _ = disk::write(dir, k, &m, &b, disk::BUDGET);
@@ -435,6 +462,57 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+    #[test]
+    fn redirected_object_revalidates_on_restart_rejects_offline_corrupt_and_withdrawn() {
+        fn asset(_: &Url, _: usize, old: Option<&Meta>) -> WireResult {
+            let mut m = meta("max-age=2592000");
+            m.restricted = true;
+            m.swr = 0;
+            m.fresh = m.stamp;
+            m.object = "a".repeat(64);
+            assert!(old.is_none());
+            Ok(Reply::Body(m, Arc::from(PNG)))
+        }
+        let f = Fixture::new();
+        let u = url();
+        let s = f.service();
+        let t = Ticket::default();
+        s.load(&u, MAX_BYTES as usize, t.clone(), asset).unwrap();
+        drop(s);
+        let s = f.service();
+        assert_eq!(read(&s).object, "a".repeat(64));
+        s.offline.store(true, Ordering::SeqCst);
+        assert!(s.load(&u, MAX_BYTES as usize, t.clone(), missed).is_err());
+        s.offline.store(false, Ordering::SeqCst);
+        let same = |_: &Url, _: usize, old: Option<&Meta>| {
+            let old = old.unwrap();
+            assert_eq!(old.object, "a".repeat(64));
+            Ok(Reply::Same(old.clone()))
+        };
+        assert_eq!(
+            s.load(&u, MAX_BYTES as usize, t.clone(), same)
+                .unwrap()
+                .as_ref(),
+            PNG
+        );
+        let file = fs::read_dir(&s.dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut bytes = fs::read(&file).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(file, bytes).unwrap();
+        s.load(&u, MAX_BYTES as usize, t.clone(), asset).unwrap();
+        assert!(
+            s.load(&u, MAX_BYTES as usize, t, |_, _, _| Err(
+                "Image access withdrawn"
+            ))
+            .is_err()
+        );
+        assert!(disk::read(&s.dir, &disk::key(&u).unwrap()).is_err());
     }
     #[test]
     fn ordinary_negotiated_cdn_image_survives_restart_without_another_request() {

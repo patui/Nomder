@@ -27,6 +27,7 @@ pub(super) struct Meta {
     pub modified: String,
     pub cc: String,
     pub expires: String,
+    pub object: String,
 }
 fn string(h: &HeaderMap, k: &str) -> Option<String> {
     let v = h.get(k)?.to_str().ok()?;
@@ -117,6 +118,7 @@ impl Meta {
             modified: string(h, "last-modified").unwrap_or(old.modified),
             cc,
             expires,
+            object: String::new(),
         }
     }
 }
@@ -236,7 +238,8 @@ pub(super) fn read(dir: &Path, key: &str) -> io::Result<(Meta, Vec<u8>)> {
     let mut lines = std::str::from_utf8(&v[..i])
         .map_err(|_| invalid())?
         .split('\n');
-    if lines.next() != Some("NIMG1") {
+    let version = lines.next();
+    if !matches!(version, Some("NIMG1" | "NIMG2")) {
         return Err(invalid());
     }
     let nums = lines
@@ -266,6 +269,15 @@ pub(super) fn read(dir: &Path, key: &str) -> io::Result<(Meta, Vec<u8>)> {
         modified: field()?,
         cc: field()?,
         expires: field()?,
+        object: if version == Some("NIMG2") {
+            let id = field()?;
+            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid());
+            }
+            id
+        } else {
+            String::new()
+        },
     };
     let sum = lines.next().ok_or_else(invalid)?;
     let bytes = &v[i + 2..];
@@ -299,7 +311,12 @@ pub(super) fn write(dir: &Path, key: &str, m: &Meta, body: &[u8], budget: u64) -
         let mut f = opt.open(&tmp)?;
         write!(
             f,
-            "NIMG1\n{} {} {} {}\n:{}\n:{}\n:{}\n:{}\n{}\n\n",
+            "{}\n{} {} {} {}\n:{}\n:{}\n:{}\n:{}\n{}{}\n\n",
+            if m.object.is_empty() {
+                "NIMG1"
+            } else {
+                "NIMG2"
+            },
             m.stamp,
             m.fresh,
             m.swr,
@@ -308,6 +325,11 @@ pub(super) fn write(dir: &Path, key: &str, m: &Meta, body: &[u8], budget: u64) -
             m.modified,
             m.cc,
             m.expires,
+            if m.object.is_empty() {
+                String::new()
+            } else {
+                format!(":{}\n", m.object)
+            },
             hex(&rune_sha::sha256(body))
         )?;
         f.write_all(body)?;

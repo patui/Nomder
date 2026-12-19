@@ -1,7 +1,10 @@
 //! Automatic HTTPS images for the active Markdown preview. Rune owns the bounded fetch and
 //! decode worker pools; Nomder keeps a bounded in-memory LRU of decoded remote images.
+mod attachment;
 mod disk;
 mod service;
+#[cfg(test)]
+mod swr_ui;
 use reqwest::{
     StatusCode, Url,
     blocking::Client,
@@ -170,7 +173,13 @@ impl RemoteImages {
         let t = ticket.clone();
         let service = self.service.clone();
         self.image_with_ticket(source, cache, ticket, move |u, max| match service {
-            Some(s) => s.load(u, max, t, network),
+            Some(s) => {
+                #[cfg(test)]
+                let f = s.fixture_fetch.get().copied().unwrap_or(network);
+                #[cfg(not(test))]
+                let f = network;
+                s.load(u, max, t, f)
+            }
             None => fetch(u, max),
         })
     }
@@ -208,8 +217,32 @@ impl RemoteImages {
         if self.doc_id != id {
             let now = disk::now();
             let offline = self.enabled(true);
-            self.handles.retain(|_, e| {
+            self.handles.retain(|url, e| {
                 let t = e.ticket.lock().unwrap();
+                if attachment::is_origin(url) {
+                    let Some(m) = t.meta.as_ref() else {
+                        return false;
+                    };
+                    if offline
+                        || !m.store
+                        || m.object.is_empty()
+                        || t.replacement.is_some()
+                        || e.candidate.is_some()
+                        || e.image.frame_count() == 0
+                    {
+                        return false;
+                    }
+                    let m = m.clone();
+                    drop(t);
+                    // A late response from the previous visit cannot reveal an old image or
+                    // attach new metadata to pixels which were never committed in this visit.
+                    let next = Ticket::default();
+                    next.lock().unwrap().meta = Some(m);
+                    e.ticket = next;
+                    e.recheck = true;
+                    e.hidden = true;
+                    return true;
+                }
                 let Some(m) = &t.meta else {
                     return true;
                 };
@@ -434,12 +467,21 @@ fn fetch(url: &Url, max: usize) -> Result<Arc<[u8]>, &'static str> {
     }
 }
 fn network(url: &Url, max: usize, old: Option<&disk::Meta>) -> Result<Reply, &'static str> {
-    static DIRECT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
-    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     if !public_url(url) {
         return Err("Image URL is not public HTTPS");
     }
-    let client = if old.is_some() { &DIRECT } else { &CLIENT }
+    network_impl(url, max, old, attachment::is_origin(url))
+}
+fn network_impl(
+    url: &Url,
+    max: usize,
+    old: Option<&disk::Meta>,
+    attachment: bool,
+) -> Result<Reply, &'static str> {
+    static DIRECT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
+    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
+    let direct = old.is_some() || attachment;
+    let client = if direct { &DIRECT } else { &CLIENT }
         .get_or_init(|| {
             Client::builder()
                 .https_only(true)
@@ -447,7 +489,7 @@ fn network(url: &Url, max: usize, old: Option<&disk::Meta>) -> Result<Reply, &'s
                 .no_proxy()
                 .referer(false)
                 .dns_resolver(Arc::new(PublicDns))
-                .redirect(if old.is_some() {
+                .redirect(if direct {
                     Policy::none()
                 } else {
                     Policy::custom(image_redirect)
@@ -459,6 +501,19 @@ fn network(url: &Url, max: usize, old: Option<&disk::Meta>) -> Result<Reply, &'s
         })
         .as_ref()
         .map_err(|_| "Could not initialize image networking")?;
+    if attachment {
+        let reply = attachment::load(client, url, max, old);
+        if !matches!(reply, Err("Unsupported attachment route")) {
+            return reply;
+        }
+        // Preserve the ordinary safe fetch on new redirects/formats, but don't associate the
+        // resulting representation with an unchecked alias or send its previous validator.
+        let mut fresh = network_impl(url, max, None, false)?;
+        if let Reply::Body(m, _) = &mut fresh {
+            m.store = false
+        }
+        return Ok(fresh);
+    }
     let reply = transfer(client, url, max, old);
     if matches!(reply, Err("Redirect during validation")) {
         network(url, max, None)
@@ -498,6 +553,9 @@ fn transfer(
         }
     }
     let response = request.send().map_err(|_| "Image download failed")?;
+    if matches!(response.status().as_u16(), 401 | 403 | 404 | 410) {
+        return Err("Image access withdrawn");
+    }
     if response.status() == StatusCode::NOT_MODIFIED {
         if old.is_none_or(|m| m.etag.is_empty() && m.modified.is_empty()) {
             return Err("Unexpected validation response");
@@ -749,6 +807,94 @@ mod tests {
         );
     }
 
+    #[test]
+    fn both_open_tabs_and_closed_tab_reuse_same_frame_only_after_successful_attachment_recheck() {
+        use std::sync::atomic::AtomicUsize;
+        static RESTORES: AtomicUsize = AtomicUsize::new(0);
+        static PERMIT: AtomicUsize = AtomicUsize::new(0);
+        fn origin_check(
+            _: &Url,
+            _: usize,
+            old: Option<&disk::Meta>,
+        ) -> Result<Reply, &'static str> {
+            let seq = RESTORES.fetch_add(1, Ordering::SeqCst) + 1;
+            let start = std::time::Instant::now();
+            while PERMIT.load(Ordering::SeqCst) < seq {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Ok(Reply::Same(
+                old.expect("cold body previously persisted").clone(),
+            ))
+        }
+        let dir = std::env::temp_dir().join(format!("nomder-tab-reuse-{}", std::process::id()));
+        let svc = Service::new(dir.join("cache"), dir.join("prefs"));
+        svc.fixture_fetch.set(origin_check).unwrap();
+        let mut remote = RemoteImages {
+            service: Some(svc.clone()),
+            ..Default::default()
+        };
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let u = "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001";
+        let initial = Ticket::default();
+        let t = initial.clone();
+        remote.document(Some(1));
+        remote.begin();
+        remote
+            .image_with_ticket(u, &cache, initial, move |url, cap| {
+                svc.load(url, cap, t, |_, _, _| {
+                    let m = disk::Meta {
+                        store: true,
+                        restricted: true,
+                        stamp: disk::now(),
+                        fresh: disk::now(),
+                        object: "1".repeat(64),
+                        etag: "\"fixture\"".into(),
+                        ..Default::default()
+                    };
+                    Ok(Reply::Body(
+                        m,
+                        Arc::from(include_bytes!("../../../assets/nomder.png").as_slice()),
+                    ))
+                })
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        remote.end();
+        for (seq, next_doc) in [(1, Some(2)), (2, None)] {
+            remote.document(next_doc);
+            remote.begin();
+            remote.end();
+            remote.document(Some(1));
+            remote.begin();
+            assert!(
+                remote
+                    .image_with(u, &cache, |_, _| panic!("unexpected image load"))
+                    .is_none()
+            );
+            let handle_seq = remote.next;
+            PERMIT.store(seq, Ordering::SeqCst);
+            let start = std::time::Instant::now();
+            while !remote.refresh_results(&cache) {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            assert!(
+                remote
+                    .image_with(u, &cache, |_, _| panic!("unexpected image load"))
+                    .unwrap()
+                    .frame_count()
+                    > 0
+            );
+            assert_eq!(
+                remote.next, handle_seq,
+                "304 must not enqueue a replacement decode"
+            );
+            remote.end();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn decoded_images_are_shared_across_tabs_until_explicit_reload() {
         use std::sync::atomic::AtomicUsize;
