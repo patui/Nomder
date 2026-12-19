@@ -22,6 +22,9 @@ fn setup(s: &mut State, wake: rune::Waker) {
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after(Duration::from_secs(1));
     let mut changed = s.math.changed();
+    if changed {
+        s.preview_search.clear();
+    }
     if s.active_doc_mut()
         .is_some_and(|d| d.poll_preview(Instant::now(), tx))
     {

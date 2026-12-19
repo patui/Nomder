@@ -999,3 +999,41 @@ fn windowed_split_scroll_remains_bidirectional_without_echo() {
     }
     assert_eq!(after_preview, offsets(&rt));
 }
+
+#[test]
+fn fifteen_mib_find_reveals_eight_matches_using_f3_and_wraps() {
+    let fixture = Fixture::new();
+    let mut markdown = String::with_capacity(15 << 20);
+    let filler = "Plain paragraph with documentation text, symbols and spacing. ".repeat(24) + "\n\n";
+    for n in 1..=8 {
+        markdown.push_str(&format!("\n\n## P0 target {n}\n\n**verifyfind** at target {n}\n\n"));
+        while markdown.len() + filler.len() < n * (15 << 20) / 8 {
+            markdown.push_str(&filler);
+        }
+    }
+    markdown.extend(std::iter::repeat_n(' ', (15 << 20) - markdown.len()));
+    let mut rt = runtime(&[fixture.file("fifteen.md", &markdown)]);
+    settle(&mut rt);
+    drop(markdown);
+    assert!(rt.state.docs[rt.state.active].large.is_none());
+    assert!(rt.find("vblocks").is_some());
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("verifyfind".into()));
+    settle(&mut rt);
+    expect_text(&rt, "8");
+    for n in (0..8).chain(std::iter::once(0)) {
+        key(&mut rt, Key::Function(3));
+        assert_eq!(rt.state.search_index, Some(n));
+        let mark = format!("md-mark-{n}");
+        for _ in 0..24 {
+            if rt.find(&mark).is_some_and(|(_, y)| (78.0..522.).contains(&y)) {
+                break;
+            }
+            rt.frame(1. / 60.);
+        }
+        assert!(
+            rt.find(&mark).is_some_and(|(_, y)| (78.0..522.).contains(&y)),
+            "F3 should mount the expected visible highlight {mark}"
+        );
+    }
+}

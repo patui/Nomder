@@ -4,10 +4,7 @@ use rune::{
     El, TextEdit, Tx, row, text, text_input,
     tok::{self, type_},
 };
-use rune_kit::{
-    Markdown,
-    markdown::{self, Case},
-};
+use rune_kit::Markdown;
 
 pub(super) fn find_panel(s: &State, count: usize) -> El {
     let t = tok::theme(s.dark);
@@ -79,7 +76,7 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     if !d.mode.preview() || d.literal_page() {
         return;
     }
-    let hits = markdown::find(d.preview_source(), &s.query.text, Case::Insensitive);
+    let hits = s.preview_search.hits(d, &s.query.text);
     let count = hits.len();
     if count == 0 {
         return;
@@ -100,6 +97,9 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         tx.scroll_into_view(mark);
     }
     s.search_index = Some(index);
+    // Selection is navigation state; the highlights already represent every
+    // hit. Let Rune move/mount the target without rebuilding the document.
+    tx.live_only();
 }
 
 pub(super) fn large_reader(s: &State) -> El {

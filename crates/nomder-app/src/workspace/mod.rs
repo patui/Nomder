@@ -2,6 +2,8 @@ mod autosave;
 pub(crate) mod commands;
 mod document;
 mod pinned;
+mod preview_search;
+pub(crate) use preview_search::Hits;
 mod session;
 mod split_scroll;
 mod untitled;
@@ -62,6 +64,7 @@ pub(crate) struct State {
     pub(crate) pending_close: Option<Close>,
     pub(crate) status: String,
     pub(crate) search_index: Option<usize>,
+    pub(crate) preview_search: preview_search::PreviewSearch,
     pub(crate) last_query: String,
     pub(crate) last_check: Instant,
     pub(crate) math: rune_kit::math::Client,
@@ -98,6 +101,7 @@ impl Default for State {
             pending_close: None,
             status: String::new(),
             search_index: None,
+            preview_search: Default::default(),
             last_query: String::new(),
             last_check: Instant::now(),
             math: rune_kit::math::Client::default(),

@@ -7,7 +7,7 @@ description = "A native Markdown workspace"
 
 [dependencies]
 nomder-core = { path = "../nomder-core" }
-rune = { path = "../../deps/rune/crates/rune", features = ["native-file-dialog"] }
+rune = { path = "../../deps/rune/crates/rune", features = ["native-file-dialog", "svg-text"] }
 rune-kit = { path = "../../deps/rune/crates/rune-kit", default-features = false, features = ["markdown", "syntax", "mermaid", "math", "code-editor", "shell-layout", "menu"] }
 
 # Fetch preview images on a worker using the system TLS backend.

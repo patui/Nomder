@@ -20,10 +20,7 @@ use rune::{
     Cx, El, HelpLook, col, el, row, text,
     tok::{self, type_},
 };
-use rune_kit::{
-    Kit, SplitPane,
-    markdown::{self, Case},
-};
+use rune_kit::{Kit, SplitPane};
 use theme::Palette;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -40,13 +37,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let d = s.active_doc();
     let show_find = s.find_open && d.is_some_and(|d| d.mode.preview() && !d.literal_page());
     let hits = if show_find {
-        d.map_or_else(Vec::new, |d| {
-            markdown::find(d.preview_source(), &s.query.text, Case::Insensitive)
-        })
+        d.map(|d| s.preview_search.hits(d, &s.query.text))
     } else {
-        Vec::new()
+        s.preview_search.clear();
+        None
     };
-    let count = hits.len();
+    let count = hits.as_ref().map_or(0, |hits| hits.len());
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
     s.remote_images.borrow_mut().begin_preview(
@@ -56,7 +52,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
     if let Some(d) = d {
         let editor = || editor::pane(s, &k, p.reading);
-        let reading = || preview::pane(s, &k, p.reading, hits);
+        let reading = || preview::pane(s, &k, p.reading, hits.as_deref());
         if s.outline && d.mode.preview() && !d.literal_page() {
             body = body
                 .child(preview::outline(s, p.sidebar))

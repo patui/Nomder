@@ -1,5 +1,5 @@
 use super::{scroll_sync, theme::rgb};
-use crate::workspace::{Document, Mode, State, WINDOWED_PREVIEW_BYTES};
+use crate::workspace::{Document, Hits, Mode, State, WINDOWED_PREVIEW_BYTES};
 use nomder_core::files::linked_image_in;
 use rune::{
     Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, text,
@@ -9,7 +9,7 @@ use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
     markdown::{MarkdownStyle, StreamSourceKey},
 };
-use std::{borrow::Cow, ops::Range, path::Path};
+use std::{borrow::Cow, path::Path};
 
 // Keep the lean existing path for short notes; Rune also requires enough
 // top-level blocks to create a window. Use the same parsed document and styling,
@@ -30,7 +30,7 @@ pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
     })
 }
 
-pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Vec<Vec<Range<usize>>>) -> El {
+pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
     let t = tok::theme(s.dark);
     let d = &s.docs[s.active];
     let style = MarkdownStyle::from_kit(k)
@@ -95,7 +95,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Vec<Vec<Range<us
             .key(d.key())
             .block_keys(keys)
             .windowed(windowed)
-            .highlights(hits)
+            .highlights(hits.into_iter().flat_map(|hits| hits.iter().cloned()))
             .selectable(true)
             .tasks_read_only()
             .scroll_wide(true)
@@ -126,7 +126,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Vec<Vec<Range<us
                 }
                 Some(
                     held.entry(path.clone())
-                        .or_insert_with(|| cache.file_scaled(path, 780.0, 1.0))
+                        .or_insert_with(|| crate::local_images::load(cache, path))
                         .clone(),
                 )
             })
