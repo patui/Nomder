@@ -47,6 +47,13 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert text(preview, "heading-0-0") == "Welcome to Nomder"
     assert node(preview, "select-1") is not None and node(preview, "input") is None
 
+    double_tab = replay("tab-blank-double-click", "TEST_REPORT.md", 1.9, "0.32,0.86,1.9")
+    for frame in (0, 1):
+        prior = elements(tmp / f"tab-blank-double-click.{frame}.json")
+        assert sum(e.get("role") == "tab" for e in prior) == 2
+    assert sum(e.get("role") == "tab" for e in double_tab) == 3
+    assert text(double_tab, "input") == "Works"
+
     chooser = replay("open-files", None, 1.2)
     assert node(chooser, "select-1") and node(chooser, "select-2")
     assert "渲染测试" in text(chooser, "heading-2-0")

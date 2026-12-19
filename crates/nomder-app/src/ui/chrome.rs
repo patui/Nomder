@@ -269,6 +269,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
             .child(
                 row()
                     .key("document-tab-row")
+                    .w_full()
                     .h(44.)
                     .items_center()
                     .children(s.docs.iter().enumerate().map(|(i, d)| {
@@ -417,7 +418,15 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                                 })),
                             id,
                         )
-                    })),
+                    }))
+                    // The blank tail is its own hit target, not an ancestor of the tabs.
+                    .child(
+                        el().key("empty-tab-strip")
+                            .grow(1.)
+                            .min_w(0.)
+                            .h(44.)
+                            .on_double_press(State::new_tab),
+                    ),
             ),
     );
     let context_anchor = tab_context_menu(s, k, overlays);

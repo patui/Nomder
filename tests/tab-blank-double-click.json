@@ -1,0 +1,6 @@
+[
+  {"t":0.08,"type":"tap","key":"empty-tab-strip"},
+  {"t":0.50,"type":"double-click","key":"select-1"},
+  {"t":0.98,"type":"double-click","key":"empty-tab-strip"},
+  {"t":1.42,"type":"type","text":"Works"}
+]
