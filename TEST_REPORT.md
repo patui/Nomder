@@ -1,5 +1,12 @@
 # Nomder 验证报告
 
+## v0.2.16：将 Nomder 图标嵌入 Windows 可执行文件
+
+- MSVC 目标下，Cargo 将多尺寸 ICO 转换并链接到 `nomder.exe`。窗口图标及已有文件关联不变。
+- 使用同一 Cargo 构建脚本链接 Windows ARM64 和 x64 的最小 PE 测试程序，并检验两个文件中全部 6 张内嵌图像与源 ICO 完全一致。实际 Nomder 的 Windows 构建检查通过，Explorer 显示仍待实机确认。
+
+---
+
 ## v0.2.15：重排 Windows 文件关联设置
 
 - 标题、正文与底部对齐，分开显示 Nomder 的「打开方式」注册状态与 Windows 默认应用入口。只展示与当前注册状态相符的操作，不更改已有的注册表处理逻辑。

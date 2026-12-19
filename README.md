@@ -15,7 +15,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 - **窗口和主题**：自绘标题栏随浅色／深色主题切换。重启恢复上次的窗口大小、位置和最大化状态；最小化退出，下次仍正常显示。若原屏幕已经断开，窗口会在可见屏幕重新放置。目前 Wayland 不保存窗口状态，窗口位置由系统决定。右上角关闭与菜单退出都会检查未保存的标签。
 - **菜单**：右上角「⋮」提供打开、新建标签、保存、另存、查找、大纲、从磁盘重新加载、主题切换和退出。标签右键可关闭当前、其他或右侧标签，也可复制路径或在文件管理器中定位；关闭／退出前会保存原文件或草稿；无法安全写入时保留确认提示。
 
-当前为 **v0.2.15 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上复测。
+当前为 **v0.2.16 源码预览**，不是安装包。Windows ARM64 已通过跨目标检查，仍需在 Surface 上复测。
 
 ## 自动保存与恢复
 
@@ -68,6 +68,8 @@ Linux 需要 xkbcommon 和 OpenSSL 开发包，例如 Debian 上的 `libxkbcommo
 bash bootstrap.sh
 ./target/release/nomder Welcome.md
 ```
+
+Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 ICO。可用 `python tests/verify-windows-icon.py target/release/nomder.exe` 检查打包后的图标资源（可选，需 Python）。
 
 ## Windows 文件关联
 
