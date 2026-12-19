@@ -2,7 +2,8 @@ use super::split_scroll::ScrollSync;
 use super::{INTRO, Mode};
 use nomder_core::{
     files::{Disk, MAX_BYTES},
-    outline::{Heading, headings, markdown_index},
+    outline::{Heading, markdown_index},
+    code_copy::CopyIndex,
     disk_pages::{Page, Source},
 };
 use rune::TextEdit;
@@ -87,6 +88,7 @@ pub(crate) struct Document {
     pub(crate) autosave_due: Option<Instant>,
     pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
+    pub(crate) code_copy: CopyIndex,
     pub(crate) blocks: Vec<usize>,
     // Only long split documents need a separate snapshot. Autosave always
     // uses edit.text; all preview offsets refer to this snapshot's revision.
@@ -108,7 +110,7 @@ impl Document {
         modified: Option<SystemTime>,
         len: u64,
     ) -> Self {
-        let (outline, blocks) = markdown_index(&source);
+        let (outline, blocks, code_copy) = markdown_index(&source);
         let mut edit = TextEdit::new(&source);
         edit.set_caret(0);
         Self {
@@ -128,6 +130,7 @@ impl Document {
             autosave_due: None,
             autosave_note: None,
             outline,
+            code_copy,
             blocks,
             preview_text: None,
             preview_revision: 0,
@@ -142,7 +145,7 @@ impl Document {
     }
     pub(crate) fn refresh_markdown(&mut self) {
         self.preview_revision = self.preview_revision.wrapping_add(1);
-        (self.outline, self.blocks) = markdown_index(&self.edit.text);
+        (self.outline, self.blocks, self.code_copy) = markdown_index(&self.edit.text);
         self.scroll_sync.preview = Default::default();
         self.index_dirty = false;
         self.preview_pending = None;
@@ -307,6 +310,8 @@ impl Document {
     }
 
     /// This same proof is needed by both the windowed view and Find.
+    pub(crate) fn preview_identity(&self) -> u64 { self.preview_identity }
+
     pub(crate) fn preview_key(&self) -> Option<StreamSourceKey> {
         let len = self.preview_source().len();
         (self.large.is_none() && len >= WINDOWED_PREVIEW_BYTES && self.blocks.len() > 32)
@@ -321,10 +326,10 @@ impl Document {
 
     pub(crate) fn refresh_page_outline(&mut self) {
         self.preview_revision = self.preview_revision.wrapping_add(1);
-        self.outline = if self.literal_page() {
-            Vec::new()
+        (self.outline, _, self.code_copy) = if self.literal_page() {
+            (Vec::new(), Vec::new(), CopyIndex::default())
         } else {
-            headings(self.preview_source())
+            markdown_index(self.preview_source())
         };
     }
 

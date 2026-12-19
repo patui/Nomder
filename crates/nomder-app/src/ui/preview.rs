@@ -101,7 +101,18 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         } else {
             builder
         };
+        let kit = k.clone();
+        let diff_kit = k.clone();
+        let preview_id = (d.id, d.preview_identity(), d.preview_revision);
+        let copied = s.code_copy.visible(d);
         builder
+            .code_frame(move |card, frame| super::code_copy::frame(
+                card, &kit, preview_id, copied, frame.index, false, frame.source,
+            ))
+            .code_frame_key((preview_id, copied, s.dark))
+            .diff_frame(move |card, frame| super::code_copy::frame(
+                card, &diff_kit, preview_id, copied, frame.index, true, frame.source,
+            ))
             .key(d.key())
             .block_keys(keys)
             .windowed(windowed)

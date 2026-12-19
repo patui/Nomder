@@ -91,6 +91,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if changed {
         s.preview_search.clear();
     }
+    changed |= s.code_copy.poll(tx.clock());
     if s.active_doc_mut()
         .is_some_and(|d| d.poll_preview(Instant::now(), tx))
     {

@@ -1,4 +1,5 @@
 mod chrome;
+pub(crate) mod code_copy;
 mod controls;
 mod editor;
 #[cfg(any(target_os = "windows", test))]

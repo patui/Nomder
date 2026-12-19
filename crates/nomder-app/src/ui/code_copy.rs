@@ -1,0 +1,113 @@
+use crate::workspace::{Document, State};
+use rune::{El, LiveRegion, TxHandler, col, icon};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
+use std::rc::Rc;
+
+#[cfg(test)]
+thread_local! {
+    static FRAME_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn frame_builds() -> usize {
+    FRAME_BUILDS.get()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct FrameId(u64, u64, u64, usize, bool);
+
+impl FrameId {
+    fn matches(self, d: &Document) -> bool {
+        self.0 == d.id && self.1 == d.preview_identity() && self.2 == d.preview_revision
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Confirmation {
+    request: u64,
+    copied: Option<(FrameId, f64)>,
+}
+
+impl Confirmation {
+    pub(crate) fn visible(&self, d: &Document) -> Option<FrameId> {
+        self.copied.map(|(id, _)| id).filter(|id| id.matches(d))
+    }
+
+    pub(crate) fn poll(&mut self, now: f64) -> bool {
+        if self.copied.is_some_and(|(_, due)| now >= due) {
+            self.copied = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(super) fn frame(
+    card: El,
+    k: &Kit,
+    (doc_id, preview_identity, revision): (u64, u64, u64),
+    copied: Option<FrameId>,
+    index: usize,
+    diff: bool,
+    source: &str,
+) -> El {
+    #[cfg(test)]
+    FRAME_BUILDS.set(FRAME_BUILDS.get() + 1);
+    let id = FrameId(doc_id, preview_identity, revision, index, diff);
+    let source = Rc::<str>::from(source);
+    let copied = copied == Some(id);
+    let kind = if diff { "diff" } else { "code" };
+    let button = if copied {
+        IconButton::from_el(icon(k.glyph.check, 14.).color(k.c.success.icon))
+    } else {
+        IconButton::new(k.glyph.copy)
+    };
+    let label = if copied { "Copied" } else { "Copy code" };
+    let button = button.on_press(TxHandler::new(move |s: &mut State, tx| {
+        let Some(d) = s.active_doc().filter(|d| id.matches(d)) else {
+            tx.live_only();
+            return;
+        };
+        let payload = d.code_copy.payload(d.preview_source(), index, diff, &source);
+        let request = s.code_copy.request.wrapping_add(1);
+        s.code_copy.request = request;
+        tx.copy_then(payload, move |s: &mut State, result, tx| {
+            if s.code_copy.request != request || !s.active_doc().is_some_and(|d| id.matches(d)) {
+                tx.live_only();
+                return;
+            }
+            if result.is_ok() {
+                let due = tx.clock() + 1.25;
+                s.code_copy.copied = Some((id, due));
+                tx.wake_at(due);
+                tx.announce("Copied", LiveRegion::Polite);
+            } else {
+                s.status = "Could not copy code to the clipboard.".into();
+            }
+        });
+        tx.live_only();
+    }))
+    .variant(IconButtonVariant::GhostMuted)
+    .press_on_return(true)
+    .label(label)
+    .help(label)
+    .control_size(ControlSize::Small)
+    .side(20.)
+    .build(k)
+    .key(format!("copy-{kind}-{doc_id}-{index}"))
+    .keeps_text_selection()
+    .group_opacity(if copied { 1. } else { 0. }, 1.)
+    .absolute(0., 3.);
+
+    // The persistent gutter sits beside the code rather than covering a
+    // selectable glyph or the inner horizontal scroller. Hover changes only
+    // the native group's paint, not the document or virtual subtree.
+    col()
+        .key(format!("copy-frame-{kind}-{doc_id}-{index}"))
+        .w_full()
+        .pl(23.)
+        .hover_group()
+        .child(card)
+        .child(button)
+}

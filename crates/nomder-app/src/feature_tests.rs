@@ -1272,3 +1272,121 @@ fn windowed_find_matches_ordinary_rendered_search_for_math_fences_and_tables() {
         );
     }
 }
+
+#[test]
+fn preview_code_copy_pointer_keyboard_and_confirmation_are_block_local() {
+    let f = Fixture::new();
+    let p = f.file("code.md", "# Copy example\r\n\r\n\x60\x60\x60rust\r\n    first();\r\n\r\n    second();\r\n\x60\x60\x60\r\n\r\n\x60\x60\x60diff\r\n+third\r\n\x60\x60\x60");
+    let other = f.file("other.md", "\x60\x60\x60\nother\n\x60\x60\x60");
+    let mut rt = runtime(&[p, other]);
+    rt.click("select-1");
+    settle(&mut rt);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let k = "copy-code-1-0";
+    let diff = "copy-diff-1-0";
+    assert_eq!(rt.elements().into_iter().filter(|e| {
+        e.key.as_deref().is_some_and(|key| key.starts_with("copy-code-") || key.starts_with("copy-diff-"))
+    }).count(), 2, "heading/prose must not get a code button");
+    let surface = "copy-frame-code-1-0";
+    let rect = rt.presented(surface).unwrap().0;
+    let (_, hidden) = rt.presented(k).unwrap();
+    assert!(hidden < 0.1, "resting copy button was painted: {hidden}");
+    rt.pointer_move(rect[0] + 38., rect[1] + 10.);
+    settle(&mut rt);
+    assert_eq!(rt.presented(surface).unwrap().0, rect, "hover must not reflow");
+    assert!(rt.presented(k).unwrap().1 > 0.9, "hover should paint the copy button");
+    rt.click(k);
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "    first();\r\n\r\n    second();\r\n");
+    assert!(rt.find_by_role("button", "Copied").is_ok());
+    assert!(rt.find_by_role("button", "Copy code").is_ok(), "diff remains idle");
+
+    // Focusing the native button is possible even when the mouse is elsewhere.
+    rt.pointer_move(900., 50.);
+    rt.update(|_, tx| tx.focus(diff, true));
+    settle(&mut rt);
+    assert!(rt.presented(diff).unwrap().1 > 0.9);
+    key(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "+third\r\n");
+
+    rt.click("select-2");
+    settle(&mut rt);
+    assert!(rt.find_by_role("button", "Copied").is_err());
+    assert!(rt.find("copy-code-2-0").is_some());
+    rt.click("mode-split");
+    settle(&mut rt);
+    let frame = "copy-frame-code-2-0";
+    let p = rt.presented(frame).unwrap().0;
+    rt.pointer_move(p[0] + 30., p[1] + 9.);
+    settle(&mut rt);
+    rt.click("copy-code-2-0");
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "other\n");
+    for _ in 0..7 { settle(&mut rt); }
+    assert!(rt.find_by_role("button", "Copied").is_err());
+    assert!(rt.find("input").is_some());
+}
+
+#[test]
+fn windowed_code_copy_uses_global_frame_identity_after_find_mounts_tail() {
+    let f = Fixture::new();
+    let mut source = String::from("\x60\x60\x60txt\nonly first\n\x60\x60\x60\n\n");
+    for i in 0..640 {
+        source.push_str(&format!("## Section {i}\n\n{}\n\n", "body content ".repeat(12)));
+    }
+    source.push_str("\x60\x60\x60txt\n  copied-omega-visible\n\n  exact tail\n\x60\x60\x60\n");
+    let mut rt = runtime(&[f.file("long-code.md", &source)]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    settle(&mut rt);
+    assert!(rt.find("vblocks").is_some());
+    assert!(rt.find("copy-code-1-1").is_none());
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("copied-omega-visible".into()));
+    settle(&mut rt);
+    rt.click("next");
+    for _ in 0..5 { settle(&mut rt); }
+    assert!(rt.find("copy-frame-code-1-1").is_some());
+    let p = rt.presented("copy-frame-code-1-1").unwrap().0;
+    // A toolkit hover can commit its chrome independently. It must not
+    // recreate the Markdown code-frame bodies in the virtual preview.
+    let previous = crate::ui::code_copy::frame_builds();
+    rt.pointer_move(p[0] + 32., p[1] + 8.);
+    settle(&mut rt);
+    assert_eq!(crate::ui::code_copy::frame_builds(), previous, "a copy hover must not rebuild code frames");
+    assert!(rt.presented("copy-code-1-1").unwrap().1 > 0.9);
+    rt.click("copy-code-1-1");
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "  copied-omega-visible\n\n  exact tail\n");
+}
+
+#[test]
+fn hovering_copy_button_and_pressing_it_preserve_existing_preview_selection() {
+    let f = Fixture::new();
+    let source = "\x60\x60\x60txt\nalpha bravo charlie delta\nmore code\n\x60\x60\x60\n";
+    let mut rt = runtime(&[f.file("selection-code.md", source)]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    settle(&mut rt);
+    let code = rt.elements().into_iter().find(|e| {
+        e.text.as_deref().is_some_and(|t| t.contains("alpha bravo charlie delta"))
+    }).unwrap();
+    let (x,y) = (code.rect[0]+1.,code.rect[1]+6.);
+    rt.pointer_down(x,y);
+    rt.pointer_move(x+41.,y);
+    rt.pointer_up(x+41.,y);
+    settle(&mut rt);
+    chord(&mut rt,'c',false);
+    let selected = board.content().expect("preview selection").text().to_string();
+    assert!(!selected.is_empty() && selected != "alpha bravo charlie delta\nmore code\n");
+    let p = rt.presented("copy-frame-code-1-0").unwrap().0;
+    rt.pointer_move(p[0]+42.,p[1]+9.);
+    settle(&mut rt);
+    rt.click("copy-code-1-0");
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(),"alpha bravo charlie delta\nmore code\n");
+    chord(&mut rt,'c',false);
+    assert_eq!(board.content().unwrap().text(),selected,"copy icon must not discard the existing selection");
+}

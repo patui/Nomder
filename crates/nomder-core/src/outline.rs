@@ -1,3 +1,4 @@
+use crate::code_copy::CopyIndex;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8,26 +9,28 @@ pub struct Heading {
 }
 
 pub fn headings(source: &str) -> Vec<Heading> {
-    index(source, true, false).0
+    index(source, true, false, false).0
 }
 
 /// Source line starts for rendered top-level blocks. The preview renderer may
 /// decline a key when its Markdown dialect disagrees; callers skip those anchors.
 pub fn block_starts(source: &str) -> Vec<usize> {
-    index(source, false, true).1
+    index(source, false, true, false).1
 }
 
 /// Build heading and top-level navigation offsets in the same parser pass.
-pub fn markdown_index(source: &str) -> (Vec<Heading>, Vec<usize>) {
-    index(source, true, true)
+pub fn markdown_index(source: &str) -> (Vec<Heading>, Vec<usize>, CopyIndex) {
+    index(source, true, true, true)
 }
 
-fn index(source: &str, collect_headings: bool, collect_starts: bool) -> (Vec<Heading>, Vec<usize>) {
+fn index(source: &str, collect_headings: bool, collect_starts: bool, collect_code: bool) -> (Vec<Heading>, Vec<usize>, CopyIndex) {
+    let mut copy = CopyIndex::default();
     let mut out = Vec::new();
     let mut starts = Vec::new();
     let mut depth = 0usize;
     let mut current: Option<Heading> = None;
     for (event, span) in Parser::new_ext(source, Options::all()).into_offset_iter() {
+        if collect_code { copy.observe(source, &event, &span); }
         if collect_starts && depth == 0 && matches!(&event, Event::Start(_) | Event::Rule) {
             let start = source.as_bytes()[..span.start]
                 .iter()
@@ -73,7 +76,7 @@ fn index(source: &str, collect_headings: bool, collect_starts: bool) -> (Vec<Hea
             _ => {}
         }
     }
-    (out, starts)
+    (out, starts, copy)
 }
 
 #[cfg(test)]
@@ -88,7 +91,7 @@ mod tests {
             "| A |\r\n| - |\r\n| B |\r\n\r\n",
             "```text\r\n# Not a heading\r\n```\r\n",
         );
-        let (h, b) = markdown_index(src);
+        let (h, b, _) = markdown_index(src);
         assert_eq!(
             h,
             vec![Heading {
