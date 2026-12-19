@@ -1,5 +1,5 @@
 //! Automatic HTTPS images for the active Markdown preview. Rune owns the bounded fetch and
-//! decode worker pools; a render pass only queues work and holds handles for that preview.
+//! decode worker pools; Nomder keeps a bounded in-memory LRU of decoded remote images.
 use reqwest::{
     StatusCode, Url,
     blocking::Client,
@@ -12,11 +12,16 @@ use std::{
     collections::{HashMap, HashSet},
     io::{self, Read},
     net::IpAddr,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 const MAX_IMAGES: usize = 64;
+const CACHE_ENTRIES: usize = 96;
+const CACHE_DECODED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_URL: usize = 4096;
 const LIMITS: ImageLimits = ImageLimits::new()
@@ -29,22 +34,66 @@ const LIMITS: ImageLimits = ImageLimits::new()
     .with_max_source_alloc(96_000_000)
     .with_first_frame_only(true);
 
+struct Entry {
+    image: Image,
+    last_used: u64,
+    wanted: Arc<AtomicBool>,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.wanted.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RemoteImages {
-    handles: HashMap<Url, Image>,
+    handles: HashMap<Url, Entry>,
     seen: HashSet<Url>,
     next: u64,
+    pass: u64,
 }
 
 impl RemoteImages {
     pub(crate) fn begin(&mut self) {
         self.seen.clear();
+        self.pass += 1;
     }
 
     pub(crate) fn end(&mut self) {
-        // Dropping the last handle also makes Rune skip queued work for unseen images.
-        self.handles.retain(|url, _| self.seen.contains(url));
-        self.seen.clear();
+        self.prune(CACHE_ENTRIES, CACHE_DECODED_BYTES);
+    }
+
+    fn prune(&mut self, max_entries: usize, max_decoded_bytes: usize) {
+        // Don't keep failed or pending off-screen work. Dropping also prevents
+        // queued requests from starting even if the previous render still owns a clone.
+        self.handles
+            .retain(|url, entry| self.seen.contains(url) || entry.image.frame_count() != 0);
+
+        let mut decoded_bytes = 0usize;
+        let mut inactive = Vec::new();
+        for (url, entry) in &self.handles {
+            let bytes = entry.image.decoded_bytes();
+            decoded_bytes = decoded_bytes.saturating_add(bytes);
+            if !self.seen.contains(url) {
+                inactive.push((entry.last_used, url.clone(), bytes));
+            }
+        }
+        if self.handles.len() <= max_entries && decoded_bytes <= max_decoded_bytes {
+            return;
+        }
+
+        // The 64 entries of the visible preview are never evicted mid-view.
+        // On busy pages with >64 MiB of visible images, keep no inactive pixels.
+        inactive
+            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.as_str().cmp(b.1.as_str())));
+        for (_, url, bytes) in inactive {
+            if self.handles.len() <= max_entries && decoded_bytes <= max_decoded_bytes {
+                break;
+            }
+            self.handles.remove(&url);
+            decoded_bytes = decoded_bytes.saturating_sub(bytes);
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -53,9 +102,13 @@ impl RemoteImages {
     }
 
     pub(crate) fn ready_count(&self) -> usize {
-        self.handles
-            .values()
-            .filter(|image| image.is_ready())
+        self.seen
+            .iter()
+            .filter(|url| {
+                self.handles
+                    .get(*url)
+                    .is_some_and(|entry| entry.image.is_ready())
+            })
             .count()
     }
 
@@ -81,8 +134,9 @@ impl RemoteImages {
             return None;
         }
         self.seen.insert(url.clone());
-        if let Some(img) = self.handles.get(&url) {
-            return Some(img.clone());
+        if let Some(entry) = self.handles.get_mut(&url) {
+            entry.last_used = self.pass;
+            return Some(entry.image.clone());
         }
         // Scoped to this ImageCache and namespaced away from local content-addressed handles.
         self.next += 1;
@@ -90,10 +144,30 @@ impl RemoteImages {
         key[..16].copy_from_slice(b"nomder-remote-v1");
         key[16..24].copy_from_slice(&self.next.to_le_bytes());
         let request = url.clone();
+        let wanted = Arc::new(AtomicBool::new(true));
+        let request_wanted = wanted.clone();
         let img = cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |max| {
-            fetcher(&request, max).map_err(|err| ImageError(err.into()))
+            if !request_wanted.load(Ordering::Acquire) {
+                return Err(ImageError(
+                    "Remote image request is no longer visible".into(),
+                ));
+            }
+            let bytes = fetcher(&request, max).map_err(|err| ImageError(err.into()))?;
+            if !request_wanted.load(Ordering::Acquire) {
+                return Err(ImageError(
+                    "Remote image request is no longer visible".into(),
+                ));
+            }
+            Ok(bytes)
         });
-        self.handles.insert(url, img.clone());
+        self.handles.insert(
+            url,
+            Entry {
+                image: img.clone(),
+                last_used: self.pass,
+                wanted,
+            },
+        );
         Some(img)
     }
 }
@@ -373,6 +447,126 @@ mod tests {
         remote.begin();
         remote.end();
         assert_eq!(remote.ready_count(), 0);
+    }
+
+    fn fixture_image(_: &Url, _: usize) -> Result<Arc<[u8]>, &'static str> {
+        Ok(Arc::from(
+            include_bytes!("../../../assets/nomder.png").as_slice(),
+        ))
+    }
+
+    #[test]
+    fn decoded_images_are_shared_across_tabs_until_explicit_reload() {
+        use std::sync::atomic::AtomicUsize;
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let mut remote = RemoteImages::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut paint = |source| {
+            remote.begin();
+            let calls = calls.clone();
+            let image = remote
+                .image_with(source, &cache, move |url, max| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    fixture_image(url, max)
+                })
+                .unwrap();
+            assert!(image.wait().is_ok());
+            remote.end();
+            assert_eq!(remote.ready_count(), 1);
+        };
+        paint("https://images.example.org/a.png");
+        paint("https://images.example.org/b.png");
+        paint("https://images.example.org/a.png#same-url");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        remote.clear();
+        remote.begin();
+        let counter = calls.clone();
+        assert!(
+            remote
+                .image_with(
+                    "https://images.example.org/a.png",
+                    &cache,
+                    move |url, max| {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        fixture_image(url, max)
+                    }
+                )
+                .unwrap()
+                .wait()
+                .is_ok()
+        );
+        remote.end();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn remote_cache_evicts_oldest_inactive_images_and_drops_failures() {
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let mut remote = RemoteImages::default();
+        let paths = [
+            "https://images.example.org/a.png",
+            "https://images.example.org/b.png",
+            "https://images.example.org/c.png",
+        ];
+        for path in paths {
+            remote.begin();
+            assert!(
+                remote
+                    .image_with(path, &cache, fixture_image)
+                    .unwrap()
+                    .wait()
+                    .is_ok()
+            );
+            remote.end();
+        }
+        remote.begin();
+        let a = remote.image_with(paths[0], &cache, fixture_image).unwrap();
+        assert!(a.is_ready());
+        let bad = "https://images.example.org/error.png";
+        assert!(
+            remote
+                .image_with(bad, &cache, |_, _| Err("not found"))
+                .unwrap()
+                .wait()
+                .is_err()
+        );
+        remote.end();
+
+        // No tab is displaying these URLs: only the most recent successful images stay.
+        remote.begin();
+        remote.prune(2, usize::MAX);
+        assert_eq!(remote.ready_count(), 0);
+        assert!(!remote.handles.contains_key(&Url::parse(bad).unwrap()));
+        assert!(!remote.handles.contains_key(&Url::parse(paths[1]).unwrap()));
+        assert!(remote.handles.contains_key(&Url::parse(paths[2]).unwrap()));
+        remote.prune(2, a.decoded_bytes());
+        assert_eq!(remote.handles.len(), 1);
+        assert!(remote.handles.contains_key(&Url::parse(paths[0]).unwrap()));
+    }
+
+    #[test]
+    fn switching_away_releases_pending_requests_even_with_a_render_clone() {
+        use std::sync::mpsc;
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let mut remote = RemoteImages::default();
+        let (started, seen_start) = mpsc::channel();
+        let (proceed, release) = mpsc::channel();
+        let url = "https://images.example.org/slow.png";
+        remote.begin();
+        let previous_render = remote
+            .image_with(url, &cache, move |u, max| {
+                started.send(()).unwrap();
+                release.recv_timeout(Duration::from_secs(3)).unwrap();
+                fixture_image(u, max)
+            })
+            .unwrap();
+        remote.end();
+        seen_start.recv_timeout(Duration::from_secs(3)).unwrap();
+        remote.begin();
+        remote.end();
+        assert!(remote.handles.is_empty());
+        proceed.send(()).unwrap();
+        assert!(previous_render.wait().is_err());
     }
 
     #[test]

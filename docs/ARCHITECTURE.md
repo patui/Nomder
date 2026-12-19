@@ -63,7 +63,8 @@ tested independently via `cargo test -p nomder-core --locked`.
   HTTPS transport in `remote_images.rs`. It accepts only public 443 destinations,
   filters resolved socket addresses, disables proxies, cookies and Referer, checks
   each redirect, and applies download/decode caps on Rune's separate worker pools.
-  There is no persistent network image cache or document rewrite.
+  Decoded images can be reused across tabs through a bounded process-memory cache.
+  There is no disk image cache or document rewrite.
 - Automated tests cover both file rules and the shipped UI entry point.
   Headless tests do not stand in for native ARM64, Windows filename/IME,
   OS toolkit integration, or real large-file performance tests.
