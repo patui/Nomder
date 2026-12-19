@@ -88,6 +88,7 @@ impl Snapshot {
 pub struct Session {
     file: Option<PathBuf>,
     last: Snapshot,
+    has_saved_snapshot: bool,
 }
 
 impl Session {
@@ -106,12 +107,17 @@ impl Session {
                 .read_to_end(&mut bytes)
                 .ok()?;
             decode(&bytes)
-        })()
-        .unwrap_or_default();
+        })();
         Self {
             file: Some(file),
-            last,
+            has_saved_snapshot: last.is_some(),
+            last: last.unwrap_or_default(),
         }
+    }
+
+    /// No session (first launch or unreadable state) differs from a saved empty workspace.
+    pub fn has_saved_snapshot(&self) -> bool {
+        self.has_saved_snapshot
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -122,7 +128,7 @@ impl Session {
         let Some(file) = &self.file else {
             return Ok(());
         };
-        if self.last == snapshot {
+        if self.has_saved_snapshot && self.last == snapshot {
             return Ok(());
         }
         let parent = file.parent().ok_or("Missing session directory")?;
@@ -154,6 +160,7 @@ impl Session {
         }
         replace(file, &data, false, || Ok(()))?;
         self.last = snapshot;
+        self.has_saved_snapshot = true;
         Ok(())
     }
 }
@@ -250,6 +257,19 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_first_open_tab_can_record_an_initial_empty_session() {
+        let dir = std::env::temp_dir().join(format!("nomder-initial-empty-{}", std::process::id()));
+        let file = dir.join("open-tabs");
+        let mut store = Session::load(file.clone());
+        assert!(!store.has_saved_snapshot());
+        store.save(Snapshot::default()).unwrap();
+        let restored = Session::load(file);
+        assert!(restored.has_saved_snapshot());
+        assert!(restored.snapshot().tabs().is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn named_tab_order_selection_and_explicit_empty_session_roundtrip() {

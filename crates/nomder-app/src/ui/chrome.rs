@@ -102,7 +102,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 f(s, tx);
             })
     }
-    let d = &s.docs[s.active];
+    let d = s.active_doc();
     let modifier = if cfg!(target_os = "macos") {
         "⌘"
     } else {
@@ -134,28 +134,28 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .item(action("new", "New Tab", State::new_tab).shortcut(format!("{modifier}N")))
         .item(
             action("save", "Save", |s, tx| s.save(tx, false))
-                .disabled(!d.dirty())
+                .disabled(d.is_none_or(|d| !d.dirty()))
                 .shortcut(format!("{modifier}S")),
         )
         .item(
             action("save-as", "Save As…", |s, tx| s.save(tx, true))
-                .disabled(d.large.is_some())
+                .disabled(d.is_none_or(|d| d.large.is_some()))
                 .shortcut(format!("{modifier}Shift+S")),
         )
         .separator()
         .item(
             action("show-find", "Find…", reveal_find)
-                .disabled(d.literal_page())
+                .disabled(d.is_none_or(|d| d.literal_page()))
                 .shortcut(format!("{modifier}F")),
         )
         .item(
             action("outline", "Show Outline", |s, tx| {
                 s.outline = !s.outline;
-                if s.outline && !s.docs[s.active].mode.preview() {
+                if s.outline && s.active_doc().is_some_and(|d| !d.mode.preview()) {
                     s.set_mode(Mode::Split, tx);
                 }
             })
-            .disabled(d.literal_page())
+            .disabled(d.is_none_or(|d| d.literal_page()))
             .checked(s.outline),
         )
         .item(
@@ -163,7 +163,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 s.refresh(true);
             })
             .shortcut(format!("{modifier}R"))
-            .disabled(d.path.is_none() || d.dirty()),
+            .disabled(d.is_none_or(|d| d.path.is_none() || d.dirty())),
         )
         .item(action(
             "theme",
@@ -262,7 +262,7 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
 
 pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -> El {
     let t = tok::theme(s.dark);
-    let d = &s.docs[s.active];
+    let d = s.active_doc();
     let chrome = p.chrome;
     let divider = p.divider;
     let top = p.top;
@@ -453,11 +453,11 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                 "Editor only",
                 &EDIT_ICON,
                 chrome,
-                d.mode == Mode::Editor,
+                d.is_some_and(|d| d.mode == Mode::Editor),
                 s.dark,
                 |s, tx| s.set_mode(Mode::Editor, tx),
             )
-            .disabled(d.large.is_some()),
+            .disabled(d.is_none_or(|d| d.large.is_some())),
         )
         .child(
             icon_button(
@@ -465,21 +465,24 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                 "Editor and Preview",
                 &SPLIT_ICON,
                 chrome,
-                d.mode == Mode::Split,
+                d.is_some_and(|d| d.mode == Mode::Split),
                 s.dark,
                 |s, tx| s.set_mode(Mode::Split, tx),
             )
-            .disabled(d.large.is_some()),
+            .disabled(d.is_none_or(|d| d.large.is_some())),
         )
-        .child(icon_button(
-            "mode-preview",
-            "Preview only",
-            &PREVIEW_ICON,
-            chrome,
-            d.mode == Mode::Preview,
-            s.dark,
-            |s, tx| s.set_mode(Mode::Preview, tx),
-        ))
+        .child(
+            icon_button(
+                "mode-preview",
+                "Preview only",
+                &PREVIEW_ICON,
+                chrome,
+                d.is_some_and(|d| d.mode == Mode::Preview),
+                s.dark,
+                |s, tx| s.set_mode(Mode::Preview, tx),
+            )
+            .disabled(d.is_none()),
+        )
         .child(el().w(1.).h(21.).fill(divider))
         .child(more_menu(s, k, chrome, overlays))
         .child(recent::popup(s, k, overlays));

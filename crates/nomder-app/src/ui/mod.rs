@@ -37,44 +37,76 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let p = Palette::new(s.dark);
     let reading_bg = p.reading;
     let divider = p.divider;
-    let d = &s.docs[s.active];
-    let hits = if s.find_open && d.mode.preview() && !d.literal_page() {
-        markdown::find(d.preview_source(), &s.query.text, Case::Insensitive)
+    let d = s.active_doc();
+    let show_find = s.find_open && d.is_some_and(|d| d.mode.preview() && !d.literal_page());
+    let hits = if show_find {
+        d.map_or_else(Vec::new, |d| {
+            markdown::find(d.preview_source(), &s.query.text, Case::Insensitive)
+        })
     } else {
         Vec::new()
     };
     let count = hits.len();
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
-    s.remote_images
-        .borrow_mut()
-        .begin_preview((d.mode.preview() && preview::windowed(d)).then_some(d.id));
-    let editor = || editor::pane(s, &k, p.reading);
-    let reading = || preview::pane(s, &k, p.reading, hits);
+    s.remote_images.borrow_mut().begin_preview(
+        d.filter(|d| d.mode.preview() && preview::windowed(d))
+            .map(|d| d.id),
+    );
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
-    if s.outline && d.mode.preview() && !d.literal_page() {
-        body = body
-            .child(preview::outline(s, p.sidebar))
-            .child(el().w(1.).h_full().fill(divider));
+    if let Some(d) = d {
+        let editor = || editor::pane(s, &k, p.reading);
+        let reading = || preview::pane(s, &k, p.reading, hits);
+        if s.outline && d.mode.preview() && !d.literal_page() {
+            body = body
+                .child(preview::outline(s, p.sidebar))
+                .child(el().w(1.).h_full().fill(divider));
+        }
+        let id = d.id;
+        body = body.child(match d.mode {
+            Mode::Editor => editor(),
+            Mode::Preview => reading(),
+            Mode::Split => SplitPane::horizontal(d.split, editor(), reading())
+                .key(format!("split-{id}"))
+                .min_sizes(160., 160.)
+                .divider_color(divider)
+                .on_change(move |s: &mut State, ratio| {
+                    if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
+                        d.split = ratio;
+                    }
+                })
+                .build(&k)
+                .grow(1.)
+                .h_full()
+                .min_w(0.),
+        });
+    } else {
+        body = body.child(
+            col()
+                .key("empty-workspace")
+                .grow(1.)
+                .h_full()
+                .items_center()
+                .justify_center()
+                .gap(12.)
+                .child(
+                    text("No open files")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                )
+                .child(
+                    row()
+                        .gap(8.)
+                        .child(button(
+                            "empty-open",
+                            "Open…",
+                            s.dark,
+                            crate::workspace::commands::open_dialog,
+                        ))
+                        .child(button("empty-new", "New Tab", s.dark, State::new_tab)),
+                ),
+        );
     }
-    let id = d.id;
-    body = body.child(match d.mode {
-        Mode::Editor => editor(),
-        Mode::Preview => reading(),
-        Mode::Split => SplitPane::horizontal(d.split, editor(), reading())
-            .key(format!("split-{id}"))
-            .min_sizes(160., 160.)
-            .divider_color(divider)
-            .on_change(move |s: &mut State, ratio| {
-                if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
-                    d.split = ratio;
-                }
-            })
-            .build(&k)
-            .grow(1.)
-            .h_full()
-            .min_w(0.),
-    });
     s.remote_images.borrow_mut().end();
     let mut root = col()
         .w_full()
@@ -83,10 +115,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(window::titlebar(s, cx, &p))
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
-    if d.large.is_some() {
+    if d.is_some_and(|d| d.large.is_some()) {
         root = root.child(panels::large_reader(s));
     }
-    if s.find_open && d.mode.preview() && !d.literal_page() {
+    if show_find {
         root = root.child(panels::find_panel(s, count).key("find-panel"));
     }
     if let Some(action) = s.pending_close {
@@ -136,11 +168,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(hint)
     } else if !s.status.is_empty() {
         Some(s.status.as_str())
-    } else if let Some(note) = &d.autosave_note {
-        Some(note.as_str())
-    } else if d.disk_changed && !d.dirty() {
+    } else if let Some(note) = d.and_then(|d| d.autosave_note.as_deref()) {
+        Some(note)
+    } else if d.is_some_and(|d| d.disk_changed && !d.dirty()) {
         Some("Could not reload this file. The last loaded copy is still shown.")
-    } else if d.disk_changed {
+    } else if d.is_some_and(|d| d.disk_changed) {
         Some("File changed on disk. Your edits are kept. Use Save As to save a copy.")
     } else {
         None
@@ -163,7 +195,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let root = root.on_drop_files(|s: &mut State, files, tx| {
         s.open(files);
-        tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
+        s.reveal_active_tab(tx);
     });
     #[cfg(any(target_os = "windows", test))]
     file_associations::dialog(s, &k, &mut overlays);

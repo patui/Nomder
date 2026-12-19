@@ -62,18 +62,20 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
 
 pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     s.menu = false;
-    if s.docs[s.active].literal_page() {
+    let Some(d) = s.active_doc() else { return };
+    if d.literal_page() {
         s.status = "Find is unavailable for this raw-text page.".into();
         return;
     }
+    let needs_preview = !d.mode.preview();
     s.find_open = true;
-    if !s.docs[s.active].mode.preview() {
+    if needs_preview {
         s.set_mode(Mode::Split, tx);
     }
     tx.focus("find", true);
 }
 pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
-    let d = &s.docs[s.active];
+    let Some(d) = s.active_doc() else { return };
     if !d.mode.preview() || d.literal_page() {
         return;
     }
@@ -88,7 +90,6 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         (Some(current), true) => (current % count + 1) % count,
         (Some(current), false) => (current % count + count - 1) % count,
     };
-    s.search_index = Some(index);
     let mark = Markdown::highlight_key(index);
     if super::preview::windowed(d)
         && let Some(range) = hits[index].first()
@@ -98,6 +99,7 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     } else {
         tx.scroll_into_view(mark);
     }
+    s.search_index = Some(index);
 }
 
 pub(super) fn large_reader(s: &State) -> El {
@@ -148,7 +150,9 @@ pub(super) fn large_reader(s: &State) -> El {
                 .color(t.text)
                 .fill(t.bg)
                 .radius(4.)
-                .on_edit_opt(|s: &mut State| s.docs[s.active].large.as_mut().map(|r| &mut r.jump))
+                .on_edit_opt(|s: &mut State| {
+                    s.active_doc_mut()?.large.as_mut().map(|r| &mut r.jump)
+                })
                 .on_input_key(|s: &mut State, ev, tx| {
                     if ev.key == rune::Key::Enter {
                         s.go_to_page(None, tx);

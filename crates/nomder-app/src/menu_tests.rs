@@ -614,3 +614,64 @@ fn file_association_dialog_has_aligned_gutters_and_separate_footer() {
     }
     assert_ne!(fills[0], fills[1], "dialog should follow the app theme");
 }
+
+#[test]
+fn closing_first_run_welcome_survives_restart_even_without_opening_a_file() {
+    let fixture = Fixture::new();
+    let session_path = fixture.0.join("session");
+    let mut rt = runtime(&[]);
+    rt.state.session = nomder_core::session::Session::load(session_path.clone());
+    rt.state.persist_session();
+    assert!(
+        !session_path.exists(),
+        "untouched Welcome remains first-run"
+    );
+    assert_eq!(open_ids(&rt), [0]);
+    rt.click("close-0");
+    settle(&mut rt);
+    assert!(rt.find("empty-workspace").is_some());
+    assert!(rt.state.docs.is_empty());
+    assert!(
+        session_path.is_file(),
+        "closing Welcome persisted an empty session"
+    );
+
+    let mut restarted = State {
+        session: nomder_core::session::Session::load(session_path),
+        ..State::default()
+    };
+    restarted.restore_session();
+    assert!(restarted.docs.is_empty());
+}
+
+#[test]
+fn last_named_tab_closes_and_empty_workspace_can_open_files_again() {
+    let fixture = Fixture::new();
+    let source = fixture.file("note.md", "# Real document");
+    let mut rt = runtime(std::slice::from_ref(&source));
+    rt.state.session = nomder_core::session::Session::load(fixture.0.join("session"));
+    rt.state.close(0);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [1]);
+    middle_click(&mut rt, "select-1");
+    settle(&mut rt);
+    assert!(rt.find("empty-workspace").is_some());
+    assert!(rt.state.docs.is_empty());
+
+    rt.update(|s, tx| {
+        // Inputs guarded by the workspace may still arrive from keyboard shortcuts.
+        s.cycle_tab(true, tx);
+        s.request_close(0);
+        s.save(tx, true);
+        s.set_mode(Mode::Split, tx);
+        s.go_to_page(Some(1), tx);
+        crate::ui::panels::reveal_find(s, tx);
+    });
+    assert!(!rt.state.find_open);
+    assert!(rt.file_dialog().is_none());
+
+    rt.drop_files(vec![source.clone()], Some((400., 220.)));
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [2]);
+    assert_eq!(active_path(&rt), Some(source.as_path()));
+}

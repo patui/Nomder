@@ -110,6 +110,20 @@ impl Default for State {
     }
 }
 impl State {
+    pub(crate) fn active_doc(&self) -> Option<&Document> {
+        self.docs.get(self.active)
+    }
+
+    pub(crate) fn active_doc_mut(&mut self) -> Option<&mut Document> {
+        self.docs.get_mut(self.active)
+    }
+
+    pub(crate) fn reveal_active_tab(&self, tx: &mut rune::Tx) {
+        if let Some(doc) = self.active_doc() {
+            tx.scroll_into_view(format!("tab-{}", doc.id));
+        }
+    }
+
     pub(crate) fn open(&mut self, paths: &[PathBuf]) {
         self.open_batch(paths, true);
     }
@@ -194,18 +208,23 @@ impl State {
             self.hovered_tab = None;
         }
         self.tab_drag.forget(self.docs[i].id);
-        self.docs.remove(i);
-        self.image_handles.borrow_mut().clear();
-        if self.docs.is_empty() {
-            self.docs
-                .push(Document::new(self.next_id, None, INTRO.into(), None, 0));
-            self.next_id += 1;
+        let closed = self.docs.remove(i);
+        if self.tab_context.is_some_and(|(id, _)| id == closed.id) {
+            self.tab_context = None;
         }
+        self.image_handles.borrow_mut().clear();
         if i < self.active {
             self.active -= 1;
         }
-        self.active = self.active.min(self.docs.len() - 1);
+        self.active = self.active.min(self.docs.len().saturating_sub(1));
         self.search_index = None;
+        if self.docs.is_empty() {
+            self.find_open = false;
+            self.query = rune::TextEdit::new("");
+        }
+        if self.docs.is_empty() || closed.id == 0 {
+            self.persist_session();
+        }
     }
     pub(crate) fn close_group(&mut self, selected: usize, right_only: bool) {
         let mut skipped = 0;

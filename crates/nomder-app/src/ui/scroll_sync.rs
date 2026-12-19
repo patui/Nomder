@@ -6,7 +6,7 @@ use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
-        let d = &mut s.docs[s.active];
+        let Some(d) = s.active_doc_mut() else { return };
         if d.id != id || d.mode != Mode::Split {
             return;
         }
@@ -84,7 +84,7 @@ fn follow_virtual(d: &Document, side: usize, pos: ScrollPos, tx: &mut Tx) {
                 format!("{}/vblocks", d.key()),
                 2,
                 move |s: &mut State, anchors, tx| {
-                    let d = &s.docs[s.active];
+                    let Some(d) = s.active_doc() else { return };
                     if d.id != id
                         || d.mode != Mode::Split
                         || !preview::windowed(d)

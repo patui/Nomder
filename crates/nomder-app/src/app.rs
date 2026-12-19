@@ -22,7 +22,9 @@ fn setup(s: &mut State, wake: rune::Waker) {
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after(Duration::from_secs(1));
     let mut changed = s.math.changed();
-    if s.docs[s.active].poll_preview(Instant::now(), tx) {
+    if s.active_doc_mut()
+        .is_some_and(|d| d.poll_preview(Instant::now(), tx))
+    {
         s.search_index = None;
         changed = true;
     }
@@ -175,7 +177,7 @@ pub(crate) fn build() -> App<State> {
         .on_quit(flush_window_geometry)
         .on_open_files(|s, files, tx| {
             s.open(files);
-            tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
+            s.reveal_active_tab(tx);
         })
         .on_close_request(|s, _| {
             if s.defer_exit_if_dirty() {

@@ -14,8 +14,8 @@ fn outline_ignores_code() {
 fn close_last_tab() {
     let mut s = State::default();
     s.close(0);
-    assert_eq!(s.docs.len(), 1);
-    assert_eq!(s.active, 0);
+    assert!(s.docs.is_empty());
+    assert!(s.active_doc().is_none());
 }
 #[test]
 fn open_refresh_and_deduplicate() {

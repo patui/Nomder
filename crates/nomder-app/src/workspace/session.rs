@@ -6,11 +6,19 @@ use std::time::Duration;
 impl State {
     pub(crate) fn restore_session(&mut self) {
         self.reserve_untitled_numbers();
+        if !self.session.has_saved_snapshot() {
+            return;
+        }
         let snapshot = self.session.snapshot().clone();
+        let recovered = self.active_doc().map(|d| d.id).filter(|&id| id != 0);
+        // The built-in Welcome tab is a first-run document, not a session entry.
+        self.docs.retain(|d| d.id != 0);
+        self.active = recovered
+            .and_then(|id| self.docs.iter().position(|d| d.id == id))
+            .unwrap_or(0);
         if snapshot.tabs().is_empty() {
             return;
         }
-        let recovered = (self.docs[self.active].id != 0).then_some(self.docs[self.active].id);
         let prior_status = std::mem::take(&mut self.status);
         // Recover drafts first, then reuse those tabs when the disk path matches.
         // Resolve aliases once and only move entries that were opened successfully.
@@ -62,9 +70,6 @@ impl State {
                 ordered += 1;
             }
         }
-        if ordered != 0 {
-            self.docs.retain(|doc| doc.id != 0);
-        }
         self.docs.sort_by_key(|d| !d.pinned);
         self.active = selected
             .or(recovered)
@@ -80,6 +85,14 @@ impl State {
     }
 
     pub(crate) fn persist_session(&mut self) {
+        if !self.session.has_saved_snapshot()
+            && self.docs.len() == 1
+            && self.docs[0].id == 0
+            && tab_target(&self.docs[0]).is_none()
+        {
+            // Do not mark an unclosed first-run Welcome tab as dismissed.
+            return;
+        }
         let snapshot = Snapshot::new(
             self.docs.iter().filter_map(|d| {
                 Some(Tab {
@@ -93,7 +106,7 @@ impl State {
                     pinned: d.pinned,
                 })
             }),
-            tab_target(&self.docs[self.active]).as_ref(),
+            self.active_doc().and_then(tab_target).as_ref(),
         );
         if let Err(err) = self.session.save(snapshot) {
             eprintln!("nomder: could not save open tabs: {err}");
@@ -102,7 +115,9 @@ impl State {
 
     /// A restored tab gets a one-time reveal after its wrapped source has been laid out.
     pub(crate) fn reveal_session_caret(&mut self, tx: &mut Tx) {
-        let d = &mut self.docs[self.active];
+        let Some(d) = self.active_doc_mut() else {
+            return;
+        };
         if !d.mode.editor() {
             return;
         }

@@ -216,8 +216,9 @@ pub(super) fn outline(s: &State, nav_bg: Color) -> El {
                     32.,
                     |_: &State, i| Cow::Owned(format!("outline-row-{i}")),
                     |s: &State, i| {
-                        let d = &s.docs[s.active];
-                        if i < d.outline.len() {
+                        if let Some(d) = s.active_doc()
+                            && i < d.outline.len()
+                        {
                             col().w_full().child(outline_row(d, i, s.dark))
                         } else {
                             el()

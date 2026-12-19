@@ -8,7 +8,9 @@ const READ_ONLY: &str =
 
 impl State {
     pub(crate) fn go_to_page(&mut self, requested: Option<usize>, tx: &mut Tx) {
-        let d = &mut self.docs[self.active];
+        let Some(d) = self.active_doc_mut() else {
+            return;
+        };
         let Some(r) = &mut d.large else { return };
         let Some(page) = requested.or_else(|| r.jump.text.trim().parse().ok()) else {
             self.status = "Type a page number and press Enter.".into();
@@ -21,9 +23,10 @@ impl State {
         r.current = page - 1;
         r.jump = rune::TextEdit::new(page.to_string());
         d.refresh_page_outline();
+        let id = d.id;
         self.status.clear();
         self.search_index = None;
-        tx.scroll_to_instant(format!("scroll-{}", d.id), 0., 0.);
+        tx.scroll_to_instant(format!("scroll-{id}"), 0., 0.);
     }
 
     pub(crate) fn show_recent(&mut self, tx: &mut Tx) {
@@ -63,7 +66,7 @@ impl State {
             self.persist_recent();
         } else {
             self.open(&[path]);
-            tx.scroll_into_view(format!("tab-{}", self.docs[self.active].id));
+            self.reveal_active_tab(tx);
         }
     }
 
@@ -137,9 +140,9 @@ impl State {
     }
 
     pub(crate) fn save(&mut self, tx: &mut Tx, copy: bool) {
-        let d = &self.docs[self.active];
-        let id = d.id;
         self.menu = false;
+        let Some(d) = self.active_doc() else { return };
+        let id = d.id;
         if d.large.is_some() {
             self.status = READ_ONLY.into();
             return;
@@ -181,7 +184,9 @@ impl State {
         );
     }
     pub(crate) fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
-        let d = &mut self.docs[self.active];
+        let Some(d) = self.active_doc_mut() else {
+            return;
+        };
         if d.large.is_some() && mode.editor() {
             self.status = READ_ONLY.into();
             return;
@@ -193,7 +198,8 @@ impl State {
         }
     }
     pub(crate) fn request_close(&mut self, i: usize) {
-        if self.docs[i].dirty() && !(self.autosave && self.auto_commit(i)) {
+        let Some(doc) = self.docs.get(i) else { return };
+        if doc.dirty() && !(self.autosave && self.auto_commit(i)) {
             self.pending_close = Some(Close::Tab(self.docs[i].id));
         } else {
             self.close(i);
@@ -204,7 +210,7 @@ impl State {
         self.add_untitled(None);
         self.menu = false;
         self.set_mode(Mode::Editor, tx);
-        tx.scroll_into_view(format!("tab-{}", self.docs[self.active].id));
+        self.reveal_active_tab(tx);
     }
 }
 pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
@@ -220,7 +226,7 @@ pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
     tx.open_files(opts, |s: &mut State, result, tx| match result {
         Ok(Some(paths)) => {
             s.open(&paths);
-            tx.scroll_into_view(format!("tab-{}", s.docs[s.active].id));
+            s.reveal_active_tab(tx);
         }
         Ok(None) => {}
         Err(e) => s.status = format!("Could not open the file picker: {e}. Drag a Markdown file into Nomder to open it instead."),
@@ -230,9 +236,12 @@ pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
 impl State {
     pub(crate) fn cycle_tab(&mut self, back: bool, tx: &mut Tx) {
         let count = self.docs.len();
+        if count < 2 {
+            return;
+        }
         self.active = (self.active + if back { count - 1 } else { 1 }) % count;
         self.search_index = None;
         self.status.clear();
-        tx.scroll_into_view(format!("tab-{}", self.docs[self.active].id));
+        self.reveal_active_tab(tx);
     }
 }
