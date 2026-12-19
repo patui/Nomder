@@ -19,6 +19,7 @@ pub(crate) struct LargeReader {
 
 pub(crate) struct Document {
     pub(crate) id: u64,
+    pub(crate) pinned: bool,
     pub(crate) path: Option<PathBuf>,
     pub(crate) edit: TextEdit,
     pub(crate) saved: String,
@@ -52,6 +53,7 @@ impl Document {
         edit.set_caret(0);
         Self {
             id,
+            pinned: false,
             path,
             edit,
             saved: source,

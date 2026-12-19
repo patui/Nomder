@@ -6,6 +6,7 @@ mod path_label;
 mod preview;
 mod recent;
 mod scroll_sync;
+pub(crate) mod tab_drag;
 mod theme;
 mod window;
 

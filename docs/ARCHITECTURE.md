@@ -137,3 +137,12 @@ The core atomically persists open native file paths, tab order, selected tab,
 view mode and editor caret in a local file. Draft recovery runs first, then
 the workspace restores existing file tabs without changing Recent Files. A
 file explicitly opened at launch takes focus. Session state contains no content.
+
+## Tab gestures and pinning
+
+The tab strip draws drag and neighbour offsets from measured tab widths,
+leaving the workspace order untouched while the pointer is down. App-owned
+stable IDs preserve document state and active focus on a committed drop;
+layout motion glides to the reordered positions. The pinned prefix and the
+ordinary suffix are separate reorder lanes. Pin actions change the prefix and
+are persisted for named files; old snapshots decode without any pins.

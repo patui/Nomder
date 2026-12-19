@@ -196,6 +196,7 @@ impl State {
         }
     }
     pub(crate) fn new_tab(&mut self, tx: &mut Tx) {
+        self.tab_drag.cancel();
         self.docs
             .push(Document::new(self.next_id, None, String::new(), None, 0));
         self.active = self.docs.len() - 1;

@@ -10,10 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAGIC: &[u8] = b"Nomder open tabs v1";
+const MAGIC_V1: &[u8] = b"Nomder open tabs v1";
+const MAGIC: &[u8] = b"Nomder open tabs v2";
 const MAX_TABS: usize = 64;
 const MAX_PATH: usize = 64 * 1024;
-const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (9 + MAX_PATH);
+const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (10 + MAX_PATH);
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,6 +30,7 @@ pub struct Tab {
     pub path: PathBuf,
     pub view: View,
     pub caret: u32,
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -114,6 +116,7 @@ impl Session {
                 View::Editor => 1,
                 View::Split => 2,
             });
+            data.push(u8::from(tab.pinned));
             data.extend_from_slice(&tab.caret.to_le_bytes());
             let raw = encode_path(&tab.path);
             data.extend_from_slice(&(raw.len() as u32).to_le_bytes());
@@ -135,7 +138,11 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
     if bytes.len() > MAX_FILE {
         return None;
     }
-    let mut bytes = bytes.strip_prefix(MAGIC)?;
+    let (mut bytes, has_pins) = if let Some(body) = bytes.strip_prefix(MAGIC) {
+        (body, true)
+    } else {
+        (bytes.strip_prefix(MAGIC_V1)?, false)
+    };
     let count = read_u32(&mut bytes)? as usize;
     let active = read_u32(&mut bytes)?;
     if count > MAX_TABS || (active != NONE && active as usize >= count) {
@@ -152,6 +159,17 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
             2 => View::Split,
             _ => return None,
         };
+        let pinned = if has_pins {
+            let (&flag, rest) = bytes.split_first()?;
+            bytes = rest;
+            match flag {
+                0 => false,
+                1 => true,
+                _ => return None,
+            }
+        } else {
+            false
+        };
         let caret = read_u32(&mut bytes)?;
         let len = read_u32(&mut bytes)? as usize;
         if len > MAX_PATH {
@@ -163,7 +181,12 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
         if !path.is_absolute() || !markdown_path(&path) || !seen.insert(path.clone()) {
             return None;
         }
-        tabs.push(Tab { path, view, caret });
+        tabs.push(Tab {
+            path,
+            view,
+            caret,
+            pinned,
+        });
     }
     bytes.is_empty().then_some(Snapshot {
         tabs,
@@ -183,6 +206,7 @@ mod tests {
         let paths = [dir.join("甲.md"), dir.join("乙.markdown")];
         let snapshot = Snapshot::new(
             paths.iter().cloned().map(|path| Tab {
+                pinned: path == paths[1],
                 path,
                 view: View::Split,
                 caret: 512,
@@ -212,10 +236,47 @@ mod tests {
                 path,
                 view: View::Preview,
                 caret: 0,
+                pinned: false,
             }),
             paths.last().map(PathBuf::as_path),
         );
         assert_eq!(snapshot.tabs.len(), MAX_TABS);
         assert_eq!(snapshot.active, None);
+    }
+
+    #[test]
+    fn old_session_preserves_tab_order_selection_and_carets_with_no_pins() {
+        let dir = std::env::temp_dir();
+        let paths = [dir.join("乙.md"), dir.join("甲.md")];
+        let mut data = MAGIC_V1.to_vec();
+        data.extend_from_slice(&2u32.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        for (i, path) in paths.iter().enumerate() {
+            let raw = encode_path(path);
+            data.push((i + 1) as u8);
+            data.extend_from_slice(&((i + 1) as u32).to_le_bytes());
+            data.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            data.extend_from_slice(&raw);
+        }
+        let recovered = decode(&data).unwrap();
+        assert_eq!(recovered.active(), Some(1));
+        assert_eq!(
+            recovered.tabs()[0],
+            Tab {
+                path: paths[0].clone(),
+                view: View::Editor,
+                caret: 1,
+                pinned: false
+            }
+        );
+        assert_eq!(
+            recovered.tabs()[1],
+            Tab {
+                path: paths[1].clone(),
+                view: View::Split,
+                caret: 2,
+                pinned: false
+            }
+        );
     }
 }

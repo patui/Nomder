@@ -23,6 +23,7 @@ impl State {
                 continue;
             }
             let d = &mut self.docs[self.active];
+            d.pinned = tab.pinned;
             if d.large.is_none() {
                 d.mode = match tab.view {
                     View::Preview if d.draft_key.is_some() => Mode::Editor,
@@ -48,6 +49,7 @@ impl State {
         if ordered != 0 {
             self.docs.retain(|doc| doc.id != 0);
         }
+        self.docs.sort_by_key(|d| !d.pinned);
         self.active = selected
             .or(recovered)
             .and_then(|id| self.docs.iter().position(|doc| doc.id == id))
@@ -72,6 +74,7 @@ impl State {
                         Mode::Split => View::Split,
                     },
                     caret: d.edit.focus as u32,
+                    pinned: d.pinned,
                 })
             }),
             self.docs[self.active].path.as_deref(),

@@ -671,3 +671,165 @@ fn named_checkpoint_recovers_when_interrupted_between_journal_and_original_write
     assert!(!rt.state.docs[1].dirty());
     assert!(rt.state.docs[1].draft_key.is_none());
 }
+
+#[test]
+fn drag_tabs_slides_neighbors_then_commits_without_switching_documents() {
+    let f = Fixture::new();
+    let a = f.file("short.md", "# First");
+    let b = f.file("a substantially wider tab.md", "# Second");
+    let c = f.file("third.md", "# Third");
+    let mut rt = runtime(&[a, b.clone(), c]);
+    rt.click("select-2");
+    settle(&mut rt);
+    let (x, y) = rt.find("select-1").unwrap();
+    let (other_x, _) = rt.find("select-2").unwrap();
+    let target = other_x + 10.;
+    rt.pointer_down(x, y);
+    rt.pointer_move(target, y);
+    rt.frame(1.0 / 60.0);
+    let early = rt.find("select-2").unwrap().0;
+    assert_eq!(open_ids(&rt), [0, 1, 2, 3]);
+    settle(&mut rt);
+    let late = rt.find("select-2").unwrap().0;
+    assert!(
+        late < other_x - 40. && late < early - 10.,
+        "{other_x} -> {early} -> {late}"
+    );
+    let dragged_before_release = rt.find("select-1").unwrap().0;
+    assert!((dragged_before_release - target).abs() < 2.);
+
+    rt.pointer_up(target, y);
+    rt.frame(1.0 / 60.0);
+    let at_release = rt.find("select-1").unwrap().0;
+    settle(&mut rt);
+    let landed = rt.find("select-1").unwrap().0;
+    assert_eq!(open_ids(&rt), [0, 2, 1, 3]);
+    assert_eq!(active_path(&rt), Some(b.as_path()));
+    assert!(
+        landed > at_release + 10.,
+        "{dragged_before_release} -> {at_release} -> {landed}"
+    );
+    expect_text(&rt, "Second");
+}
+
+#[test]
+fn leaving_tab_strip_cancels_drop_and_close_remains_clickable_after_reorder() {
+    let f = Fixture::new();
+    let a = f.file("one.md", "# One");
+    let b = f.file("two.md", "# Two");
+    let mut rt = runtime(&[a.clone(), b]);
+    settle(&mut rt);
+    let (x, y) = rt.find("select-2").unwrap();
+    let (target, _) = rt.find("select-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(target - 10., y);
+    settle(&mut rt);
+    rt.pointer_move(target - 10., y + 130.);
+    rt.pointer_up(target - 10., y + 130.);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2]);
+    rt.pointer_down(x, y);
+    rt.pointer_move(target - 10., y);
+    key(&mut rt, Key::Escape);
+    rt.pointer_up(target - 10., y);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1, 2], "Escape must cancel the drop");
+    rt.pointer_down(x, y);
+    rt.pointer_move(target - 10., y);
+    rt.pointer_up(target - 10., y);
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 2, 1]);
+    rt.click("close-2");
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [0, 1]);
+    assert_eq!(active_path(&rt), Some(a.as_path()));
+}
+
+#[test]
+fn pin_buttons_and_menu_keep_tabs_in_two_reorder_groups() {
+    let f = Fixture::new();
+    let a = f.file("alpha.md", "# Alpha");
+    let b = f.file("bravo.md", "# Bravo");
+    let c = f.file("charlie.md", "# Charlie");
+    let mut rt = runtime(&[a.clone(), b, c]);
+    settle(&mut rt);
+
+    let (x, y) = rt.find("select-1").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    settle(&mut rt);
+    rt.click("tab-pin");
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [1, 0, 2, 3]);
+    assert_eq!(rt.state.docs[rt.state.active].id, 3);
+    assert!(
+        rt.find("pin-1").is_some(),
+        "inactive pinned tab keeps its solid pin"
+    );
+
+    rt.click("pin-3");
+    settle(&mut rt);
+    assert_eq!(open_ids(&rt), [1, 3, 0, 2]);
+    let (x, y) = rt.find("select-2").unwrap();
+    let (target, _) = rt.find("select-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(target, y);
+    rt.pointer_up(target, y);
+    settle(&mut rt);
+    assert_eq!(
+        open_ids(&rt),
+        [1, 3, 2, 0],
+        "ordinary tab cannot enter the pinned group"
+    );
+
+    let (x, y) = rt.find("select-3").unwrap();
+    let (target, _) = rt.find("select-1").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_move(target - 8., y);
+    rt.pointer_up(target - 8., y);
+    settle(&mut rt);
+    assert_eq!(
+        open_ids(&rt),
+        [3, 1, 2, 0],
+        "pinned tabs can reorder among themselves"
+    );
+
+    rt.click("pin-3");
+    settle(&mut rt);
+    assert_eq!(
+        open_ids(&rt),
+        [1, 3, 2, 0],
+        "unpin moves to the front of ordinary tabs"
+    );
+    assert!(rt.state.docs[0].pinned);
+    assert!(!rt.state.docs[1].pinned);
+}
+
+#[test]
+fn holding_a_drag_at_the_tab_bar_edge_scrolls_to_more_tabs() {
+    let f = Fixture::new();
+    let paths: Vec<_> = (0..20)
+        .map(|i| f.file(&format!("wide tab number {i:02}.md"), "# Overflow"))
+        .collect();
+    let mut rt = runtime(&paths);
+    settle(&mut rt);
+    let (x, y) = rt.find("select-1").unwrap();
+    let viewport = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("tabs-scroll"))
+        .unwrap()
+        .rect;
+    let edge = viewport[0] + viewport[2] - 3.;
+    let before = rt.state.tab_drag.scroll_x();
+    rt.pointer_down(x, y);
+    rt.pointer_move(edge, y);
+    for _ in 0..56 {
+        rt.frame(1. / 60.);
+    }
+    assert!(rt.state.tab_drag.scroll_x() > before + 220.);
+    rt.pointer_up(edge, y);
+    settle(&mut rt);
+    let position = open_ids(&rt).iter().position(|&id| id == 1).unwrap();
+    assert!(position >= 6, "dragged tab reached only slot {position}");
+}

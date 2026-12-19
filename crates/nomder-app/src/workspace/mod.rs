@@ -1,6 +1,7 @@
 mod autosave;
 pub(crate) mod commands;
 mod document;
+mod pinned;
 mod session;
 mod split_scroll;
 
@@ -50,6 +51,7 @@ pub(crate) struct State {
     pub(crate) autosave: bool,
     pub(crate) drafts: Option<nomder_core::drafts::Drafts>,
     pub(crate) hovered_tab: Option<u64>,
+    pub(crate) tab_drag: crate::ui::tab_drag::TabDrag,
     pub(crate) tab_context: Option<(u64, PointerPress)>,
     pub(crate) find_open: bool,
     pub(crate) pending_close: Option<Close>,
@@ -81,6 +83,7 @@ impl Default for State {
             autosave: false,
             drafts: None,
             hovered_tab: None,
+            tab_drag: Default::default(),
             tab_context: None,
             find_open: false,
             pending_close: None,
@@ -133,6 +136,7 @@ impl State {
             match read_document(&path) {
                 Ok(disk) if large_used + large_size(disk.len) <= LARGE_TOTAL_BYTES => {
                     recent_changed |= remember && self.recent.remember(&path);
+                    self.tab_drag.cancel();
                     self.docs
                         .push(Document::from_disk(self.next_id, path, disk));
                     self.next_id += 1;
@@ -159,6 +163,20 @@ impl State {
             self.persist_recent();
         }
     }
+    pub(crate) fn move_tab(&mut self, id: u64, to: usize) -> bool {
+        let Some(from) = self.docs.iter().position(|doc| doc.id == id) else {
+            return false;
+        };
+        if from == to || to >= self.docs.len() || self.docs[from].pinned != self.docs[to].pinned {
+            return false;
+        }
+        let active = self.docs[self.active].id;
+        let doc = self.docs.remove(from);
+        self.docs.insert(to, doc);
+        self.active = self.docs.iter().position(|doc| doc.id == active).unwrap();
+        true
+    }
+
     pub(crate) fn close(&mut self, i: usize) {
         if i >= self.docs.len() {
             return;
@@ -166,6 +184,7 @@ impl State {
         if self.hovered_tab == Some(self.docs[i].id) {
             self.hovered_tab = None;
         }
+        self.tab_drag.forget(self.docs[i].id);
         self.docs.remove(i);
         self.image_handles.borrow_mut().clear();
         if self.docs.is_empty() {
