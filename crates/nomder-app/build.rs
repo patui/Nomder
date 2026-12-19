@@ -60,22 +60,35 @@ fn icon_resource(ico: &[u8]) -> io::Result<Vec<u8>> {
 
 // A direct Cargo build after a pull must not quietly compile the unpatched dependency.
 fn verify_rune_patch() {
-    let bidi = "../../deps/rune/crates/rune-kit-core/src/markdown/bidi.rs";
-    let patch = "../../patches/rune-leading-ascii-bidi.patch";
-    println!("cargo:rerun-if-changed={bidi}");
-    println!("cargo:rerun-if-changed={patch}");
-    let expected = include_str!("../../patches/rune-leading-ascii-bidi.patch")
-        .lines()
-        .filter(|line| !line.starts_with("+++ "))
-        .filter_map(|line| line.strip_prefix('+'))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let present = fs::read_to_string(bidi)
-        .is_ok_and(|source| source.replace("\r\n", "\n").contains(&expected));
-    assert!(
-        !expected.is_empty() && present,
-        "Nomder's Rune patch is missing. Run bootstrap.ps1 -PrepareOnly or bash bootstrap.sh --prepare-only, then retry Cargo."
-    );
+    use std::process::Command;
+
+    const LOCK: &str = "../../patches/rune.lock";
+    const RUNE: &str = "../../deps/rune";
+    const HINT: &str = "Nomder's Rune patches are missing or different. Run bootstrap.ps1 -PrepareOnly or bash bootstrap.sh --prepare-only, then retry Cargo.";
+    println!("cargo:rerun-if-changed={LOCK}");
+    let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../patches/rune.lock"));
+    let mut rows = lock.lines();
+    let pin = rows.next().expect(HINT);
+    let git = |args: &[&str], expected: &str| {
+        Command::new("git")
+            .arg("-C")
+            .arg(RUNE)
+            .args(args)
+            .output()
+            .is_ok_and(|out| out.status.success() && std::str::from_utf8(&out.stdout).is_ok_and(|s| s.trim() == expected))
+    };
+    assert!(git(&["rev-parse", "HEAD"], pin), "{HINT}");
+    for row in rows {
+        let mut fields = row.split('\t');
+        let patch = fields.next().expect(HINT);
+        let source = fields.next().expect(HINT);
+        let _base = fields.next().expect(HINT);
+        let patched = fields.next().expect(HINT);
+        assert!(fields.next().is_none(), "{HINT}");
+        println!("cargo:rerun-if-changed=../../patches/{patch}");
+        println!("cargo:rerun-if-changed={RUNE}/{source}");
+        assert!(git(&["hash-object", &format!("--path={source}"), source], patched), "{HINT}");
+    }
 }
 
 // DWORD-aligned RESOURCEHEADER with numeric type/name and neutral language.

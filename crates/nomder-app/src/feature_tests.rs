@@ -69,7 +69,7 @@ fn drop_single_multi_repeat_and_wrong_extension() {
 }
 
 #[test]
-fn opening_missing_invalid_utf8_and_oversized_files_keeps_current_tab() {
+fn opening_missing_invalid_utf8_and_large_binary_files_keeps_current_tab() {
     let f = Fixture::new();
     let valid = f.file("ok.md", "# OK");
     let invalid = f.file("bad.md", "placeholder");
@@ -79,13 +79,13 @@ fn opening_missing_invalid_utf8_and_oversized_files_keeps_current_tab() {
         .write(true)
         .open(&huge)
         .unwrap()
-        .set_len(nomder_core::files::MAX_READING_BYTES + 1)
+        .set_len(128 * 1024 * 1024)
         .unwrap();
     let mut rt = runtime(std::slice::from_ref(&valid));
     for (p, hint) in [
         (f.0.join("missing.md"), "missing.md"),
         (invalid, "UTF-8"),
-        (huge, "64 MiB"),
+        (huge, "UTF-8"),
     ] {
         chord(&mut rt, 'o', false);
         rt.resolve_file_dialog_files(Some(vec![p])).unwrap();
@@ -442,18 +442,23 @@ fn large_document_pages_are_read_only_and_page_jump_works() {
     let f = Fixture::new();
     let file = f.file("大 文件.md", "");
     let section = format!("# 大文件\n\n{}\n\n", "正文 content · ".repeat(30));
-    let body = section.repeat(nomder_core::files::MAX_BYTES as usize / section.len() + 4)
-        + "\n\n# Final marker\n";
+    let body = section.repeat((35 << 20) / section.len()) + "\n\n# Final marker\n";
     fs::write(&file, &body).unwrap();
     let mut rt = runtime(std::slice::from_ref(&file));
     settle(&mut rt);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while rt.state.docs[1].large.as_ref().unwrap().worker.is_some() {
+        assert!(std::time::Instant::now() < deadline, "page index should finish");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        rt.frame(1.0 / 60.0);
+    }
     let d = &rt.state.docs[1];
     assert!(
         d.edit.text.is_empty(),
         "do not duplicate the large body in the editor"
     );
     assert!(!d.dirty());
-    let count = d.large.as_ref().unwrap().pages.count();
+    let count = d.large.as_ref().unwrap().pages.len();
     assert!(count > 2);
     assert!(rt.find("large-reader").is_some());
     assert!(rt.find("input").is_none());
@@ -483,6 +488,33 @@ fn large_document_pages_are_read_only_and_page_jump_works() {
     settle(&mut rt);
     assert_eq!(rt.state.docs[1].large.as_ref().unwrap().current, count - 1);
     assert!(rt.state.docs[1].preview_source().contains("# Final marker"));
+    assert!(rt.state.docs[1].preview_key().is_none());
+
+    // Find now scans raw source in the background, even from a page with
+    // no match. It must not populate the ordinary preview's result index.
+    rt.click("page-prev");
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].large.as_ref().unwrap().current, count - 2);
+    assert!(!rt.state.docs[1].preview_source().contains("# Final marker"));
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("Final marker".into()));
+    key(&mut rt, Key::Function(3));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let reader = rt.state.docs[1].large.as_ref().unwrap();
+        if let Some((query, offset)) = &reader.hit {
+            assert_eq!(query, "Final marker");
+            assert_eq!(*offset, body.find("Final marker").unwrap() as u64);
+            assert_eq!(reader.current, count - 1);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{:?}", rt.state.status);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    assert!(rt.find("disk-hit-1").is_some(), "matched source is mounted");
+    assert_eq!(rt.state.search_index, None);
     assert_eq!(fs::read_to_string(file).unwrap(), body);
 }
 
@@ -499,12 +531,91 @@ fn large_file_reload_preserves_read_only_then_restores_editing_if_file_shrinks()
     body.push_str("# Updated tail\n");
     fs::write(&p, &body).unwrap();
     assert!(state.refresh(true));
-    assert!(state.docs[1].disk_source().ends_with("# Updated tail\n"));
+    let r = state.docs[1].large.as_mut().unwrap();
+    let pages = r.worker.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+    assert!(r.source.read_page(*pages.last().unwrap()).unwrap().ends_with("# Updated tail\n"));
     fs::write(&p, "# Small again\n").unwrap();
     assert!(state.refresh(true));
     assert!(state.docs[1].large.is_none());
     assert_eq!(state.docs[1].edit.text, "# Small again\n");
     assert!(!state.docs[1].dirty());
+}
+
+#[test]
+fn replacing_large_reader_drops_outstanding_search() {
+    let f = Fixture::new();
+    let p = f.file("Replacing.md", "");
+    let mut file = fs::File::create(&p).unwrap();
+    use std::io::Write;
+    let chunk = "# Original\n\nBody.\n\n".repeat(4096);
+    while file.metadata().unwrap().len() <= nomder_core::files::MAX_BYTES {
+        file.write_all(chunk.as_bytes()).unwrap();
+    }
+    file.write_all(b"Old needle\n").unwrap();
+    drop(file);
+    let mut rt = runtime(std::slice::from_ref(&p));
+    rt.update(|s, _| {
+        s.find_open = true;
+        s.query = rune::TextEdit::new("Old needle");
+        let large = s.docs[1].large.as_mut().unwrap();
+        large.start_find("Old needle", true).unwrap();
+        assert!(large.find.is_some());
+    });
+    fs::write(&p, "# Replacement\n").unwrap();
+    rt.update(|s,_| { assert!(s.refresh(true)); });
+    settle(&mut rt);
+    assert!(rt.state.docs[1].large.is_none());
+    assert!(rt.state.docs[1].preview_source().contains("# Replacement"));
+    assert!(!rt.state.status.contains("Match on page"));
+}
+
+#[test]
+fn large_tab_limit_releases_slot_on_close_or_smaller_reload() {
+    let f = Fixture::new();
+    let mut paths = Vec::new();
+    let template = f.file("template.md", "");
+    let chunk = "# Large fixture\n\nline.\n\n".repeat(4096);
+    use std::io::Write;
+    let mut file = fs::File::create(&template).unwrap();
+    for _ in 0..(nomder_core::files::MAX_BYTES as usize / chunk.len() + 2) {
+        file.write_all(chunk.as_bytes()).unwrap();
+    }
+    drop(file);
+    for i in 0..9 {
+        let path = f.0.join(format!("large-{i}.md"));
+        fs::copy(&template, &path).unwrap();
+        paths.push(path);
+    }
+    let small = f.file("grows.md", "# Small initially");
+    let mut state = crate::workspace::State::default();
+    state.open(&paths[..8]);
+    state.open(std::slice::from_ref(&small));
+    assert_eq!(state.docs.iter().filter(|d| d.large.is_some()).count(), 8);
+    state.open(&paths[8..]);
+    assert!(state.status.contains("Eight large files"));
+    assert!(!state.docs.iter().any(|d| d.path.as_ref() == Some(&paths[8])));
+
+    fs::copy(&template, &small).unwrap();
+    assert!(state.refresh(true));
+    let growth = state.docs.iter().position(|d| d.path.as_ref()==Some(&small)).unwrap();
+    assert!(state.docs[growth].large.is_none() && state.docs[growth].disk_changed);
+    let remove = state.docs.iter().position(|d| d.path.as_ref()==Some(&paths[0])).unwrap();
+    let reader = state.docs[remove].large.as_mut().unwrap();
+    let index_stop = reader.cancel.clone();
+    reader.start_find("Large fixture", true).unwrap();
+    let find_stop = reader.find.as_ref().unwrap().stop.clone();
+    state.request_close(remove);
+    assert!(index_stop.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(find_stop.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(state.refresh(true));
+    assert!(state.docs.iter().find(|d| d.path.as_ref() == Some(&small)).unwrap().large.is_some());
+    assert_eq!(state.docs.iter().filter(|d| d.large.is_some()).count(), 8);
+
+    fs::write(&paths[1], "# Shrunk").unwrap();
+    assert!(state.refresh(true));
+    state.open(&paths[8..]);
+    assert!(state.docs.iter().find(|d| d.path.as_ref()==Some(&paths[8])).unwrap().large.is_some());
+    assert_eq!(state.docs.iter().filter(|d| d.large.is_some()).count(), 8);
 }
 
 fn enable_autosave(rt: &mut Runtime<State>, root: &std::path::Path) {
@@ -1021,8 +1132,19 @@ fn fifteen_mib_find_reveals_eight_matches_using_f3_and_wraps() {
     key(&mut rt, Key::Text("verifyfind".into()));
     settle(&mut rt);
     expect_text(&rt, "8");
-    for n in (0..8).chain(std::iter::once(0)) {
-        key(&mut rt, Key::Function(3));
+    for (n, backward) in (0..8)
+        .chain(std::iter::once(0))
+        .map(|n| (n, false))
+        .chain([(7, true), (6, true), (7, false)])
+    {
+        rt.key(KeyEvent {
+            key: Key::Function(3),
+            mods: Mods {
+                shift: backward,
+                ..Mods::NONE
+            },
+        });
+        rt.frame(1. / 60.);
         assert_eq!(rt.state.search_index, Some(n));
         let mark = format!("md-mark-{n}");
         for _ in 0..24 {
@@ -1063,4 +1185,90 @@ fn external_preview_reload_preserves_the_existing_viewport_offset() {
         (after - before).abs() < 2.0,
         "viewport moved: {before} -> {after}"
     );
+}
+
+#[test]
+fn windowed_find_reuses_or_falls_back_without_stale_offsets_after_tab_and_reload() {
+    use rune_kit::markdown::{self, Case};
+    let f = Fixture::new();
+    let filler = "One paragraph with technical documentation and source ranges.\n\n".repeat(1600);
+    let a = f.file("A.md", &format!("# First\n\n**TOKEN-A** [label](#link)\n\n{filler}"));
+    let b = f.file("B.md", &format!("# Other\n\nINDIGO\n\n{filler}"));
+    let mut rt = runtime(&[a.clone(), b]);
+    settle(&mut rt);
+    assert!(rt.state.docs[2].preview_key().is_some());
+    rt.click("select-1");
+    settle(&mut rt);
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("token-a".into()));
+    settle(&mut rt);
+    expect_text(&rt, "1");
+    key(&mut rt, Key::Function(3));
+    assert_eq!(rt.state.search_index, Some(0));
+
+    chord(&mut rt, 'a', false);
+    key(&mut rt, Key::Text("label".into()));
+    key(&mut rt, Key::Function(3));
+    settle(&mut rt);
+    assert_eq!(rt.state.query.text, "label");
+    expect_text(&rt, "1");
+    assert_eq!(rt.state.search_index, Some(0), "poll must not reset a new navigation step");
+
+    rt.click("select-2");
+    settle(&mut rt);
+    expect_text(&rt, "0");
+    assert!(rt.state.search_index.is_none());
+    rt.click("select-1");
+    settle(&mut rt);
+    expect_text(&rt, "1");
+    let before = rt.state.docs[1].preview_key().unwrap();
+    fs::write(&a, format!("# First\n\n**TOKEN-B** [value](#link)\n\n{filler}")).unwrap();
+    chord(&mut rt, 'r', false);
+    settle(&mut rt);
+    expect_text(&rt, "0");
+    let doc = &rt.state.docs[1];
+    let after = doc.preview_key().unwrap();
+    assert_eq!(before.source_id, after.source_id);
+    assert_eq!(before.len, after.len);
+    assert_ne!(before.epoch, after.epoch);
+    let src = doc.preview_source();
+    for query in ["token-b", "label", "value", "link"] {
+        assert_eq!(*rt.state.preview_search.hits(doc, query),
+                   markdown::find(src, query, Case::Insensitive));
+    }
+    rt.click("close-find");
+    settle(&mut rt);
+    assert!(!rt.state.find_open && rt.state.query.text.is_empty());
+    assert!(rt.state.search_index.is_none());
+}
+
+#[test]
+fn preview_keys_do_not_collide_across_equal_sized_tabs_in_distinct_states() {
+    use crate::workspace::Document;
+    let sample = "A lot of indexed body block text.\n\n".repeat(2200);
+    let a = Document::new(9, None, sample.clone(), None, sample.len() as u64);
+    let b = Document::new(9, None, sample.clone(), None, sample.len() as u64);
+    let x = a.preview_key().expect("windowed fixture");
+    let y = b.preview_key().expect("windowed fixture");
+    assert_eq!((x.epoch,x.len),(y.epoch,y.len));
+    assert_ne!(x.source_id,y.source_id);
+}
+
+#[test]
+fn windowed_find_matches_ordinary_rendered_search_for_math_fences_and_tables() {
+    use rune_kit::markdown::{self, Case};
+    let f = Fixture::new();
+    let rich = "# Visible header\n\nInline $x+y$ and a **highlight**.\n\n\x60\x60\x60mermaid\ngraph LR\n  A --> B\n\x60\x60\x60\n\n| Name | Reading |\n| --- | --- |\n| value | visible |\n\n";
+    let tail = "A full paragraph with line breaks.\n\n".repeat(2200);
+    let mut rt = runtime(&[f.file("rich.md", &format!("{rich}{tail}"))]);
+    settle(&mut rt);
+    let doc = rt.state.active_doc().unwrap();
+    assert!(doc.preview_key().is_some());
+    for match_text in ["Visible", "highlight", "x+y", "A --> B", "value", "missing"] {
+        assert_eq!(
+            *rt.state.preview_search.hits(doc, match_text),
+            markdown::find(doc.preview_source(), match_text, Case::Insensitive),
+            "{match_text:?} must preserve default rendered-text search semantics"
+        );
+    }
 }

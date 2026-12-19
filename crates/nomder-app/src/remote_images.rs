@@ -1,5 +1,7 @@
 //! Automatic HTTPS images for the active Markdown preview. Rune owns the bounded fetch and
 //! decode worker pools; Nomder keeps a bounded in-memory LRU of decoded remote images.
+mod disk;
+mod service;
 use reqwest::{
     StatusCode, Url,
     blocking::Client,
@@ -8,6 +10,7 @@ use reqwest::{
     redirect::Policy,
 };
 use rune::{Image, ImageCache, ImageError, ImageLimits};
+use service::{Reply, Service, Ticket};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Read},
@@ -36,6 +39,10 @@ const LIMITS: ImageLimits = ImageLimits::new()
 
 struct Entry {
     image: Image,
+    recheck: bool,
+    hidden: bool,
+    candidate: Option<Image>,
+    ticket: Ticket,
     last_used: u64,
     wanted: Arc<AtomicBool>,
 }
@@ -48,6 +55,9 @@ impl Drop for Entry {
 
 #[derive(Default)]
 pub(crate) struct RemoteImages {
+    pub(crate) menu: bool,
+    service: Option<Arc<Service>>,
+    doc_id: Option<u64>,
     handles: HashMap<Url, Entry>,
     seen: HashSet<Url>,
     next: u64,
@@ -156,13 +166,113 @@ impl RemoteImages {
     }
 
     pub(crate) fn image(&mut self, source: &str, cache: &ImageCache) -> Option<Image> {
-        self.image_with(source, cache, fetch)
+        let ticket = Ticket::default();
+        let t = ticket.clone();
+        let service = self.service.clone();
+        self.image_with_ticket(source, cache, ticket, move |u, max| match service {
+            Some(s) => s.load(u, max, t, network),
+            None => fetch(u, max),
+        })
+    }
+    #[cfg(test)]
+    pub(crate) fn test_storage(&mut self, dir: &std::path::Path) {
+        self.service = Some(Service::new(
+            dir.join("image-cache"),
+            dir.join("image-prefs"),
+        ));
+    }
+    pub(crate) fn init_user(&mut self) {
+        self.service = Service::for_user();
+    }
+    pub(crate) fn enabled(&self, offline: bool) -> bool {
+        self.service.as_ref().is_some_and(|s| {
+            if offline {
+                s.offline.load(Ordering::SeqCst)
+            } else {
+                s.disk.load(Ordering::SeqCst)
+            }
+        })
+    }
+    pub(crate) fn finish_settings(&self) {
+        if let Some(s) = &self.service {
+            s.finish_settings();
+        }
+    }
+    pub(crate) fn setting(&mut self, which: u8) {
+        if let Some(s) = &self.service {
+            s.settings(which);
+            self.handles.clear();
+        }
+    }
+    pub(crate) fn document(&mut self, id: Option<u64>) {
+        if self.doc_id != id {
+            let now = disk::now();
+            let offline = self.enabled(true);
+            self.handles.retain(|_, e| {
+                let t = e.ticket.lock().unwrap();
+                let Some(m) = &t.meta else {
+                    return true;
+                };
+                if !m.store {
+                    return false;
+                }
+                if now >= m.stamp && now < m.fresh {
+                    return true;
+                }
+                if offline {
+                    return !m.restricted && now >= m.stamp;
+                }
+                e.recheck = true;
+                e.hidden = m.restricted || now < m.stamp || now >= m.fresh.saturating_add(m.swr);
+                true
+            });
+            self.doc_id = id;
+        }
+    }
+    pub(crate) fn refresh_results(&mut self, cache: &ImageCache) -> bool {
+        let mut changed = false;
+        for e in self.handles.values_mut() {
+            let (update, validated) = {
+                let mut t = e.ticket.lock().unwrap();
+                (t.replacement.take(), std::mem::take(&mut t.validated))
+            };
+            if validated && update.is_none() && e.candidate.is_none() && e.hidden {
+                e.hidden = false;
+                changed = true;
+            }
+            if let Some(b) = update {
+                self.next += 1;
+                let mut key = [0; 32];
+                key[..16].copy_from_slice(b"nomder-remote-v1");
+                key[16..24].copy_from_slice(&self.next.to_le_bytes());
+                e.candidate =
+                    Some(
+                        cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |_| Ok(b)),
+                    );
+            }
+            if e.candidate.as_ref().is_some_and(|c| c.frame_count() > 0) {
+                e.image = e.candidate.take().unwrap();
+                e.hidden = false;
+                changed = true;
+            }
+        }
+        changed
     }
 
+    #[cfg(test)]
     fn image_with(
         &mut self,
         source: &str,
         cache: &ImageCache,
+        fetcher: impl FnOnce(&Url, usize) -> Result<Arc<[u8]>, &'static str> + Send + 'static,
+    ) -> Option<Image> {
+        self.image_with_ticket(source, cache, Ticket::default(), fetcher)
+    }
+    fn image_with_ticket(
+        &mut self,
+        source: &str,
+        cache: &ImageCache,
+        ticket: Ticket,
         fetcher: impl FnOnce(&Url, usize) -> Result<Arc<[u8]>, &'static str> + Send + 'static,
     ) -> Option<Image> {
         if source.len() > MAX_URL {
@@ -184,7 +294,12 @@ impl RemoteImages {
         }
         if let Some(entry) = self.handles.get_mut(&url) {
             entry.last_used = self.pass;
-            return Some(entry.image.clone());
+            if std::mem::take(&mut entry.recheck) {
+                if let Some(s) = &self.service {
+                    s.recheck(url.clone(), entry.ticket.clone());
+                }
+            }
+            return (!entry.hidden).then(|| entry.image.clone());
         }
         if lazy {
             self.trim_lazy(MAX_IMAGES - 1, CACHE_DECODED_BYTES);
@@ -214,6 +329,10 @@ impl RemoteImages {
         self.handles.insert(
             url,
             Entry {
+                ticket,
+                candidate: None,
+                recheck: false,
+                hidden: false,
                 image: img.clone(),
                 last_used: self.pass,
                 wanted,
@@ -309,11 +428,18 @@ fn image_redirect(attempt: reqwest::redirect::Attempt<'_>) -> reqwest::redirect:
 }
 
 fn fetch(url: &Url, max: usize) -> Result<Arc<[u8]>, &'static str> {
+    match network(url, max, None)? {
+        Reply::Body(_, b) => Ok(b),
+        Reply::Same(_) => Err("Unexpected validation response"),
+    }
+}
+fn network(url: &Url, max: usize, old: Option<&disk::Meta>) -> Result<Reply, &'static str> {
+    static DIRECT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     if !public_url(url) {
         return Err("Image URL is not public HTTPS");
     }
-    let client = CLIENT
+    let client = if old.is_some() { &DIRECT } else { &CLIENT }
         .get_or_init(|| {
             Client::builder()
                 .https_only(true)
@@ -321,7 +447,11 @@ fn fetch(url: &Url, max: usize) -> Result<Arc<[u8]>, &'static str> {
                 .no_proxy()
                 .referer(false)
                 .dns_resolver(Arc::new(PublicDns))
-                .redirect(Policy::custom(image_redirect))
+                .redirect(if old.is_some() {
+                    Policy::none()
+                } else {
+                    Policy::custom(image_redirect)
+                })
                 .connect_timeout(Duration::from_secs(4))
                 .timeout(Duration::from_secs(12))
                 .pool_max_idle_per_host(1)
@@ -329,18 +459,56 @@ fn fetch(url: &Url, max: usize) -> Result<Arc<[u8]>, &'static str> {
         })
         .as_ref()
         .map_err(|_| "Could not initialize image networking")?;
-    download(client, url, max)
+    let reply = transfer(client, url, max, old);
+    if matches!(reply, Err("Redirect during validation")) {
+        network(url, max, None)
+    } else {
+        reply
+    }
 }
 
+#[cfg(test)]
 fn download(client: &Client, url: &Url, max: usize) -> Result<Arc<[u8]>, &'static str> {
-    let response = client
-        .get(url.clone())
-        .header(
-            ACCEPT,
-            "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
-        )
-        .send()
-        .map_err(|_| "Image download failed")?;
+    match transfer(client, url, max, None)? {
+        Reply::Body(_, b) => Ok(b),
+        _ => Err("Unexpected validation response"),
+    }
+}
+fn transfer(
+    client: &Client,
+    url: &Url,
+    max: usize,
+    old: Option<&disk::Meta>,
+) -> Result<Reply, &'static str> {
+    let start = disk::now();
+    let mut request = client.get(url.clone()).header(
+        ACCEPT,
+        "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
+    );
+    if let Some(m) = old {
+        if !m.etag.is_empty() {
+            request = request.header("if-none-match", &m.etag);
+        } else if !m.modified.is_empty() {
+            request = request.header("if-modified-since", &m.modified);
+        }
+    }
+    let response = request.send().map_err(|_| "Image download failed")?;
+    if response.status() == StatusCode::NOT_MODIFIED {
+        if old.is_none_or(|m| m.etag.is_empty() && m.modified.is_empty()) {
+            return Err("Unexpected validation response");
+        }
+        return Ok(Reply::Same(disk::Meta::response(
+            response.headers(),
+            start,
+            disk::now(),
+            old,
+        )));
+    }
+    if old.is_some() && response.status().is_redirection() {
+        return Err("Redirect during validation");
+    }
+    let mut metadata = disk::Meta::response(response.headers(), start, disk::now(), None);
+    metadata.store &= response.url() == url;
     if response.status() != StatusCode::OK
         || response
             .content_length()
@@ -366,7 +534,7 @@ fn download(client: &Client, url: &Url, max: usize) -> Result<Arc<[u8]>, &'stati
     if bytes.len() > max || !supported_image(&bytes, is_svg) {
         return Err("Unsupported or oversized preview image");
     }
-    Ok(bytes.into())
+    Ok(Reply::Body(metadata, bytes.into()))
 }
 
 fn supported_image(bytes: &[u8], is_svg: bool) -> bool {
@@ -413,6 +581,35 @@ mod tests {
         assert!(!public_addr("2002:7f00:0001::".parse().unwrap()));
     }
 
+    #[test]
+    fn conditional_transfer_prefers_etag_then_last_modified() {
+        use std::{io::Write, net::TcpListener};
+        for etag in ["\"v1\"", ""] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let worker = std::thread::spawn(move || {
+                let (mut peer, _) = listener.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = peer.read(&mut buf).unwrap();
+                let text = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                assert_eq!(text.contains("if-none-match: \"v1\""), !etag.is_empty());
+                assert_eq!(text.contains("if-modified-since:"), etag.is_empty());
+                assert!(!text.contains("referer:") && !text.contains("cookie:"));
+                peer.write_all(b"HTTP/1.1 304 Not Modified\r\nCache-Control: max-age=120\r\nConnection: close\r\n\r\n").unwrap();
+            });
+            let m = disk::Meta {
+                etag: etag.into(),
+                modified: "Thu, 01 Jan 1970 00:00:01 GMT".into(),
+                ..Default::default()
+            };
+            let url = Url::parse(&format!("http://{addr}/image")).unwrap();
+            let client = Client::builder().no_proxy().build().unwrap();
+            assert!(
+                matches!(transfer(&client,&url,1024,Some(&m)),Ok(Reply::Same(new)) if new.fresh>=disk::now()+118)
+            );
+            worker.join().unwrap();
+        }
+    }
     // This tests the transfer/size/format boundary with a loopback HTTP fixture. The
     // production client rejects loopback and plaintext before it ever gets this far.
     fn fixture_response(

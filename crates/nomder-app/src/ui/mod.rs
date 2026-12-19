@@ -35,8 +35,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = s.active_doc();
-    let show_find = s.find_open && d.is_some_and(|d| d.mode.preview() && !d.literal_page());
-    let hits = if show_find {
+    let show_find = s.find_open && d.is_some_and(|d| d.mode.preview());
+    let hits = if show_find && d.is_some_and(|d| d.large.is_none()) {
         d.map(|d| s.preview_search.hits(d, &s.query.text))
     } else {
         s.preview_search.clear();
@@ -45,6 +45,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let count = hits.as_ref().map_or(0, |hits| hits.len());
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
+    s.remote_images.borrow_mut().document(d.map(|d| d.id));
     s.remote_images.borrow_mut().begin_preview(
         d.filter(|d| d.mode.preview() && preview::windowed(d))
             .map(|d| d.id),

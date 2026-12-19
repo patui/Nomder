@@ -1,0 +1,96 @@
+diff --git a/crates/rune-kit-core/src/markdown/cache.rs b/crates/rune-kit-core/src/markdown/cache.rs
+index 3c9a985752598b471cff293c24fa1ee8624c6edf..36e39d41162f39444d9cfe21074cb83cb8313bdb 100644
+--- a/crates/rune-kit-core/src/markdown/cache.rs
++++ b/crates/rune-kit-core/src/markdown/cache.rs
+@@ -272,6 +272,21 @@ pub(super) fn doc_cached_with_transform(src: &str, dialect: Dialect, transform:
+     (doc, meta)
+ }
+ 
++/// Reuse only the exact static parse already prepared by a windowed Markdown view.
++pub(super) fn preview_cached_doc(src: &str, key: StreamSourceKey, dialect: Dialect) -> Option<Doc> {
++    let slot = verified::VerifiedSlotKey { source_id: key.source_id, dialect, transform_id: None };
++    CACHE.try_with(|cell| {
++        let mut cache = cell.try_borrow_mut().ok()?;
++        if verified::resolve_stream(cache.verified.meta_of(&slot), key, src.len())
++            != verified::StreamResolution::ExactHit
++        {
++            return None;
++        }
++        // No source backing is needed; the search consumes these Rc handles directly.
++        cache.verified.touch_hit(&slot, src, false).map(|(doc, _, _, _)| doc)
++    }).ok().flatten()
++}
++
+ /// [`doc_cached`] for a source still arriving.
+ #[cfg(test)]
+ pub(super) fn stream_cached(src: &str) -> Doc { stream_cached_with_meta(src, Dialect::default()).0 }
+diff --git a/crates/rune-kit-core/src/markdown/find.rs b/crates/rune-kit-core/src/markdown/find.rs
+index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6 100644
+--- a/crates/rune-kit-core/src/markdown/find.rs
++++ b/crates/rune-kit-core/src/markdown/find.rs
+@@ -6,7 +6,7 @@ use std::ops::Range;
+ 
+ use crate::search::{FoldScratch, FoldSearcher};
+ 
+-use super::{Block, BlockMap, Dialect, InputTransform, Markdown, Source, SpanMap, doc_cached_with_transform};
++use super::{Block, BlockMap, Dialect, InputTransform, Markdown, Source, SpanMap, StreamSourceKey, doc_cached_with_transform};
+ 
+ mod ranges;
+ #[cfg(feature = "mermaid")]
+@@ -76,7 +76,7 @@ pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>> {
+ /// Use this when the view enables parse-time options such as [`Markdown::html_as_text`] or
+ /// [`Markdown::hard_breaks`] so search matches the text that draws.
+ pub fn find_with(src: &str, query: &str, case: Case, dialect: Dialect) -> Vec<Vec<Range<usize>>> {
+-    find_impl(src, query, case, dialect, None)
++    find_impl(src, query, case, dialect, None, None)
+ }
+ 
+ /// [`find_with`] over `src` after applying `transform`, sharing the parse cache with [`Markdown`].
+@@ -89,7 +89,7 @@ pub fn find_with_transform(
+     dialect: Dialect,
+     transform: &InputTransform,
+ ) -> Vec<Vec<Range<usize>>> {
+-    find_impl(src, query, case, dialect, Some(transform))
++    find_impl(src, query, case, dialect, Some(transform), None)
+ }
+ 
+ fn find_impl(
+@@ -98,11 +98,15 @@ fn find_impl(
+     case: Case,
+     dialect: Dialect,
+     transform: Option<&InputTransform>,
++    preview_key: Option<StreamSourceKey>,
+ ) -> Vec<Vec<Range<usize>>> {
+     if src.is_empty() || query.is_empty() {
+         return Vec::new();
+     }
+-    let ((blocks, sources, _, _, maps), _) = doc_cached_with_transform(src, dialect, transform);
++    let (blocks, sources, _, _, maps) = preview_key
++        .filter(|_| transform.is_none())
++        .and_then(|key| super::cache::preview_cached_doc(src, key, dialect))
++        .unwrap_or_else(|| doc_cached_with_transform(src, dialect, transform).0);
+     let needle = Needle::new(query, case);
+     let mut out = Vec::new();
+     find_in_blocks(src, &blocks, &sources, &maps, &needle, &mut out);
+@@ -110,6 +114,21 @@ fn find_impl(
+ }
+ 
+ impl Markdown {
++    /// Finds over the current static preview's cached parse when its proof still
++    /// matches. New, evicted or stale previews fall back to ordinary `find`.
++    ///
++    /// Use the same `StreamSourceKey` as `Markdown::stream_key`, with a unique
++    /// document identifier and a revision advanced for every content change.
++    /// Only the default dialect and no input transform are used by this method.
++    pub fn find_with_preview_key(
++        src: &str,
++        query: &str,
++        case: Case,
++        key: StreamSourceKey,
++    ) -> Vec<Vec<Range<usize>>> {
++        find_impl(src, query, case, Dialect::new(), None, Some(key))
++    }
++
+     /// Finds non-overlapping matches of `query` in the rendered text of `src` (see [`find`]).
+     pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>> {
+         find(src, query, case)

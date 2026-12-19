@@ -3,22 +3,71 @@ use super::{INTRO, Mode};
 use nomder_core::{
     files::{Disk, MAX_BYTES},
     outline::{Heading, headings, markdown_index},
-    paging::Pages,
+    disk_pages::{Page, Source},
 };
 use rune::TextEdit;
+use rune_kit::markdown::StreamSourceKey;
 use std::{
     path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime},
 };
 
 pub(crate) const WINDOWED_PREVIEW_BYTES: usize = 64 * 1024;
 const PREVIEW_IDLE: Duration = Duration::from_millis(90);
 const PREVIEW_MAX_WAIT: Duration = Duration::from_millis(275);
+// The Rune cache is thread-local but can serve several app states on that
+// thread. A tab ID is only unique within one State, not across that cache.
+static NEXT_PREVIEW_ID: AtomicU64 = AtomicU64::new(1 << 63);
 
 pub(crate) struct LargeReader {
-    pub(crate) pages: Pages,
+    pub(crate) pages: Vec<Page>,
+    pub(crate) source: std::sync::Arc<Source>,
+    pub(crate) text: String,
+    pub(crate) index_error: Option<String>,
+    pub(crate) worker: Option<std::sync::mpsc::Receiver<Result<Vec<Page>, String>>>,
+    pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) current: usize,
     pub(crate) jump: TextEdit,
+    pub(crate) find: Option<DiskFind>,
+    pub(crate) hit: Option<(String, u64)>,
+    pub(crate) reveal_hit: bool,
+}
+
+type FindResponse = Result<Option<(usize, u64)>, String>;
+pub(crate) struct DiskFind {
+    pub(crate) query: String,
+    pub(crate) inbox: std::sync::mpsc::Receiver<FindResponse>,
+    pub(crate) stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Drop for DiskFind {
+    fn drop(&mut self) { self.stop.store(true, std::sync::atomic::Ordering::Relaxed); }
+}
+impl LargeReader {
+    pub(crate) fn start_find(&mut self, query: &str, forward: bool) -> Result<(), String> {
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+        if query.len() > nomder_core::paging::PAGE_BYTES {
+            return Err("Search query is longer than one page".into());
+        }
+        if let Some(error) = &self.index_error { return Err(error.clone()); }
+        let anchor = self.hit.as_ref().filter(|(q, _)| q == query).map(|(_, offset)| *offset);
+        self.find = None;
+        let (sender, inbox) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = Arc::clone(&stop);
+        let source = Arc::clone(&self.source);
+        let input = query.to_owned();
+        super::large_jobs::enqueue(move || {
+            if !token.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = sender.send(source.find(&input, anchor, forward, &token));
+            }
+        })?;
+        self.find = Some(DiskFind { query: query.to_owned(), inbox, stop });
+        Ok(())
+    }
+}
+impl Drop for LargeReader {
+    fn drop(&mut self) { self.cancel.store(true, std::sync::atomic::Ordering::Relaxed); }
 }
 
 pub(crate) struct Document {
@@ -43,6 +92,7 @@ pub(crate) struct Document {
     // uses edit.text; all preview offsets refer to this snapshot's revision.
     preview_text: Option<String>,
     pub(crate) preview_revision: u64,
+    preview_identity: u64,
     preview_pending: Option<(Instant, Instant)>,
     index_dirty: bool,
     pub(crate) scroll_sync: ScrollSync,
@@ -81,6 +131,7 @@ impl Document {
             blocks,
             preview_text: None,
             preview_revision: 0,
+            preview_identity: NEXT_PREVIEW_ID.fetch_add(1, Ordering::Relaxed),
             preview_pending: None,
             index_dirty: false,
             scroll_sync: ScrollSync::default(),
@@ -151,7 +202,6 @@ impl Document {
     }
 
     pub(crate) fn replace_disk(&mut self, disk: Disk) {
-        let page = self.large.as_ref().map_or(0, |r| r.current);
         self.modified = disk.modified;
         self.len = disk.len;
         self.bom = disk.bom;
@@ -159,13 +209,40 @@ impl Document {
         self.preview_text = None;
         self.preview_pending = None;
         self.index_dirty = false;
-        if disk.len > MAX_BYTES {
-            let pages = Pages::new(disk.text);
-            let current = page.min(pages.count() - 1);
+        if let (Some(source), Some(first)) = (disk.source, disk.first_page) {
+            use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
+            let source = Arc::new(source);
+            let background = Arc::clone(&source);
+            let (send, worker) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let stop = Arc::clone(&cancel);
+            let queued = super::large_jobs::enqueue(move || {
+                if stop.load(Ordering::Relaxed) { return; }
+                let result = (|| {
+                    let mut scan = background.scan()?;
+                    let mut index = Vec::new();
+                    while !stop.load(Ordering::Relaxed) {
+                        let Some((page, _)) = scan.next_page()? else {
+                            index.shrink_to_fit();
+                            return Ok(index);
+                        };
+                        index.push(page);
+                        if index.len() >= 70_000 {
+                            return Err("Large-file page index exceeded its limit.".into());
+                        }
+                    }
+                    Err("Index cancelled".into())
+                })();
+                let _ = send.send(result);
+            });
+            let (worker, index_error) = match queued {
+                Ok(()) => (Some(worker), None),
+                Err(error) => (None, Some(error)),
+            };
             self.large = Some(LargeReader {
-                pages,
-                current,
-                jump: TextEdit::new((current + 1).to_string()),
+                pages: vec![first], source, text: disk.text,
+                index_error, worker, cancel,
+                current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
             });
             self.saved = String::new();
             self.edit = TextEdit::new("");
@@ -217,9 +294,7 @@ impl Document {
     }
 
     pub(crate) fn disk_source(&self) -> &str {
-        self.large
-            .as_ref()
-            .map_or(self.saved.as_str(), |r| r.pages.source())
+        self.saved.as_str()
     }
 
     pub(crate) fn preview_source(&self) -> &str {
@@ -227,14 +302,21 @@ impl Document {
             self.preview_text
                 .as_deref()
                 .unwrap_or(self.edit.text.as_str()),
-            |r| r.pages.page(r.current).0,
+            |r| r.text.as_str(),
         )
+    }
+
+    /// This same proof is needed by both the windowed view and Find.
+    pub(crate) fn preview_key(&self) -> Option<StreamSourceKey> {
+        let len = self.preview_source().len();
+        (self.large.is_none() && len >= WINDOWED_PREVIEW_BYTES && self.blocks.len() > 32)
+            .then(|| StreamSourceKey::new(self.preview_identity, self.preview_revision, len))
     }
 
     pub(crate) fn literal_page(&self) -> bool {
         self.large
             .as_ref()
-            .is_some_and(|r| r.pages.page(r.current).1)
+            .is_some_and(|r| r.pages[r.current].literal)
     }
 
     pub(crate) fn refresh_page_outline(&mut self) {

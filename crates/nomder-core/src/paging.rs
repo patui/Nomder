@@ -81,7 +81,7 @@ impl Pages {
     }
 }
 
-fn next_fence(fence: Option<(u8, usize)>, line: &str) -> Option<(u8, usize)> {
+pub(crate) fn next_fence(fence: Option<(u8, usize)>, line: &str) -> Option<(u8, usize)> {
     let b = line.as_bytes();
     let indent = b.iter().take_while(|c| **c == b' ').count();
     let rest = &b[indent..];

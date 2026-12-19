@@ -16,6 +16,7 @@ use std::{
 };
 
 fn setup(s: &mut State, wake: rune::Waker) {
+    s.remote_images.borrow_mut().init_user();
     s.math.set_waker(wake.clone());
     #[cfg(not(test))]
     s.start_file_watch(wake.clone());
@@ -24,6 +25,69 @@ fn setup(s: &mut State, wake: rune::Waker) {
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let mut changed = s.math.changed();
+    let mut match_ready = None;
+    let active = s.active;
+    for d in &mut s.docs {
+        if let Some(r) = &mut d.large && let Some(inbox) = &r.worker {
+            use std::sync::mpsc::TryRecvError;
+            match inbox.try_recv() {
+                Ok(result) => {
+                    r.worker = None;
+                    match result {
+                        Ok(pages) if !pages.is_empty() => r.pages = pages,
+                        Ok(_) => {}
+                        Err(error) => { r.index_error = Some(error.clone()); s.status = error; },
+                    }
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
+                Err(TryRecvError::Disconnected) => { r.worker = None; r.index_error = Some("Page indexing interrupted".into()); changed = true; }
+            }
+        }
+    }
+    for (i,d) in s.docs.iter_mut().enumerate() {
+        let Some(r) = &mut d.large else { continue };
+        if r.find.as_ref().is_some_and(|f| i != active || !s.find_open || f.query != s.query.text) {
+            r.find = None;
+        }
+        if r.hit.as_ref().is_some_and(|(q,_)| !s.find_open || q != &s.query.text) {
+            r.hit = None;
+            changed = true;
+        }
+        if i == active && std::mem::take(&mut r.reveal_hit) && r.hit.is_some() {
+            tx.scroll_center_in_instant(format!("scroll-{}", d.id), format!("disk-hit-{}", d.id));
+        }
+        if let Some(f) = &r.find && r.worker.is_none() {
+            use std::sync::mpsc::TryRecvError;
+            match f.inbox.try_recv() {
+                Ok(result) => {
+                    match_ready = Some((f.query.clone(), result));
+                    r.find = None;
+                    changed = true;
+                }
+                Err(TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
+                Err(TryRecvError::Disconnected) => { r.find = None; changed = true; }
+            }
+        }
+    }
+    if let Some((query,result)) = match_ready {
+        match result {
+            Ok(Some((page, pos))) => {
+                s.go_to_page(Some(page + 1), tx);
+                if s.status.is_empty() && let Some(d) = s.active_doc_mut()
+                    && let Some(r) = &mut d.large && r.current == page {
+                    r.hit = Some((query, pos));
+                    // Navigation resets the old page's offset. Wait for the
+                    // new page to mount before revealing its exact source hit.
+                    r.reveal_hit = true;
+                    tx.wake_after(Duration::from_millis(32));
+                    s.status = format!("Match on page {}; file byte {}", page + 1, pos + 1);
+                }
+            }
+            Ok(None) => s.status = "No match in file.".into(),
+            Err(error) => s.status = error,
+        }
+    }
     if changed {
         s.preview_search.clear();
     }
@@ -39,15 +103,14 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         .values()
         .filter(|i| i.is_ready())
         .count();
+    if let Some(cache) = s.images.as_ref() {
+        changed |= s.remote_images.borrow_mut().refresh_results(cache);
+    }
     s.remote_images.borrow_mut().trim_windowed();
     let ready = ready + s.remote_images.borrow().ready_count();
     if ready != s.images_ready {
         s.images_ready = ready;
         changed = true;
-    }
-    if s.last_query != s.query.text {
-        s.last_query = s.query.text.clone();
-        s.search_index = None;
     }
     let poll_interval = Duration::from_secs(1);
     let polling_due = now.saturating_duration_since(s.last_check) >= poll_interval;
@@ -115,6 +178,8 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.tab_context = None;
             s.find_open = false;
             s.query = TextEdit::new("");
+            s.preview_search.clear();
+            s.search_index = None;
         }
         true
     } else if ev.is_command('q') {
@@ -197,8 +262,8 @@ pub(crate) fn build() -> App<State> {
             );
             false
         })
-        .on_close(flush_window_geometry)
-        .on_quit(flush_window_geometry)
+        .on_close(finish_window)
+        .on_quit(finish_window)
         .on_open_files(|s, files, tx| {
             s.open(files);
             s.reveal_active_tab(tx);
@@ -230,6 +295,10 @@ fn desktop_presentation(app: App<State>) -> App<State> {
     app
 }
 
+fn finish_window(s: &mut State, tx: &mut Tx) {
+    s.remote_images.borrow().finish_settings();
+    flush_window_geometry(s, tx);
+}
 fn flush_window_geometry(s: &mut State, _: &mut Tx) {
     if let Err(err) = s.window_geometry.flush() {
         eprintln!("Could not save Nomder window geometry: {err}");

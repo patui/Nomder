@@ -9,7 +9,7 @@ use rune_kit::Markdown;
 pub(super) fn find_panel(s: &State, count: usize) -> El {
     let t = tok::theme(s.dark);
     let label = if s.docs[s.active].large.is_some() {
-        "Find in this page"
+        "Find in file source"
     } else {
         "Find in preview"
     };
@@ -34,12 +34,22 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                 .fill(t.bg)
                 .radius(4.)
                 .on_edit(|s: &mut State| &mut s.query)
+                .on_input_key(|s: &mut State, ev, tx| {
+                    if ev.key == rune::Key::Enter && s.active_doc().is_some_and(|d| d.large.is_some()) {
+                        find_step(s, tx, !ev.mods.shift);
+                        true
+                    } else {
+                        false
+                    }
+                })
                 .on_input_change(|s: &mut State, _| {
                     s.search_index = None;
                 }),
         )
         .child(
-            text(format!("{count}"))
+            text(if let Some(r) = s.docs[s.active].large.as_ref() {
+                if r.find.is_some() { "Searching…".to_owned() } else { String::new() }
+            } else { count.to_string() })
                 .key("find-count")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -53,6 +63,7 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
         .child(button("close-find", "×", s.dark, |s, _| {
             s.find_open = false;
             s.query = TextEdit::new("");
+            s.preview_search.clear();
             s.search_index = None;
         }))
 }
@@ -60,10 +71,6 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
 pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     s.menu = false;
     let Some(d) = s.active_doc() else { return };
-    if d.literal_page() {
-        s.status = "Find is unavailable for this raw-text page.".into();
-        return;
-    }
     let needs_preview = !d.mode.preview();
     s.find_open = true;
     if needs_preview {
@@ -72,6 +79,16 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     tx.focus("find", true);
 }
 pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
+    let q = s.query.text.clone();
+    if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut()) {
+        if q.is_empty() { return; }
+        s.status = match r.start_find(&q, forward) {
+            Ok(()) => "Searching file source…".into(),
+            Err(error) => error,
+        };
+        tx.wake_after(std::time::Duration::from_millis(30));
+        return;
+    }
     let Some(d) = s.active_doc() else { return };
     if !d.mode.preview() || d.literal_page() {
         return;
@@ -109,7 +126,7 @@ pub(super) fn large_reader(s: &State) -> El {
         .as_ref()
         .expect("large page controls only for large documents");
     let page = r.current + 1;
-    let count = r.pages.count();
+    let count = r.pages.len();
     let t = tok::theme(s.dark);
     let prev = page.saturating_sub(1);
     row()
@@ -121,10 +138,10 @@ pub(super) fn large_reader(s: &State) -> El {
         .px(12.)
         .fill(t.card)
         .child(
-            text(if d.literal_page() {
-                "Read-only · Raw text"
+            text(if r.hit.is_some() { "Read-only · Search result in source" } else if d.literal_page() {
+                "Read-only · Raw text (block crosses page)"
             } else {
-                "Read-only · Large file"
+                "Read-only · Page-local preview"
             })
             .color(t.text)
             .font(type_::LABEL)
@@ -163,7 +180,7 @@ pub(super) fn large_reader(s: &State) -> El {
                 }),
         )
         .child(
-            text(format!("/ {count}"))
+            text(if r.worker.is_some() { "/ Indexing…".to_owned() } else if r.index_error.is_some() { "/ Index unavailable (reload to retry)".to_owned() } else { format!("/ {count}") })
                 .key("page-count")
                 .font(type_::LABEL)
                 .color(t.text_secondary),

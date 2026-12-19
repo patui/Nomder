@@ -718,3 +718,38 @@ fn last_named_tab_closes_and_empty_workspace_can_open_files_again() {
     assert_eq!(open_ids(&rt), [2]);
     assert_eq!(active_path(&rt), Some(source.as_path()));
 }
+
+#[test]
+fn image_settings_submenu_toggles_offline_and_disk_independently() {
+    let dir = Fixture::new();
+    let mut rt = runtime(&[]);
+    rt.update(|s, _| s.remote_images.borrow_mut().test_storage(&dir.0));
+    for (key, offline, disk) in [
+        ("image-offline", true, true),
+        ("image-cache", true, false),
+        ("image-purge", true, false),
+    ] {
+        rt.click("more");
+        settle(&mut rt);
+        let (x, y) = rt.find("image-settings").expect("image settings visible");
+        rt.pointer_move(x, y);
+        settle(&mut rt);
+        if rt.find(key).is_none() {
+            rt.click("image-settings");
+            settle(&mut rt);
+        }
+        rt.click(key);
+        settle(&mut rt);
+        assert_eq!(rt.state.remote_images.borrow().enabled(true), offline);
+        assert_eq!(rt.state.remote_images.borrow().enabled(false), disk);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while fs::read_to_string(dir.0.join("image-prefs")).unwrap_or_default() != "disk=0\noffline=1\n"
+    {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    rt.update(|s, _| s.remote_images.borrow_mut().test_storage(&dir.0));
+    assert!(rt.state.remote_images.borrow().enabled(true));
+    assert!(!rt.state.remote_images.borrow().enabled(false));
+}

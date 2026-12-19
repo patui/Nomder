@@ -5,9 +5,8 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Set-Location $PSScriptRoot
 $lock = @(Get-Content -LiteralPath 'patches/rune.lock')
-if ($lock.Count -ne 4) { throw 'Invalid Rune source lock' }
-$rev, $path, $base, $patched = $lock
-$patch = Join-Path $PSScriptRoot 'patches/rune-leading-ascii-bidi.patch'
+if ($lock.Count -lt 2) { throw 'Invalid Rune source lock' }
+$rev = $lock[0]
 function Invoke-Git { & git @args; if ($LASTEXITCODE -ne 0) { throw "Git failed: $args" } }
 function Refuse-Rune([string] $Reason) {
     throw "Unexpected Rune checkout at deps/rune ($Reason); refusing to overwrite local work."
@@ -29,17 +28,46 @@ if ($found -cne $rev) {
     $status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
 }
 
-$blob = Invoke-Git -C deps/rune hash-object "--path=$path" $path
-if ($status.Count -eq 1 -and $status[0] -ceq " M $path" -and $blob -ceq $patched) {
-    # Exactly Nomder's already-applied patch, without staged or other changes.
-} elseif ($status.Count -eq 0 -and $blob -ceq $base) {
-    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $patch
-    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $patch
-    if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $patched) {
-        Refuse-Rune 'patch output did not match the lock'
+# Verify the whole tree before modifying it. Each patch piece must be either
+# fully present or fully absent; Bidi-only installs upgrade without resets.
+$expected = @()
+$ready = @()
+$pending = @()
+$pieces = @()
+foreach ($line in $lock[1..($lock.Count - 1)]) {
+    $fields = @($line -split "`t")
+    if ($fields.Count -ne 4 -or $fields[2] -cnotmatch '^[0-9a-f]{40}$' -or $fields[3] -cnotmatch '^[0-9a-f]{40}$') {
+        Refuse-Rune 'invalid source lock entry'
     }
-} else {
-    Refuse-Rune 'dirty or different from the exact Nomder patch'
+    $piece, $path, $base, $patched = $fields
+    $blob = Invoke-Git -C deps/rune hash-object "--path=$path" $path
+    if ($blob -ceq $patched) {
+        $expected += " M $path"
+        $ready += $piece
+    } elseif ($blob -ceq $base) {
+        $pending += $piece
+    } else {
+        Refuse-Rune "modified source $path"
+    }
+    $pieces += [pscustomobject]@{Path = $path; Patched = $patched}
+}
+if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
+    Refuse-Rune 'unexpected staged, untracked or modified files'
+}
+$patches = @()
+foreach ($piece in ($pending | Sort-Object -Unique)) {
+    if ($ready -ccontains $piece) { Refuse-Rune "only part of $piece is applied" }
+    $patches += Join-Path $PSScriptRoot "patches/$piece"
+}
+if ($patches.Count -gt 0) {
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @patches
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @patches
+}
+foreach ($file in $pieces) {
+    $path = $file.Path
+    if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched) {
+        Refuse-Rune "patch output did not match the lock for $path"
+    }
 }
 
 if ($PrepareOnly) { return }

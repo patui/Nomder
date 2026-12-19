@@ -6,7 +6,7 @@ use super::{
 };
 use crate::workspace::{Mode, State, commands::open_dialog};
 use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text, tok};
-use rune_kit::{Kit, Menu, MenuItem, Placement};
+use rune_kit::{Kit, Menu, MenuEntry, MenuItem, Placement};
 
 static EDIT_ICON: Icon = Icon {
     name: "nomder-edit",
@@ -117,6 +117,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         s.dark,
         |s, _| {
             s.tab_context = None;
+            s.remote_images.borrow_mut().menu = false;
             s.menu = !s.menu;
         },
     );
@@ -145,7 +146,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .separator()
         .item(
             action("show-find", "Find…", reveal_find)
-                .disabled(d.is_none_or(|d| d.literal_page()))
+                .disabled(d.is_none())
                 .shortcut(format!("{modifier}F")),
         )
         .item(
@@ -180,7 +181,30 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         "File Associations…",
         super::file_associations::open,
     ));
-    menu.separator()
+    let image_settings = MenuItem::new("Remote Images")
+        .key("image-settings")
+        .submenu(
+            vec![
+                MenuEntry::item(
+                    action("image-cache", "Cache on Disk", |s, _| {
+                        s.remote_images.borrow_mut().setting(0)
+                    })
+                    .checked(s.remote_images.borrow().enabled(false)),
+                ),
+                MenuEntry::item(
+                    action("image-offline", "Offline (Cache Only)", |s, _| {
+                        s.remote_images.borrow_mut().setting(1)
+                    })
+                    .checked(s.remote_images.borrow().enabled(true)),
+                ),
+                MenuEntry::item(action("image-purge", "Clear Cached Images", |s, _| {
+                    s.remote_images.borrow_mut().setting(2)
+                })),
+            ],
+            s.remote_images.borrow().menu,
+        )
+        .on_submenu(|s: &mut State, open| s.remote_images.borrow_mut().menu = open);
+    menu.item(image_settings)
         .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
         .on_close(|s: &mut State| s.menu = false)
@@ -250,7 +274,8 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
         .separator()
         .item(action("tab-close", "Close Tab", 0))
         .item(
-            action("tab-close-others", "Close Other Tabs", 1).disabled(!s.can_close_group(i, false)),
+            action("tab-close-others", "Close Other Tabs", 1)
+                .disabled(!s.can_close_group(i, false)),
         )
         .item(
             action("tab-close-right", "Close Tabs to the Right", 2)

@@ -1,4 +1,4 @@
 60cc4d6173295bc40ed772d48fe60587ee4b1669
-crates/rune-kit-core/src/markdown/bidi.rs
-90115fd5f0ea73b1ff5ea6741f7bee72073e53b3
-218f2b4552d062c151025a55e38b0631bff2abd3
+rune-leading-ascii-bidi.patch	crates/rune-kit-core/src/markdown/bidi.rs	90115fd5f0ea73b1ff5ea6741f7bee72073e53b3	218f2b4552d062c151025a55e38b0631bff2abd3
+rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/cache.rs	3c9a985752598b471cff293c24fa1ee8624c6edf	36e39d41162f39444d9cfe21074cb83cb8313bdb
+rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/find.rs	29d775361073ac6d1e4b96bde32496b6cc0fc5a5	0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6

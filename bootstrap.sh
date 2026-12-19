@@ -5,13 +5,8 @@ case "$#:${1-}" in
   0:|1:--prepare-only) ;;
   *) printf 'Usage: %s [--prepare-only]\n' "$0" >&2; exit 2 ;;
 esac
-{
-  IFS= read -r rev
-  IFS= read -r path
-  IFS= read -r base
-  IFS= read -r patched
-} < patches/rune.lock
-patch="$PWD/patches/rune-leading-ascii-bidi.patch"
+IFS= read -r rev < patches/rune.lock
+rev=${rev%$'\r'}
 rune() { git -C deps/rune "$@"; }
 refuse() { printf 'Unexpected Rune checkout at deps/rune (%s); refusing to overwrite local work.\n' "$1" >&2; exit 1; }
 
@@ -32,15 +27,49 @@ if [[ "$found" != "$rev" ]]; then
   status="$(rune status --porcelain=v1 --untracked-files=all)"
 fi
 
-blob="$(rune hash-object --path="$path" "$path")"
-if [[ "$status" == " M $path" && "$blob" == "$patched" ]]; then
-  : # Exactly Nomder's already-applied patch, without staged or other changes.
-elif [[ -z "$status" && "$blob" == "$base" ]]; then
-  rune apply --check --ignore-space-change --whitespace=error "$patch"
-  rune apply --ignore-space-change --whitespace=error "$patch"
-  [[ "$(rune hash-object --path="$path" "$path")" == "$patched" ]] || refuse 'patch output did not match the lock'
-else
-  refuse 'dirty or different from the exact Nomder patch'
+# The lock identifies every modified blob. Handle both initially clean Rune
+# and an existing checkout with exactly the previous Nomder Bidi patch.
+expected=""
+ready=""
+pending=""
+targets=()
+patched_blobs=()
+entries=0
+{
+  IFS= read -r _rev
+  while IFS=$'\t' read -r piece path base patched; do
+    patched=${patched%$'\r'}
+    [[ -n "$piece" && -n "$path" && "$base" =~ ^[0-9a-f]{40}$ && "$patched" =~ ^[0-9a-f]{40}$ ]] ||
+      refuse 'invalid source lock entry'
+    blob="$(rune hash-object --path="$path" "$path")"
+    case "$blob" in
+      "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
+      "$base") pending="${pending}$piece"$'\n' ;;
+      *) refuse "modified source $path" ;;
+    esac
+    entries=$((entries + 1))
+    targets+=("$path")
+    patched_blobs+=("$patched")
+  done
+} < patches/rune.lock
+[[ "$entries" -gt 0 ]] || refuse 'empty source lock'
+contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort)"
+[[ "$status" == "$contents" ]] || refuse 'unexpected staged, untracked or modified files'
+patches=()
+if [[ -n "$pending" ]]; then
+  while IFS= read -r piece; do
+    if [[ -n "$ready" ]] && printf '%s\n' "$ready" | grep -Fxq -- "$piece"; then
+      refuse "only part of $piece is applied"
+    fi
+    patches+=("$PWD/patches/$piece")
+  done < <(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u)
+  rune apply --check --ignore-space-change --whitespace=error "${patches[@]}"
+  rune apply --ignore-space-change --whitespace=error "${patches[@]}"
 fi
+for i in "${!targets[@]}"; do
+  path="${targets[$i]}"
+  [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" ]] ||
+    refuse "patch output did not match the lock for $path"
+done
 [[ "${1-}" != "--prepare-only" ]] || exit 0
 cargo build --locked --release

@@ -11,6 +11,8 @@ pub const MAX_READING_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 pub struct Disk {
+    pub first_page: Option<crate::disk_pages::Page>,
+    pub source: Option<crate::disk_pages::Source>,
     pub text: String,
     pub bom: bool,
     pub modified: Option<SystemTime>,
@@ -23,7 +25,11 @@ pub fn read_disk(path: &Path) -> Result<Disk, String> {
 /// Read a workspace document, including the bounded read-only tier. The
 /// editor/save baseline deliberately still uses the smaller read_disk limit.
 pub fn read_document(path: &Path) -> Result<Disk, String> {
-    read_limited(path, MAX_READING_BYTES)
+    let source = crate::disk_pages::Source::open(path)?;
+    if source.len() <= MAX_BYTES { return read_disk(path); }
+    let (page, text) = source.first()?;
+    Ok(Disk { len: source.len(), modified: source.modified(), bom: source.bom(), text,
+        first_page: Some(page), source: Some(source) })
 }
 
 fn read_limited(path: &Path, limit: u64) -> Result<Disk, String> {
@@ -54,6 +60,8 @@ fn read_limited(path: &Path, limit: u64) -> Result<Disk, String> {
         text.drain(..3);
     }
     Ok(Disk {
+        source: None,
+        first_page: None,
         text,
         bom,
         modified: meta.modified().ok(),

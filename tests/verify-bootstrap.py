@@ -12,7 +12,10 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN, FILE, BASE, PATCHED = (ROOT / "patches/rune.lock").read_text().splitlines()
+PIN, *ROWS = (ROOT / "patches/rune.lock").read_text().splitlines()
+FILES = [entry.split("\t") for entry in ROWS]
+BIDI_PATCH, BIDI, _, _ = FILES[0]
+assert len(FILES) >= 3
 
 
 def call(args, *, cwd, env=None, ok=True):
@@ -37,7 +40,6 @@ def suite(binary, seed, autocrlf):
             shutil.copyfile(ROOT / name, root / name)
         shutil.copytree(ROOT / "patches", root / "patches")
         repo = root / "deps/rune"
-        bidi = repo / FILE
         cmd = (["bash", "bootstrap.sh", "--prepare-only"] if binary == "bash" else
                ["pwsh", "-NoProfile", "-NonInteractive", "-File", "bootstrap.ps1", "-PrepareOnly"])
 
@@ -47,44 +49,69 @@ def suite(binary, seed, autocrlf):
         def bootstrap(ok=True):
             return call(cmd, cwd=root, env=env, ok=ok)
 
+        def state():
+            sums = {(repo / path): hashlib.sha256((repo / path).read_bytes()).hexdigest()
+                    for _, path, _, _ in FILES}
+            return git("status", "--porcelain=v1", "--untracked-files=all"), sums
+
         def expect_preserved():
-            before = hashlib.sha256(bidi.read_bytes()).hexdigest()
-            status = git("status", "--porcelain=v1", "--untracked-files=all")
+            before = state()
             _, err = bootstrap(ok=False)
-            assert "refusing to overwrite local work" in err, err
-            assert status == git("status", "--porcelain=v1", "--untracked-files=all")
-            assert before == hashlib.sha256(bidi.read_bytes()).hexdigest()
+            # PowerShell may wrap errors across differently sized native consoles.
+            assert "Unexpected Rune checkout" in err and "refusing to overwrite" in err, err
+            assert state() == before
+
+        def assert_complete():
+            assert git("rev-parse", "HEAD") == PIN
+            for _, path, _base, patched in FILES:
+                assert git("hash-object", f"--path={path}", path) == patched
+            assert git("status", "--porcelain=v1", "--untracked-files=all") == "\n".join(
+                sorted(f" M {path}" for _, path, _, _ in FILES)
+            )
 
         bootstrap()
-        assert git("rev-parse", "HEAD") == PIN
-        assert git("hash-object", f"--path={FILE}", FILE) == PATCHED
-        stamp = bidi.stat().st_mtime_ns
-        bytes0 = bidi.read_bytes()
+        assert_complete()
+        files = {path: ((repo / path).read_bytes(), (repo / path).stat().st_mtime_ns)
+                 for _, path, _, _ in FILES}
         bootstrap()
-        assert bidi.stat().st_mtime_ns == stamp
-        assert bidi.read_bytes() == bytes0
+        for path, (data, stamp) in files.items():
+            assert (repo / path).read_bytes() == data
+            assert (repo / path).stat().st_mtime_ns == stamp
 
-        # Refuse an unrelated addition, tracked staged flags, and drift outside
-        # the exact hunk in the same file (reverse-apply alone misses this).
+        # Unrelated additions, staged hashes and subtle unrelated modifications
+        # in the same tracked source remain protected.
         (repo/"unrelated").write_text("local changes")
         expect_preserved()
         (repo/"unrelated").unlink()
 
-        git("add", FILE)
+        git("add", BIDI)
         expect_preserved()
-        git("restore", "--staged", "--", FILE)
+        git("restore", "--staged", "--", BIDI)
 
-        bidi.write_bytes(bytes0 + b"\n// user edit outside the patch\n")
+        (repo/BIDI).write_bytes(files[BIDI][0] + b"\n// user edit outside the patch\n")
         expect_preserved()
+        (repo/BIDI).write_bytes(files[BIDI][0])
 
-        # An older pristine Rune checkout is a supported path too.
-        # Restoring here is only in the isolated test fixture.
-        git("restore", "--", FILE)
-        assert git("hash-object", f"--path={FILE}", FILE) == BASE
+        # A complete Bidi-only install upgrades without rewriting Bidi.
+        find_paths = [path for patch, path, _, _ in FILES if patch != BIDI_PATCH]
+        git("restore", "--", *find_paths)
+        assert git("status", "--porcelain=v1", "--untracked-files=all") == f" M {BIDI}"
+        stamp = (repo/BIDI).stat().st_mtime_ns
         bootstrap()
-        assert git("hash-object", f"--path={FILE}", FILE) == PATCHED
-        assert git("status", "--porcelain=v1", "--untracked-files=all") == f" M {FILE}"
-        print(f"{binary} autocrlf={autocrlf}: first pass, repeat, dirty, staged, untracked, old checkout passed")
+        assert_complete()
+        assert (repo/BIDI).stat().st_mtime_ns == stamp
+
+        # Mixed state inside one multi-file patch is not a known old release.
+        git("restore", "--", find_paths[0])
+        expect_preserved()
+
+        # Released pin pristine again, including both needed patches.
+        git("restore", "--", *(part[1] for part in FILES))
+        for _, path, base, _ in FILES:
+            assert git("hash-object", f"--path={path}", path) == base
+        bootstrap()
+        assert_complete()
+        print(f"{binary} autocrlf={autocrlf}: clean, repeat, dirty, staged, untracked, Bidi-only upgrade, partial refusal passed")
 
 
 if __name__ == "__main__":

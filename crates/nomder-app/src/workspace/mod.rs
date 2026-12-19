@@ -1,6 +1,7 @@
 mod autosave;
 pub(crate) mod commands;
 mod document;
+mod large_jobs;
 mod file_watch;
 mod pinned;
 mod preview_search;
@@ -10,13 +11,13 @@ mod split_scroll;
 mod untitled;
 
 pub(crate) use document::{Document, WINDOWED_PREVIEW_BYTES};
-use nomder_core::files::{MAX_BYTES, MAX_READING_BYTES, markdown_path, read_disk, read_document};
+use nomder_core::files::{MAX_BYTES,  markdown_path, read_disk, read_document};
 use rune::{PointerPress, TextEdit};
 pub(crate) use split_scroll::BlockId;
 use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
-const LARGE_TOTAL_BYTES: u64 = 2 * MAX_READING_BYTES;
-const LARGE_BUDGET: &str = "Large-file reading limit reached (128 MiB across open large files). Close a large tab and retry.";
+const MAX_LARGE_TABS: usize = 8;
+const LARGE_TAB_LIMIT: &str = "Eight large files are already open. Close a large-file tab and retry.";
 const INTRO: &str = include_str!("../../../../Welcome.md");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +67,6 @@ pub(crate) struct State {
     pub(crate) status: String,
     pub(crate) search_index: Option<usize>,
     pub(crate) preview_search: preview_search::PreviewSearch,
-    pub(crate) last_query: String,
     pub(crate) last_check: Instant,
     pub(crate) file_watch: Option<file_watch::FileWatch>,
     pub(crate) math: rune_kit::math::Client,
@@ -104,7 +104,6 @@ impl Default for State {
             status: String::new(),
             search_index: None,
             preview_search: Default::default(),
-            last_query: String::new(),
             last_check: Instant::now(),
             file_watch: None,
             math: rune_kit::math::Client::default(),
@@ -162,19 +161,18 @@ impl State {
                 recent_changed |= remember && self.recent.remember(&path);
                 continue;
             }
-            let large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
             match read_document(&path) {
-                Ok(disk) if large_used + large_size(disk.len) <= LARGE_TOTAL_BYTES => {
+                Ok(disk) if disk.source.is_some() && self.docs.iter().filter(|d| d.large.is_some()).count() >= MAX_LARGE_TABS => {
+                    errors += 1;
+                    self.status = LARGE_TAB_LIMIT.into();
+                }
+                Ok(disk) => {
                     recent_changed |= remember && self.recent.remember(&path);
                     self.tab_drag.cancel();
                     self.docs
                         .push(Document::from_disk(self.next_id, path, disk));
                     self.next_id += 1;
                     self.active = self.docs.len() - 1;
-                }
-                Ok(_) => {
-                    errors += 1;
-                    self.status = LARGE_BUDGET.into();
                 }
                 Err(e) => {
                     errors += 1;
@@ -299,7 +297,7 @@ impl State {
         let manual = matches!(reason, Refresh::Manual);
         let verify_contents = manual || matches!(reason, Refresh::Notice(_));
         let mut changed = false;
-        let mut large_used: u64 = self.docs.iter().map(|d| large_size(d.len)).sum();
+        let mut large_tabs = self.docs.iter().filter(|d| d.large.is_some()).count();
         for d in &mut self.docs {
             let Some(p) = &d.path else { continue };
             match reason {
@@ -317,18 +315,11 @@ impl State {
             {
                 continue;
             }
-            // Do not re-read a big file every poll while the reading budget is full.
-            let other_large = large_used - large_size(d.len);
-            if !editing
-                && meta.as_ref().is_some_and(|m| {
-                    m.len() <= MAX_READING_BYTES
-                        && other_large + large_size(m.len()) > LARGE_TOTAL_BYTES
-                })
+            if !editing && d.large.is_none() && large_tabs >= MAX_LARGE_TABS
+                && meta.as_ref().is_some_and(|m| m.len() > MAX_BYTES)
             {
-                if manual || !d.disk_changed {
-                    self.status = LARGE_BUDGET.into();
-                    changed = true;
-                }
+                if !d.disk_changed || manual { self.status = LARGE_TAB_LIMIT.into(); }
+                changed |= !d.disk_changed || manual;
                 d.disk_changed = true;
                 continue;
             }
@@ -339,24 +330,28 @@ impl State {
             };
             match result {
                 Ok(disk) => {
-                    let differs = disk.text != d.disk_source() || disk.bom != d.bom;
+                    let differs = match (&disk.source, &d.large) {
+                        (Some(source), Some(reader)) =>
+                            !source.same_snapshot(&reader.source) || (manual && reader.index_error.is_some()),
+                        (None, None) => disk.text != d.disk_source() || disk.bom != d.bom,
+                        _ => true,
+                    };
                     if editing {
                         changed |= differs != d.disk_changed;
                         d.disk_changed = differs;
                         continue;
                     }
-                    let replacing_used = other_large + large_size(disk.len);
-                    if replacing_used > LARGE_TOTAL_BYTES {
-                        if manual || !d.disk_changed {
-                            self.status = LARGE_BUDGET.into();
-                            changed = true;
-                        }
-                        d.disk_changed = true;
-                        continue;
-                    }
-                    large_used = replacing_used;
                     changed |= d.disk_changed;
-                    if differs || (disk.len > MAX_BYTES) != d.large.is_some() {
+                    if differs {
+                        let was_large = d.large.is_some();
+                        let is_large = disk.source.is_some();
+                        if is_large && !was_large && large_tabs >= MAX_LARGE_TABS {
+                            self.status = LARGE_TAB_LIMIT.into();
+                            changed |= !d.disk_changed || manual;
+                            d.disk_changed = true;
+                            continue;
+                        }
+                        large_tabs = large_tabs + usize::from(is_large) - usize::from(was_large);
                         if manual {
                             d.replace_disk(disk);
                         } else {
@@ -402,8 +397,4 @@ enum Refresh<'a> {
     Periodic,
     Poll(&'a HashSet<PathBuf>),
     Notice(&'a HashSet<PathBuf>),
-}
-
-fn large_size(bytes: u64) -> u64 {
-    if bytes > MAX_BYTES { bytes } else { 0 }
 }

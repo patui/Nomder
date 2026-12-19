@@ -1,5 +1,5 @@
 use super::{scroll_sync, theme::rgb};
-use crate::workspace::{Document, Hits, Mode, State, WINDOWED_PREVIEW_BYTES};
+use crate::workspace::{Document, Hits, Mode, State};
 use nomder_core::files::linked_image_in;
 use rune::{
     Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, text,
@@ -7,7 +7,7 @@ use rune::{
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
-    markdown::{MarkdownStyle, StreamSourceKey},
+    markdown::MarkdownStyle,
 };
 use std::{borrow::Cow, path::Path};
 
@@ -15,7 +15,7 @@ use std::{borrow::Cow, path::Path};
 // top-level blocks to create a window. Use the same parsed document and styling,
 // never replace the rich preview with text chunks or page the editable file.
 pub(super) fn windowed(d: &Document) -> bool {
-    d.large.is_none() && d.preview_source().len() >= WINDOWED_PREVIEW_BYTES && d.blocks.len() > 32
+    d.preview_key().is_some()
 }
 
 pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
@@ -72,7 +72,21 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 .map(|&byte| (byte, scroll_sync::key(d, byte))),
         );
     }
-    let mut md = if d.literal_page() {
+    let disk_hit = d.large.as_ref().and_then(|r| {
+        let (q, at) = r.hit.as_ref()?;
+        let start = usize::try_from(at.checked_sub(r.pages[r.current].start)?).ok()?;
+        let end = start.saturating_add(q.len()).min(r.text.len());
+        Some((r.text.get(..start)?, r.text.get(start..end)?, r.text.get(end..)?))
+    });
+    let mut md = if let Some((before, hit, after)) = disk_hit {
+        let source = |s: &str| text(s.to_owned()).color(t.text)
+            .font(TextStyle::new(12.0, 400.0).mono().lh(17.))
+            .wrap_anywhere().selectable(true).w_full();
+        col().key(d.key()).w_full()
+            .child(source(before))
+            .child(source(hit).key(format!("disk-hit-{}",d.id)).fill(t.card))
+            .child(source(after))
+    } else if d.literal_page() {
         text(d.preview_source())
             .key(d.key())
             .color(t.text)
@@ -82,12 +96,8 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
             .w_full()
     } else {
         let builder = Markdown::borrowed();
-        let builder = if windowed {
-            builder.stream_key(StreamSourceKey::new(
-                d.id,
-                d.preview_revision,
-                d.preview_source().len(),
-            ))
+        let builder = if let Some(key) = d.preview_key() {
+            builder.stream_key(key)
         } else {
             builder
         };

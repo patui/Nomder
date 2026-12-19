@@ -16,10 +16,18 @@ impl State {
             self.status = "Type a page number and press Enter.".into();
             return;
         };
-        if !(1..=r.pages.count()).contains(&page) {
-            self.status = format!("Choose a page between 1 and {}.", r.pages.count());
+        if !(1..=r.pages.len()).contains(&page) {
+            self.status = format!("Choose a page between 1 and {}.", r.pages.len());
             return;
         }
+        let text = match r.source.read_page(r.pages[page - 1]) {
+            Ok(text) => text,
+            Err(error) => { self.status = error; return; }
+        };
+        r.text = text;
+        r.hit = None;
+        r.reveal_hit = false;
+        r.find = None;
         r.current = page - 1;
         r.jump = rune::TextEdit::new(page.to_string());
         d.refresh_page_outline();
