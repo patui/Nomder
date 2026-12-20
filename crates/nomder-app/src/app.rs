@@ -16,6 +16,7 @@ use std::{
 };
 
 fn setup(s: &mut State, wake: rune::Waker) {
+    crate::cjk_font::preload();
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
     #[cfg(not(test))]
@@ -24,7 +25,8 @@ fn setup(s: &mut State, wake: rune::Waker) {
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
-    let mut changed = s.math.changed();
+    let mut changed = crate::cjk_font::register(tx);
+    changed |= s.math.changed();
     let mut match_ready = None;
     let active = s.active;
     for d in &mut s.docs {

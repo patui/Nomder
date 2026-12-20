@@ -10,7 +10,6 @@ use std::{
 
 const SIDE: u32 = 780;
 const IMAGE_LIMIT: u64 = 8 << 20;
-const FONT_LIMIT: u64 = 32 << 20;
 const LATIN: &[u8] = include_bytes!("../../../deps/rune/crates/rune/assets/Inter-Regular.ttf");
 
 pub(crate) fn load(cache: &ImageCache, path: PathBuf) -> Image {
@@ -69,7 +68,7 @@ fn raster(svg: &[u8], cjk: bool) -> Result<(u32, u32, Vec<u8>), ImageError> {
     let options = SvgRasterOptions::new(SIDE).limits(
         ImageLimits::new().with_max_alloc(3 * 1024 * 1024).with_max_encoded_bytes(IMAGE_LIMIT),
     );
-    if cjk && let Some((bytes, family)) = installed_cjk() {
+    if cjk && let Some((bytes, family)) = crate::cjk_font::installed() {
         let mixed = options.clone().font_bytes(Arc::clone(bytes)).font_bytes(Arc::clone(latin))
             .fallback_family(family);
         if let Ok(frame) = rune::svg_rgba_with_options(svg, &mixed) {
@@ -77,34 +76,6 @@ fn raster(svg: &[u8], cjk: bool) -> Result<(u32, u32, Vec<u8>), ImageError> {
         }
     }
     rune::svg_rgba_with_options(svg, &options.font_bytes(Arc::clone(latin)))
-}
-
-fn installed_cjk() -> Option<&'static (Arc<[u8]>, &'static str)> {
-    static CJK: OnceLock<Option<(Arc<[u8]>, &'static str)>> = OnceLock::new();
-    CJK.get_or_init(|| {
-        // Only application-selected OS fonts, never user-supplied SVG URLs or a
-        // directory scan. Keep this lazy so ordinary PNG or Latin SVG loads stay cheap.
-        #[cfg(target_os = "windows")]
-        let paths = std::env::var_os("WINDIR").into_iter().flat_map(|dir| {
-            let fonts = PathBuf::from(dir).join("Fonts");
-            [
-                (fonts.join("msyh.ttc"), "Microsoft YaHei"),
-                (fonts.join("simsun.ttc"), "SimSun"),
-            ]
-        });
-        #[cfg(target_os = "macos")]
-        let paths = [
-            (PathBuf::from("/System/Library/Fonts/PingFang.ttc"), "PingFang SC"),
-            (PathBuf::from("/System/Library/Fonts/Supplemental/Songti.ttc"), "Songti SC"),
-        ].into_iter();
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let paths = [
-            (PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"), "Noto Sans CJK SC"),
-            (PathBuf::from("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"), "Noto Sans CJK SC"),
-        ].into_iter();
-        paths.filter_map(|(file, family)| read_bounded(&file, FONT_LIMIT).ok()
-            .map(|bytes| (Arc::<[u8]>::from(bytes), family))).next()
-    }).as_ref()
 }
 
 #[cfg(test)]
