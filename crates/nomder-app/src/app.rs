@@ -95,6 +95,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.preview_search.clear();
     }
     changed |= s.code_copy.poll(tx.clock());
+    if s.viewing_image.is_some() {
+        changed |= s.image_zoom.poll(tx.clock(), tx);
+    }
     if s.active_doc_mut()
         .is_some_and(|d| d.poll_preview(Instant::now(), tx))
     {
@@ -210,6 +213,21 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         true
     } else if ev.is_command('r') {
         s.refresh(true);
+        true
+    } else if ev.is_command('z')
+        && s.active_doc().is_some_and(|d| d.editable() && d.mode == crate::workspace::Mode::Preview)
+    {
+        if let Some(d) = s.active_doc_mut() {
+            if ev.mods.shift {
+                d.edit.redo();
+            } else {
+                d.edit.undo();
+            }
+            d.refresh_markdown();
+            let id = d.id;
+            s.search_index = None;
+            s.note_edit(id, tx);
+        }
         true
     } else if ev.key == rune::Key::Function(3) {
         find_step(s, tx, !ev.mods.shift);

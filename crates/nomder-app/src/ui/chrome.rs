@@ -127,6 +127,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             s.tab_context = None;
             s.remote_images.borrow_mut().menu = false;
             s.preview_style_menu = false;
+            s.copy_menu = false;
             s.menu = !s.menu;
         },
     );
@@ -157,6 +158,29 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             action("show-find", "Find…", reveal_find)
                 .disabled(d.is_none())
                 .shortcut(format!("{modifier}F")),
+        )
+        .item(
+            MenuItem::new("Copy")
+                .key("copy-menu")
+                .disabled(d.is_none())
+                .submenu(
+                    vec![
+                        MenuEntry::item(action("copy-markdown", "Markdown Source", |s, tx| {
+                            if let Some(d) = s.active_doc() {
+                                tx.copy(d.preview_source().to_owned());
+                            }
+                        })),
+                        MenuEntry::item(action("copy-rich", "Rich Text", |s, tx| {
+                            if let Some(d) = s.active_doc() {
+                                let source = d.preview_source().to_owned();
+                                let html = nomder_core::html::from_markdown(&source);
+                                tx.copy_rich(rune::ClipboardContent::new(source).with_html(html));
+                            }
+                        })),
+                    ],
+                    s.copy_menu,
+                )
+                .on_submenu(|s: &mut State, open| s.copy_menu = open),
         )
         .item(
             action("outline", "Show Outline", |s, tx| {

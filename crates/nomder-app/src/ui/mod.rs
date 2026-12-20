@@ -6,7 +6,8 @@ mod editor;
 pub(crate) mod file_associations;
 pub(crate) mod panels;
 mod path_label;
-mod preview;
+pub(crate) mod preview;
+pub(crate) mod preview_media;
 mod preview_style;
 pub(crate) mod reading_position;
 mod recent;
@@ -208,5 +209,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     #[cfg(any(target_os = "windows", test))]
     file_associations::dialog(s, &k, &mut overlays);
+    let (width, height) = cx.window_size();
+    preview_media::overlays(s, &k, [width, height], &mut overlays);
     rune_kit::root(root, overlays)
 }

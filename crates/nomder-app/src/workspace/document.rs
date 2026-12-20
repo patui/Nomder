@@ -9,6 +9,7 @@ use nomder_core::{
 use rune::TextEdit;
 use rune_kit::markdown::StreamSourceKey;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime},
@@ -111,6 +112,7 @@ pub(crate) struct Document {
     pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
     pub(crate) code_copy: CopyIndex,
+    pub(crate) wrapped_code: HashSet<usize>,
     pub(crate) blocks: Vec<usize>,
     // Only long split documents need a separate snapshot. Autosave always
     // uses edit.text; all preview offsets refer to this snapshot's revision.
@@ -154,6 +156,7 @@ impl Document {
             autosave_note: None,
             outline,
             code_copy,
+            wrapped_code: HashSet::new(),
             blocks,
             preview_text: None,
             preview_revision: 0,
@@ -170,6 +173,7 @@ impl Document {
     pub(crate) fn refresh_markdown(&mut self) {
         self.preview_revision = self.preview_revision.wrapping_add(1);
         (self.outline, self.blocks, self.code_copy) = markdown_index(&self.edit.text);
+        self.wrapped_code.clear();
         self.scroll_sync.preview = Default::default();
         self.index_dirty = false;
         self.preview_pending = None;
@@ -369,10 +373,36 @@ impl Document {
         } else {
             markdown_index(self.preview_source())
         };
+        self.wrapped_code.clear();
     }
 
     pub(crate) fn dirty(&self) -> bool {
         self.large.is_none() && (self.edit.text != self.saved || self.recovered_title.is_some())
+    }
+
+    pub(crate) fn editable(&self) -> bool {
+        self.large.is_none()
+    }
+
+    /// Flip a GFM task marker at `offset` (`[` of `[ ]` / `[x]` / `[~]`).
+    pub(crate) fn toggle_task(&mut self, offset: usize, checked: bool) -> bool {
+        if !self.editable() {
+            return false;
+        }
+        let bytes = self.edit.text.as_bytes();
+        if offset + 2 >= bytes.len() || bytes[offset] != b'[' || bytes[offset + 2] != b']' {
+            return false;
+        }
+        if !matches!(bytes[offset + 1], b' ' | b'x' | b'X' | b'~') {
+            return false;
+        }
+        let next = if checked { "x" } else { " " };
+        if self.edit.text.get(offset + 1..offset + 2) == Some(next) {
+            return false;
+        }
+        self.edit.set_selection(offset + 1, offset + 2);
+        self.edit.insert(next);
+        true
     }
     pub(crate) fn title(&self) -> String {
         self.path

@@ -7,6 +7,7 @@ use rune::{
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
+    markdown::Dialect,
 };
 use std::{borrow::Cow, path::Path};
 
@@ -15,6 +16,14 @@ use std::{borrow::Cow, path::Path};
 // never replace the rich preview with text chunks or page the editable file.
 pub(super) fn windowed(d: &Document) -> bool {
     d.preview_key().is_some()
+}
+
+pub(crate) fn dialect() -> Dialect {
+    Dialect::new().html_as_text(true).autolink_code(true)
+}
+
+fn http_link(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
 }
 
 pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
@@ -97,23 +106,67 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         };
         let kit = k.clone();
         let diff_kit = k.clone();
+        let diagram_kit = k.clone();
         let preview_id = (d.id, d.preview_identity(), d.preview_revision);
         let copied = s.code_copy.visible(d);
-        builder
-            .code_frame(move |card, frame| super::code_copy::frame(
-                card, &kit, preview_id, copied, frame.index, false, frame.source,
-            ))
-            .code_frame_key((preview_id, copied, s.dark))
-            .diff_frame(move |card, frame| super::code_copy::frame(
-                card, &diff_kit, preview_id, copied, frame.index, true, frame.source,
-            ))
+        let dark = s.dark;
+        let wrapped = d.wrapped_code.clone();
+        let wrap_key = super::code_copy::wrap_digest(&wrapped);
+        let wrap_lookup = wrapped.clone();
+        let image_base = base.clone();
+        let editable = d.editable();
+        let doc_id = d.id;
+        let mut builder = builder
+            .dialect(dialect())
+            .code_frame(move |card, frame| {
+                super::code_copy::frame(
+                    card,
+                    &kit,
+                    dark,
+                    preview_id,
+                    copied,
+                    frame.index,
+                    false,
+                    frame.source,
+                    frame.language,
+                    frame.wrapped,
+                )
+            })
+            .code_frame_key((preview_id, copied, dark, wrap_key))
+            .code_wrap(move |index, _| wrap_lookup.contains(&index))
+            .code_wrap_key(wrap_key)
+            .diff_frame(move |card, frame| {
+                super::code_copy::frame(
+                    card,
+                    &diff_kit,
+                    dark,
+                    preview_id,
+                    copied,
+                    frame.index,
+                    true,
+                    frame.source,
+                    Some("diff"),
+                    false,
+                )
+            })
+            .diagram_frame(move |card, frame| {
+                super::code_copy::diagram_frame(
+                    card,
+                    &diagram_kit,
+                    preview_id,
+                    copied,
+                    frame.index,
+                    frame.source,
+                )
+            })
+            .diagram_frame_key((preview_id, copied, dark))
             .key(d.key())
             .block_keys(keys)
             .windowed(windowed)
             .highlights(hits.into_iter().flat_map(|hits| hits.iter().cloned()))
             .selectable(true)
-            .tasks_read_only()
             .scroll_wide(true)
+            .wrap_anywhere(true)
             .images(move |source| {
                 let cache = cache.as_ref()?;
                 if source
@@ -145,16 +198,63 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                         .clone(),
                 )
             })
+            .image_frame(move |el, frame| {
+                let image = frame.image.clone();
+                let size = image
+                    .size()
+                    .map(|[w, h]| [w as f32, h as f32])
+                    .unwrap_or([1., 1.]);
+                let alt = frame.alt.to_owned();
+                let src = frame.src.to_owned();
+                let mut menu = rune::ImageMenu::new(frame.image);
+                if http_link(&src) {
+                    menu = menu.address(src.clone());
+                } else if let Some(folder) = image_base.as_ref()
+                    && let Some(path) = linked_image_in(folder, &src)
+                {
+                    menu = menu.save_path(path);
+                }
+                el.image_menu(menu).on_press(move |s: &mut State, _tx: &mut Tx| {
+                    s.viewing_diagram = None;
+                    s.image_zoom = rune_kit::ImageZoom::new();
+                    s.viewing_image = Some(super::preview_media::ImageView {
+                        image: image.clone(),
+                        size,
+                        alt: alt.clone(),
+                    });
+                })
+            })
             .link_menu(false)
+            .link_targets(http_link)
+            .link_help(|url| Some(url.to_owned()))
+            .on_link_secondary(|s: &mut State, url, _, tx| {
+                tx.copy(url.to_owned());
+                s.status = "Copied link address".into();
+            })
             .on_link_tx(|s: &mut State, url, tx| {
                 // Never dispatch file://, executable, or other custom schemes from documents.
-                if url.starts_with("https://") || url.starts_with("http://") {
+                if http_link(url) {
                     let _ = tx.open_url(url);
                 } else {
                     s.status = "Only HTTP(S) links can be opened".into();
                 }
-            })
-            .render_str(&style, d.preview_source())
+            });
+        if editable {
+            builder = builder.on_task_tx(move |s: &mut State, _, offset, checked, tx| {
+                let Some(d) = s.docs.iter_mut().find(|d| d.id == doc_id) else {
+                    return;
+                };
+                if !d.toggle_task(offset, checked) {
+                    return;
+                }
+                d.refresh_markdown();
+                s.search_index = None;
+                s.note_edit(doc_id, tx);
+            });
+        } else {
+            builder = builder.tasks_read_only();
+        }
+        builder.render_str(&style, d.preview_source())
     };
     let split = d.mode == Mode::Split;
     if split && !windowed {

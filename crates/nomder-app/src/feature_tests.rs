@@ -1,5 +1,5 @@
 use crate::{
-    menu_tests::{Fixture, active_path, edit, key, open_ids, runtime, settle},
+    menu_tests::{Fixture, active_path, edit, key, more, open_ids, runtime, settle},
     workspace::{Close, Mode, State},
 };
 use rune::{FileDialogKind, Key, KeyEvent, Mods, Runtime};
@@ -322,12 +322,21 @@ fn preview_links_dispatch_only_http_and_https_and_only_after_the_click() {
             .into_iter()
             .find(|e| e.text.as_deref() == Some(title))
             .unwrap();
-        let x = elt.rect[0] + 8.;
+        // Link icons sit ahead of the label; click the text, not the globe.
+        let x = elt.rect[0] + 28.;
         let y = elt.rect[1] + elt.rect[3] / 2.;
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
         assert_eq!(rt.take_url_requests(), url.into_iter().collect::<Vec<_>>());
+        if title == "Local link" {
+            assert!(
+                rt.elements().iter().any(|e| {
+                    e.text.as_deref() == Some("Local link") && e.role != "link"
+                }),
+                "non-HTTP destinations stay plain text"
+            );
+        }
     }
 }
 
@@ -1300,7 +1309,7 @@ fn preview_code_copy_pointer_keyboard_and_confirmation_are_block_local() {
     settle(&mut rt);
     assert_eq!(board.content().unwrap().text(), "    first();\r\n\r\n    second();\r\n");
     assert!(rt.find_by_role("button", "Copied").is_ok());
-    assert!(rt.find_by_role("button", "Copy code").is_ok(), "diff remains idle");
+    assert!(rt.find_by_role("button", "Copy to clipboard").is_ok(), "diff remains idle");
 
     // Focusing the native button is possible even when the mouse is elsewhere.
     rt.pointer_move(900., 50.);
@@ -1769,4 +1778,164 @@ fn restart_restores_reading_in_a_recovered_untitled_split_draft() {
         (got - read_at).abs() < 3.,
         "draft preview: {read_at} -> {got}"
     );
+}
+
+#[test]
+fn preview_shows_raw_html_as_text_and_keeps_code_urls_clickable() {
+    let f = Fixture::new();
+    let a = f.file(
+        "dialect.md",
+        "Replace <name> with **it**.\n\nRun `curl https://example.org/install`.\n",
+    );
+    let mut rt = runtime(&[a]);
+    settle(&mut rt);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains("<name>"))),
+        "raw HTML should remain visible as text"
+    );
+    let elt = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.text.as_deref().is_some_and(|t| t.contains("https://example.org/install")))
+        .min_by(|a, b| a.rect[2].total_cmp(&b.rect[2]))
+        .expect("inline code URL");
+    rt.pointer_down(elt.rect[0] + elt.rect[2] * 0.7, elt.rect[1] + elt.rect[3] / 2.);
+    rt.pointer_up(elt.rect[0] + elt.rect[2] * 0.7, elt.rect[1] + elt.rect[3] / 2.);
+    settle(&mut rt);
+    assert_eq!(rt.take_url_requests(), ["https://example.org/install"]);
+}
+
+#[test]
+fn preview_code_language_wrap_and_diff_copy_stay_block_local() {
+    let f = Fixture::new();
+    let long = "x".repeat(240);
+    let a = f.file(
+        "wrap.md",
+        &format!("```rust\n{long}\n```\n\n```diff\n+added\n```\n"),
+    );
+    let mut rt = runtime(&[a]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    settle(&mut rt);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("lang-code-1-0") && e.text.as_deref() == Some("rust"))
+    );
+    assert!(rt.find("wrap-code-1-0").is_some(), "code block offers wrap");
+    rt.click("wrap-code-1-0");
+    settle(&mut rt);
+    assert!(rt.state.docs[1].wrapped_code.contains(&0));
+    assert!(rt.find("wrap-code-1-1").is_none(), "the second fence is a diff, not a wrap toggle");
+    rt.update(|_, tx| tx.focus("copy-diff-1-0", true));
+    settle(&mut rt);
+    key(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "+added\n");
+    assert!(rt.find_by_role("button", "Copied").is_ok());
+}
+
+#[test]
+fn editable_preview_task_toggle_writes_source_and_undo_restores_it() {
+    let f = Fixture::new();
+    let a = f.file("tasks.md", "- [ ] Ship it\n- [x] Done\n");
+    let mut rt = runtime(&[a]);
+    settle(&mut rt);
+    let box_ = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "checkbox" && e.label.as_deref() == Some("Ship it"))
+        .expect("open task");
+    rt.pointer_down(box_.rect[0] + 4., box_.rect[1] + 4.);
+    rt.pointer_up(box_.rect[0] + 4., box_.rect[1] + 4.);
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].edit.text, "- [x] Ship it\n- [x] Done\n");
+    chord(&mut rt, 'z', false);
+    settle(&mut rt);
+    assert_eq!(rt.state.docs[1].edit.text, "- [ ] Ship it\n- [x] Done\n");
+}
+
+#[test]
+fn copy_markdown_source_and_rich_text_from_the_menu() {
+    let f = Fixture::new();
+    let a = f.file("copy.md", "# Title\n\nHello **world**.\n");
+    let mut rt = runtime(&[a]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    settle(&mut rt);
+    rt.click("more");
+    settle(&mut rt);
+    rt.click("copy-menu");
+    settle(&mut rt);
+    rt.click("copy-markdown");
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "# Title\n\nHello **world**.\n");
+    rt.click("more");
+    settle(&mut rt);
+    rt.click("copy-menu");
+    settle(&mut rt);
+    rt.click("copy-rich");
+    settle(&mut rt);
+    let copied = board.content().expect("rich copy");
+    assert!(copied.text().contains("Hello **world**."));
+    assert!(
+        copied.html().is_some_and(|html| html.contains("<strong>world</strong>")),
+        "{:?}",
+        copied.html()
+    );
+}
+
+#[test]
+fn preview_image_click_opens_cached_pixels_without_a_new_request() {
+    let f = Fixture::new();
+    let sub = f.0.join("doc");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("local.svg"), include_str!("../../../tests/sample.svg")).unwrap();
+    let a = sub.join("pic.md");
+    fs::write(&a, "# Pic\n\n![Local](local.svg)\n").unwrap();
+    let mut rt = runtime(&[a]);
+    for _ in 0..20 {
+        settle(&mut rt);
+        if rt.state.image_handles.borrow().values().any(|image| image.is_ready()) {
+            break;
+        }
+    }
+    let image = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "image")
+        .expect("decoded preview image");
+    rt.pointer_down(image.rect[0] + 8., image.rect[1] + 8.);
+    rt.pointer_up(image.rect[0] + 8., image.rect[1] + 8.);
+    settle(&mut rt);
+    assert!(rt.state.viewing_image.is_some());
+    assert!(rt.take_url_requests().is_empty());
+}
+
+#[test]
+fn preview_mermaid_can_enlarge_and_copy_source() {
+    let f = Fixture::new();
+    let source = "```mermaid\nflowchart LR\n  A --> B\n```\n";
+    let a = f.file("diagram.md", source);
+    let mut rt = runtime(&[a]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    settle(&mut rt);
+    rt.click("copy-diagram-1-0");
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text().trim(), "flowchart LR\n  A --> B");
+    rt.click("zoom-diagram-1-0");
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.viewing_diagram.as_deref().map(str::trim),
+        Some("flowchart LR\n  A --> B")
+    );
+    rt.click("diagram-copy-source");
+    settle(&mut rt);
+    assert!(board.content().unwrap().text().contains("flowchart LR"));
+    rt.click("diagram-close");
+    settle(&mut rt);
+    assert!(rt.state.viewing_diagram.is_none());
 }

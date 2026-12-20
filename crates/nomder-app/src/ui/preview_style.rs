@@ -45,6 +45,7 @@ impl GitHub {
             .muted(self.muted)
             .link(self.link)
             .link_underline(Color::TRANSPARENT)
+            .link_icons(14., 4.)
             .rule(self.line)
             .body_font(TextStyle::new(15., 400.).lh(23.))
             .strong_weight(600.)
@@ -96,6 +97,7 @@ pub(super) fn nomder(k: &Kit, dark: bool) -> MarkdownStyle {
         .paragraph_margin(0., 17.)
         .list_item_line_height(20.)
         .list(24., 1.)
+        .link_icons(13., 4.)
         .code_block(
             if dark { t.card } else { rgb(243, 246, 249) },
             Color::TRANSPARENT,
