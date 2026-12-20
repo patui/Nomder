@@ -3,6 +3,7 @@ use super::{
     disk::{self, Meta},
     *,
 };
+use crate::diagnostics::{Event, Trace, millis};
 use std::{
     fs,
     path::PathBuf,
@@ -32,6 +33,7 @@ pub(super) struct Notice {
     pub meta: Option<Meta>,
     pub replacement: Option<Bytes>,
     pub validated: bool,
+    pub trace: Trace,
 }
 pub(super) type Ticket = Arc<Mutex<Notice>>;
 type Job = Box<dyn FnOnce() + Send>;
@@ -166,18 +168,48 @@ impl Service {
         ticket: Ticket,
         fetch: fn(&Url, usize, Option<&Meta>) -> Result<Reply, ErrMsg>,
     ) -> Result<Bytes, ErrMsg> {
+        let trace = ticket.lock().unwrap().trace;
+        trace.emit(Event::Started, 0);
+        let lookup = std::time::Instant::now();
         let generation = self.generation.load(Ordering::SeqCst);
         let key = disk::key(url);
-        let old = key.as_ref().and_then(|k| {
-            self.disk_action(generation, |dir| disk::read(dir, k).ok())
-                .flatten()
-        });
+        let old = key
+            .as_ref()
+            .and_then(|k| self.disk_action(generation, |dir| disk::read(dir, k)))
+            .and_then(|r| match r {
+                Ok(x) => Some(x),
+                Err(e) => {
+                    trace.emit(
+                        if e.kind() == std::io::ErrorKind::NotFound {
+                            Event::DiskMiss
+                        } else {
+                            Event::CacheInvalidOrUnavailable
+                        },
+                        0,
+                    );
+                    None
+                }
+            });
+        trace.emit(Event::LookupReady, millis(lookup));
+        if !self.disk.load(Ordering::SeqCst) {
+            trace.emit(Event::CacheDisabled, 0);
+        } else if key.is_none() {
+            trace.emit(Event::CacheKeyUnavailable, 0);
+        }
         let now = disk::now();
         let offline = self.offline.load(Ordering::SeqCst);
         if let Some((m, b)) = &old
             && !attachment::is_origin(url)
         {
             if now >= m.stamp && (now < m.fresh || (offline && !m.restricted)) {
+                trace.emit(
+                    if now < m.fresh {
+                        Event::DiskFresh
+                    } else {
+                        Event::DiskOfflineStale
+                    },
+                    0,
+                );
                 cache_event(if now < m.fresh {
                     "disk-fresh"
                 } else {
@@ -187,12 +219,13 @@ impl Service {
                 return Ok(Arc::from(b.as_slice()));
             }
             if !offline && now >= m.stamp && now < m.fresh.saturating_add(m.swr) && !m.restricted {
+                trace.emit(Event::StaleFirst, 0);
                 cache_event("disk-stale-revalidate");
                 let result: Bytes = Arc::from(b.as_slice());
                 ticket.lock().unwrap().meta = Some(m.clone());
                 let s = self.clone();
                 let u = url.clone();
-                let _ = self.work.try_send(Box::new(move || {
+                let queued = self.work.try_send(Box::new(move || {
                     if s.refresh(
                         &u,
                         max,
@@ -208,12 +241,28 @@ impl Service {
                         s.wake_preview();
                     }
                 }));
+                if queued.is_err() {
+                    trace.emit(Event::ValidationQueueFull, 0);
+                }
                 return Ok(result);
             }
         }
         if offline {
+            trace.emit(Event::OfflineUnavailable, 0);
             cache_event("offline-unavailable");
             return Err("Remote image unavailable offline");
+        }
+        if let Some((m, _)) = &old {
+            trace.emit(
+                if attachment::is_origin(url) {
+                    Event::BlockingAttachment
+                } else if m.restricted {
+                    Event::BlockingPolicy
+                } else {
+                    Event::BlockingExpired
+                },
+                0,
+            );
         }
         cache_event(if old.is_some() {
             "blocking-validation"
@@ -340,9 +389,12 @@ impl Service {
         {
             return Err("Image request cancelled");
         }
-        let (mut m, b, changed) = match self
-            .wire(url, max, generation, old.as_ref().map(|p| &p.0), fetch)
+        let trace = ticket.lock().unwrap().trace;
+        let started = std::time::Instant::now();
+        let (mut m, b, changed) = match trace
+            .around(|| self.wire(url, max, generation, old.as_ref().map(|p| &p.0), fetch))
             .inspect_err(|e| {
+                trace.emit(Event::HttpFailed, millis(started));
                 if *e == "Image access withdrawn" {
                     if let Some(k) = key {
                         self.disk_action(generation, |dir| disk::remove(dir, k));
@@ -355,6 +407,17 @@ impl Service {
             }
             Reply::Body(m, b) => (m, b, true),
         };
+        trace.emit(
+            if changed {
+                Event::NewBody
+            } else {
+                Event::NotModified
+            },
+            millis(started),
+        );
+        if !m.store {
+            trace.emit(Event::NotPersistable, 0);
+        }
         m.store &= key.is_some();
         cache_event(if !m.store {
             "not-persistable"
@@ -388,7 +451,15 @@ impl Service {
         if m.store && (changed || !b.is_empty()) {
             if let Some(k) = key {
                 self.disk_action(generation, |dir| {
-                    let _ = disk::write(dir, k, &m, &b, disk::BUDGET);
+                    let now = std::time::Instant::now();
+                    trace.emit(
+                        if disk::write(dir, k, &m, &b, disk::BUDGET).is_ok() {
+                            Event::DiskStored
+                        } else {
+                            Event::DiskStoreFailed
+                        },
+                        millis(now),
+                    );
                 });
             }
         }

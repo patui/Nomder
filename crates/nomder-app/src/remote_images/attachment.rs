@@ -120,6 +120,8 @@ pub(super) fn load(
     old: Option<&disk::Meta>,
 ) -> Result<Reply, &'static str> {
     // This client never follows redirects and never sends cookies or an origin validator.
+    use crate::diagnostics::{Event, current, millis};
+    let t = std::time::Instant::now();
     let r = client
         .get(origin.clone())
         .header(
@@ -128,7 +130,14 @@ pub(super) fn load(
         )
         .header(ACCEPT_ENCODING, "identity")
         .send()
-        .map_err(|_| "Image route unavailable")?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                current(Event::HttpTimeout, millis(t));
+            }
+            "Image route unavailable"
+        })?;
+    current(Event::HttpRoute, r.status().as_u16() as u64);
+    current(Event::HttpRouteElapsed, millis(t));
     if matches!(r.status().as_u16(), 401 | 403 | 404 | 410) {
         return Err("Image access withdrawn");
     }

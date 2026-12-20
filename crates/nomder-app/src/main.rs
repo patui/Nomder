@@ -2,6 +2,7 @@
 // Explorer should launch this GUI without allocating a console, in Debug and Release.
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
+mod diagnostics;
 mod local_images;
 mod remote_images;
 mod ui;

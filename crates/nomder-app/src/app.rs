@@ -217,6 +217,7 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 pub(crate) fn run() {
+    crate::diagnostics::init();
     if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/nomder.png").as_slice()) {
         eprintln!("{e}");
     }

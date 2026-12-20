@@ -51,6 +51,8 @@ struct Entry {
     candidate: Option<Image>,
     ticket: Ticket,
     last_used: u64,
+    observed_image: u8,
+    observed_candidate: u8,
     wanted: Arc<AtomicBool>,
 }
 
@@ -362,7 +364,35 @@ impl RemoteImages {
     }
     pub(crate) fn refresh_results(&mut self, cache: &ImageCache) -> bool {
         let mut changed = false;
+        use crate::diagnostics::Event;
         for e in self.handles.values_mut() {
+            let trace = e.ticket.lock().unwrap().trace;
+            if e.observed_image == 0 && e.image.error().is_some() {
+                e.observed_image = 3;
+                trace.emit(Event::DecodeFailed, 0);
+            }
+            if e.observed_image == 0 && e.image.frame_count() > 0 {
+                e.observed_image = 1;
+                trace.emit(Event::DecodeReady, 0);
+            }
+            if e.observed_image == 1 && e.image.is_resident() {
+                e.observed_image = 2;
+                trace.emit(Event::TextureReady, 0);
+            }
+            if let Some(c) = &e.candidate {
+                if e.observed_candidate == 0 && c.error().is_some() {
+                    e.observed_candidate = 3;
+                    trace.emit(Event::UpdateDecodeFailed, 0);
+                }
+                if e.observed_candidate == 0 && c.frame_count() > 0 {
+                    e.observed_candidate = 1;
+                    trace.emit(Event::UpdateDecodeReady, 0);
+                }
+                if e.observed_candidate == 1 && c.is_resident() {
+                    e.observed_candidate = 2;
+                    trace.emit(Event::UpdateTextureReady, 0);
+                }
+            }
             let (update, validated) = {
                 let mut t = e.ticket.lock().unwrap();
                 (t.replacement.take(), std::mem::take(&mut t.validated))
@@ -381,6 +411,7 @@ impl RemoteImages {
                 if !e.hidden {
                     candidate.warm();
                 }
+                e.observed_candidate = 0;
                 e.candidate = Some(candidate);
             }
             if e.candidate
@@ -396,6 +427,7 @@ impl RemoteImages {
                     && (e.hidden || !e.image.is_resident() || candidate.is_resident())
             }) {
                 e.image = e.candidate.take().unwrap();
+                e.observed_image = e.observed_candidate;
                 e.hidden = false;
                 changed = true;
             }
@@ -456,14 +488,19 @@ impl RemoteImages {
         let request = url.clone();
         let wanted = Arc::new(AtomicBool::new(true));
         let request_wanted = wanted.clone();
+        let trace = ticket.lock().unwrap().trace;
         let img = cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |max| {
             if !request_wanted.load(Ordering::Acquire) {
+                trace.emit(crate::diagnostics::Event::ImageUnwanted, 0);
                 return Err(ImageError(
                     "Remote image request is no longer visible".into(),
                 ));
             }
-            let bytes = fetcher(&request, max).map_err(|err| ImageError(err.into()))?;
+            let bytes = trace
+                .around(|| fetcher(&request, max))
+                .map_err(|err| ImageError(err.into()))?;
             if !request_wanted.load(Ordering::Acquire) {
+                trace.emit(crate::diagnostics::Event::ImageUnwanted, 0);
                 return Err(ImageError(
                     "Remote image request is no longer visible".into(),
                 ));
@@ -479,6 +516,8 @@ impl RemoteImages {
                 hidden: false,
                 image: img.clone(),
                 last_used: self.pass,
+                observed_image: 0,
+                observed_candidate: 0,
                 wanted,
             },
         );
@@ -663,7 +702,19 @@ fn transfer(
             request = request.header("if-modified-since", &m.modified);
         }
     }
-    let response = request.send().map_err(|_| "Image download failed")?;
+    use crate::diagnostics::{Event, current, millis};
+    let started = std::time::Instant::now();
+    let response = request.send().map_err(|e| {
+        if e.is_timeout() {
+            current(Event::HttpTimeout, millis(started));
+        }
+        "Image download failed"
+    })?;
+    current(Event::HttpImage, response.status().as_u16() as u64);
+    current(Event::HttpHeadersElapsed, millis(started));
+    if response.url() != url || response.status().is_redirection() {
+        current(Event::HttpRedirected, 0);
+    }
     if matches!(response.status().as_u16(), 401 | 403 | 404 | 410) {
         return Err("Image access withdrawn");
     }
@@ -708,6 +759,7 @@ fn transfer(
     if bytes.len() > max || !supported_image(&bytes, is_svg) {
         return Err("Unsupported or oversized preview image");
     }
+    current(Event::BodyReady, millis(started));
     Ok(Reply::Body(metadata, bytes.into()))
 }
 

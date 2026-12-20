@@ -116,3 +116,9 @@ python tests/verify-images.py
 Windows 可给回放脚本传入 `target/debug/nomder.exe`。回放不等于 Windows 实机验收。
 
 `assets/` 内含 Nomder 图标的 SVG、PNG 和 Windows ICO。Rune 及第三方组件保留各自许可证。
+
+### 图片加载日志
+
+遇到图片一直等待或重启又需要加载时，复现后打开右上角 **⋮ → Open Diagnostics Folder…**，取最新的 `nomder-images-*.log`。Windows 默认目录为 `%LOCALAPPDATA%\Nomder\logs`。每次运行最多 512 KiB，保留最近 5 份；日志只保存在本机，不自动上传。
+
+`request` 是本次进程内的临时图片请求编号。`elapsed_ms` 从该请求创建起算。`LookupReady`、`HttpRouteElapsed`、`HttpHeadersElapsed`、`BodyReady`、`NotModified`、`NewBody`、`HttpTimeout` 和 `DiskStored` 的 `value` 是对应阶段毫秒数；`HttpRoute` 和 `HttpImage` 的 `value` 是 HTTP 状态码。`StaleFirst` 表示可以先用已有缓存，`BlockingAttachment`、`BlockingPolicy`、`BlockingExpired` 则表示本次需要先验证。`DecodeReady` 和 `TextureReady` 分别是程序观察到解码完成及 GPU 纹理就绪，不代表画面已呈现。不会记录 URL、文件路径、文档内容、请求头、凭据或账号。

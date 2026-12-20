@@ -235,6 +235,15 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .on_submenu(|s: &mut State, open| s.preview_style_menu = open);
     menu.item(image_settings)
         .item(preview_style)
+        .item(action(
+            "open-diagnostics",
+            "Open Diagnostics Folder…",
+            |s, tx| {
+                if crate::diagnostics::folder().is_none_or(|dir| tx.open_path(dir).is_err()) {
+                    s.status = "Diagnostics folder unavailable.".into();
+                }
+            },
+        ))
         .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
         .on_close(|s: &mut State| s.menu = false)

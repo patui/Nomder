@@ -15,6 +15,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 tokio = { version = "1", features = ["net"] }
 url = "2"
 httpdate = "1"
+rune-log = { path = "../../deps/rune/crates/rune-log" }
 rune-sha = { path = "../../deps/rune/crates/rune-sha", default-features = false }
 notify = "8.2"
 
