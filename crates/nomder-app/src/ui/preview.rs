@@ -110,9 +110,6 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         let preview_id = (d.id, d.preview_identity(), d.preview_revision);
         let copied = s.code_copy.visible(d);
         let dark = s.dark;
-        let wrapped = d.wrapped_code.clone();
-        let wrap_key = super::code_copy::wrap_digest(&wrapped);
-        let wrap_lookup = wrapped.clone();
         let image_base = base.clone();
         let editable = d.editable();
         let doc_id = d.id;
@@ -122,31 +119,23 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 super::code_copy::frame(
                     card,
                     &kit,
-                    dark,
                     preview_id,
                     copied,
                     frame.index,
                     false,
                     frame.source,
-                    frame.language,
-                    frame.wrapped,
                 )
             })
-            .code_frame_key((preview_id, copied, dark, wrap_key))
-            .code_wrap(move |index, _| wrap_lookup.contains(&index))
-            .code_wrap_key(wrap_key)
+            .code_frame_key((preview_id, copied, dark))
             .diff_frame(move |card, frame| {
                 super::code_copy::frame(
                     card,
                     &diff_kit,
-                    dark,
                     preview_id,
                     copied,
                     frame.index,
                     true,
                     frame.source,
-                    Some("diff"),
-                    false,
                 )
             })
             .diagram_frame(move |card, frame| {

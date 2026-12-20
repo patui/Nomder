@@ -144,6 +144,154 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn export_pdf(&mut self, tx: &mut Tx) {
+        self.start_pdf(tx, false);
+    }
+
+    pub(crate) fn print_pdf(&mut self, tx: &mut Tx) {
+        self.start_pdf(tx, true);
+    }
+
+    fn start_pdf(&mut self, tx: &mut Tx, print: bool) {
+        self.menu = false;
+        let Some(d) = self.active_doc() else { return };
+        if d.large.is_some() {
+            self.status = "PDF export is limited to documents of 16 MiB or less.".into();
+            return;
+        }
+        if self.pdf_job.is_some() {
+            self.status = "A PDF job is already running.".into();
+            return;
+        }
+        let markdown = if d.mode.editor() && d.large.is_none() {
+            d.edit.text.clone()
+        } else {
+            d.preview_source().to_owned()
+        };
+        let export_name = d
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| format!("{}.pdf", s.to_string_lossy()))
+            .unwrap_or_else(|| "Untitled.pdf".into());
+        let base = d.path.as_ref().and_then(|p| p.parent()).map(PathBuf::from);
+        let mut remote = std::collections::HashMap::new();
+        for image in nomder_core::typst_md::from_markdown(&markdown).images {
+            if image.source.starts_with("https://")
+                && let Some(bytes) = self.remote_images.borrow().cached_bytes(&image.source)
+            {
+                remote.insert(image.source, bytes);
+            }
+        }
+        let request = crate::pdf::Request {
+            markdown,
+            base,
+            remote,
+            style: self.preview_style.selected(),
+        };
+        let (tx_pdf, inbox) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx_pdf.send(crate::pdf::render(&request));
+        });
+        self.pdf_job = Some(crate::pdf::Job {
+            print,
+            path: None,
+            bytes: None,
+            inbox,
+        });
+        self.status = if print {
+            "Preparing PDF for printing…".into()
+        } else {
+            "Preparing PDF…".into()
+        };
+        if !print {
+            tx.save_file(
+                FileDialogOptions {
+                    title: "Export PDF".into(),
+                    file_name: Some(export_name),
+                    ..Default::default()
+                },
+                move |s: &mut State, result, _| match result {
+                    Ok(Some(mut path)) => {
+                        if path.extension().is_none() {
+                            path.set_extension("pdf");
+                        }
+                        if let Some(job) = s.pdf_job.as_mut() {
+                            job.path = Some(path.clone());
+                        }
+                        if let Some(bytes) = s.pdf_job.as_ref().and_then(|job| job.bytes.clone()) {
+                            s.pdf_job = None;
+                            s.status = crate::pdf::save_pdf(&path, &bytes)
+                                .err()
+                                .unwrap_or_else(|| "Exported PDF.".into());
+                        }
+                    }
+                    Ok(None) => {
+                        s.pdf_job = None;
+                        s.status.clear();
+                    }
+                    Err(error) => {
+                        s.pdf_job = None;
+                        s.status = error.to_string();
+                    }
+                },
+            );
+        }
+    }
+
+    pub(crate) fn poll_pdf(&mut self) -> bool {
+        let Some(job) = self.pdf_job.as_mut() else {
+            return false;
+        };
+        if job.bytes.is_none() {
+            match job.inbox.try_recv() {
+                Ok(Ok(bytes)) => job.bytes = Some(bytes),
+                Ok(Err(error)) => {
+                    self.pdf_job = None;
+                    self.status = format!("Could not create PDF: {error}");
+                    return true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pdf_job = None;
+                    self.status = "PDF job was interrupted.".into();
+                    return true;
+                }
+            }
+        }
+        let print = job.print;
+        let path = job.path.clone();
+        let Some(bytes) = job.bytes.clone() else {
+            return false;
+        };
+        if print {
+            self.pdf_job = None;
+            match rune::PrintJob::pdf(bytes)
+                .job_name("Nomder")
+                .paper_size(rune::PaperSize::A4)
+                .print()
+            {
+                Ok(rune::PrintOutcome::Submitted) => self.status = "Print job submitted.".into(),
+                Ok(rune::PrintOutcome::Cancelled) => self.status = "Print cancelled.".into(),
+                Ok(rune::PrintOutcome::Unsupported) => {
+                    self.status =
+                        "Printing is unavailable, or no PDF print handler is installed.".into();
+                }
+                Err(error) => self.status = format!("Could not print PDF: {error}"),
+            }
+            return true;
+        }
+        let Some(path) = path else {
+            self.status = "Choose a PDF file to export.".into();
+            return false;
+        };
+        self.pdf_job = None;
+        self.status = crate::pdf::save_pdf(&path, &bytes)
+            .err()
+            .unwrap_or_else(|| "Exported PDF.".into());
+        true
+    }
+
     pub(crate) fn save(&mut self, tx: &mut Tx, copy: bool) {
         self.menu = false;
         let Some(d) = self.active_doc() else { return };

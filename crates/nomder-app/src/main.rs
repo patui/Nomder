@@ -5,6 +5,7 @@ mod app;
 mod cjk_font;
 mod diagnostics;
 mod local_images;
+mod pdf;
 mod remote_images;
 mod ui;
 mod workspace;

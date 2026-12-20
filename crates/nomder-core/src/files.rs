@@ -184,6 +184,15 @@ pub fn save_disk(
     ))
 }
 
+/// Write PDF bytes through a same-directory temporary file, then publish them.
+pub fn save_pdf(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() < 8 || !bytes.starts_with(b"%PDF-") {
+        return Err("PDF export produced an invalid document.".into());
+    }
+    let create = !path.try_exists().map_err(|e| e.to_string())?;
+    replace(path, bytes, create, || Ok(()))
+}
+
 /// Resolve local Markdown images without pulling files from outside the document
 /// directory or fetching remote URLs. The canonical fence also rejects escaping symlinks.
 pub fn linked_image_in(directory: &Path, source: &str) -> Option<PathBuf> {

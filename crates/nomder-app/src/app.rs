@@ -95,6 +95,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.preview_search.clear();
     }
     changed |= s.code_copy.poll(tx.clock());
+    if s.pdf_job.is_some() {
+        tx.wake_after(Duration::from_millis(40));
+    }
+    changed |= s.poll_pdf();
     if s.viewing_image.is_some() {
         changed |= s.image_zoom.poll(tx.clock(), tx);
     }

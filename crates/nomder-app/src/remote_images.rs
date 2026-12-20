@@ -202,6 +202,14 @@ impl RemoteImages {
     pub(crate) fn init_user(&mut self, wake: rune::Waker) {
         self.service = Service::for_user(wake);
     }
+    /// Read a previously cached HTTPS image without starting a network request.
+    pub(crate) fn cached_bytes(&self, source: &str) -> Option<Vec<u8>> {
+        let url = reqwest::Url::parse(source).ok()?;
+        let key = disk::key(&url)?;
+        let dir = self.service.as_ref()?.dir.clone();
+        disk::read(&dir, &key).ok().map(|(_, bytes)| bytes)
+    }
+
     pub(crate) fn enabled(&self, offline: bool) -> bool {
         self.service.as_ref().is_some_and(|s| {
             if offline {

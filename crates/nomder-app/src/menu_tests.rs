@@ -50,6 +50,8 @@ pub(super) fn more(rt: &mut Runtime<State>, item: &str) {
     rt.click("more");
     settle(rt);
     assert!(rt.state.menu, "⋮ did not open");
+    rt.update(|_, tx| tx.scroll_into_view(item));
+    settle(rt);
     rt.click(item);
     settle(rt);
 }
@@ -481,6 +483,33 @@ fn tab_hover_shows_close_and_delayed_full_path_without_shifting_neighbors() {
         Some(b.as_path()),
         "× must not select the inactive tab"
     );
+}
+
+#[test]
+fn tab_hover_background_covers_the_icon_and_matches_the_underline_width() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# A");
+    let b = f.file("B.md", "# B");
+    let mut rt = runtime(&[a, b]);
+    let (x, y) = rt.find("select-1").unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(1.0 / 60.0);
+    let elements = rt.elements();
+    let node = |key: &str| {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    };
+    let tab = node("tab-1");
+    let face = node("tab-face-1");
+    let select = node("select-1");
+    let close = node("close-1");
+    assert!(face.hover > 0., "the whole tab face should take the hover");
+    assert!((face.rect[2] - tab.rect[2]).abs() < 1.);
+    assert!(select.rect[0] >= face.rect[0]);
+    assert!(close.rect[0] + close.rect[2] <= face.rect[0] + face.rect[2] + 0.5);
+    assert_eq!(select.hover, 0., "title chip should no longer paint its own hover fill");
 }
 
 #[test]

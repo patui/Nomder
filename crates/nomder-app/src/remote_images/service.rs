@@ -50,7 +50,7 @@ pub(super) struct Service {
     pub(super) fixture_fetch: OnceLock<Fetch>,
     flights: Mutex<Flights>,
     settings_jobs: Mutex<Vec<std::thread::JoinHandle<()>>>,
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     prefs: PathBuf,
     pub disk: AtomicBool,
     pub offline: AtomicBool,

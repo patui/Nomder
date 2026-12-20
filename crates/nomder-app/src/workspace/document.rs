@@ -9,7 +9,6 @@ use nomder_core::{
 use rune::TextEdit;
 use rune_kit::markdown::StreamSourceKey;
 use std::{
-    collections::HashSet,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime},
@@ -112,7 +111,6 @@ pub(crate) struct Document {
     pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
     pub(crate) code_copy: CopyIndex,
-    pub(crate) wrapped_code: HashSet<usize>,
     pub(crate) blocks: Vec<usize>,
     // Only long split documents need a separate snapshot. Autosave always
     // uses edit.text; all preview offsets refer to this snapshot's revision.
@@ -156,7 +154,6 @@ impl Document {
             autosave_note: None,
             outline,
             code_copy,
-            wrapped_code: HashSet::new(),
             blocks,
             preview_text: None,
             preview_revision: 0,
@@ -173,7 +170,6 @@ impl Document {
     pub(crate) fn refresh_markdown(&mut self) {
         self.preview_revision = self.preview_revision.wrapping_add(1);
         (self.outline, self.blocks, self.code_copy) = markdown_index(&self.edit.text);
-        self.wrapped_code.clear();
         self.scroll_sync.preview = Default::default();
         self.index_dirty = false;
         self.preview_pending = None;
@@ -373,7 +369,6 @@ impl Document {
         } else {
             markdown_index(self.preview_source())
         };
-        self.wrapped_code.clear();
     }
 
     pub(crate) fn dirty(&self) -> bool {

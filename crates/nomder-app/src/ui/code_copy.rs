@@ -1,11 +1,7 @@
 use crate::workspace::{Document, State};
-use rune::{Cursor, El, LiveRegion, TextStyle, TxHandler, col, el, icon, row, text, tok};
+use rune::{El, LiveRegion, TxHandler, col, icon, row};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
-use std::{
-    collections::HashSet,
-    hash::{Hash, Hasher},
-    rc::Rc,
-};
+use std::rc::Rc;
 
 #[cfg(test)]
 thread_local! {
@@ -47,25 +43,14 @@ impl Confirmation {
     }
 }
 
-pub(crate) fn wrap_digest(wrapped: &HashSet<usize>) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    let mut keys: Vec<_> = wrapped.iter().copied().collect();
-    keys.sort_unstable();
-    keys.hash(&mut hasher);
-    hasher.finish()
-}
-
 pub(super) fn frame(
     card: El,
     k: &Kit,
-    dark: bool,
     (doc_id, preview_identity, revision): (u64, u64, u64),
     copied: Option<FrameId>,
     index: usize,
     diff: bool,
     source: &str,
-    language: Option<&str>,
-    wrapped: bool,
 ) -> El {
     #[cfg(test)]
     FRAME_BUILDS.set(FRAME_BUILDS.get() + 1);
@@ -115,64 +100,13 @@ pub(super) fn frame(
     .group_opacity(if copied { 1. } else { 0. }, 1.)
     .absolute(0., 3.);
 
-    let t = tok::theme(dark);
-    let mut chrome = col()
+    col()
         .key(format!("copy-frame-{kind}-{doc_id}-{index}"))
         .w_full()
         .pl(23.)
         .hover_group()
         .child(card)
-        .child(button);
-
-    if let Some(language) = language.filter(|name| !name.is_empty()) {
-        chrome = chrome.child(
-            text(language.to_owned())
-                .key(format!("lang-{kind}-{doc_id}-{index}"))
-                .font(TextStyle::new(11., 500.))
-                .color(t.text_secondary)
-                .a11y_hidden()
-                .absolute(28., 4.),
-        );
-    }
-
-    if !diff {
-        let wrap_label = if wrapped {
-            "Scroll horizontally"
-        } else {
-            "Wrap lines"
-        };
-        chrome = chrome.child(wrap_button(dark, doc_id, index, wrapped, wrap_label).absolute(0., 26.));
-    }
-
-    chrome
-}
-
-fn wrap_button(dark: bool, doc_id: u64, index: usize, wrapped: bool, label: &str) -> El {
-    let t = tok::theme(dark);
-    el()
-        .key(format!("wrap-code-{doc_id}-{index}"))
-        .role("button")
-        .label(label)
-        .help(label)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .px(4.)
-        .py(2.)
-        .radius(4.)
-        .hover(t.hover)
-        .child(text(if wrapped { "Scroll" } else { "Wrap" }).font(TextStyle::new(10., 500.)).color(t.text_secondary))
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-            let Some(d) = s.active_doc_mut().filter(|d| d.id == doc_id) else {
-                tx.live_only();
-                return;
-            };
-            if !d.wrapped_code.insert(index) {
-                d.wrapped_code.remove(&index);
-            }
-            tx.live_only();
-        })
-        .keeps_text_selection()
-        .group_opacity(if wrapped { 1. } else { 0. }, 1.)
+        .child(button)
 }
 
 pub(super) fn diagram_frame(

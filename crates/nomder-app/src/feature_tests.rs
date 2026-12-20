@@ -1,5 +1,5 @@
 use crate::{
-    menu_tests::{Fixture, active_path, edit, key, more, open_ids, runtime, settle},
+    menu_tests::{Fixture, active_path, edit, key, open_ids, runtime, settle},
     workspace::{Close, Mode, State},
 };
 use rune::{FileDialogKind, Key, KeyEvent, Mods, Runtime};
@@ -1808,36 +1808,6 @@ fn preview_shows_raw_html_as_text_and_keeps_code_urls_clickable() {
 }
 
 #[test]
-fn preview_code_language_wrap_and_diff_copy_stay_block_local() {
-    let f = Fixture::new();
-    let long = "x".repeat(240);
-    let a = f.file(
-        "wrap.md",
-        &format!("```rust\n{long}\n```\n\n```diff\n+added\n```\n"),
-    );
-    let mut rt = runtime(&[a]);
-    let board = rune::clipboard::memory();
-    rt.use_clipboard(&board);
-    settle(&mut rt);
-    assert!(
-        rt.elements()
-            .iter()
-            .any(|e| e.key.as_deref() == Some("lang-code-1-0") && e.text.as_deref() == Some("rust"))
-    );
-    assert!(rt.find("wrap-code-1-0").is_some(), "code block offers wrap");
-    rt.click("wrap-code-1-0");
-    settle(&mut rt);
-    assert!(rt.state.docs[1].wrapped_code.contains(&0));
-    assert!(rt.find("wrap-code-1-1").is_none(), "the second fence is a diff, not a wrap toggle");
-    rt.update(|_, tx| tx.focus("copy-diff-1-0", true));
-    settle(&mut rt);
-    key(&mut rt, Key::Enter);
-    settle(&mut rt);
-    assert_eq!(board.content().unwrap().text(), "+added\n");
-    assert!(rt.find_by_role("button", "Copied").is_ok());
-}
-
-#[test]
 fn editable_preview_task_toggle_writes_source_and_undo_restores_it() {
     let f = Fixture::new();
     let a = f.file("tasks.md", "- [ ] Ship it\n- [x] Done\n");
@@ -1938,4 +1908,54 @@ fn preview_mermaid_can_enlarge_and_copy_source() {
     rt.click("diagram-close");
     settle(&mut rt);
     assert!(rt.state.viewing_diagram.is_none());
+}
+
+#[test]
+fn export_pdf_writes_searchable_snapshot_and_print_reports_headless_limit() {
+    let f = Fixture::new();
+    let a = f.file("export.md", "# Export\n\nHello PDF.\n\n中文导出。\n");
+    let mut rt = runtime(&[a]);
+    settle(&mut rt);
+    rt.click("more");
+    settle(&mut rt);
+    rt.click("export-pdf");
+    settle(&mut rt);
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Save);
+    let dest = f.0.join("export.pdf");
+    rt.resolve_file_dialog(Some(dest.clone())).unwrap();
+    for _ in 0..80 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        settle(&mut rt);
+        if dest.is_file() {
+            break;
+        }
+    }
+    let bytes = fs::read(&dest)
+        .unwrap_or_else(|error| panic!("exported pdf: {error}; status={}", rt.state.status));
+    let text = pdf_extract::extract_text_from_mem(&bytes).expect("extract");
+    assert!(text.contains("Hello PDF"), "{text}");
+    assert!(text.contains("中文导出"), "{text}");
+    rt.click("more");
+    settle(&mut rt);
+    rt.click("export-pdf");
+    settle(&mut rt);
+    rt.resolve_file_dialog(None).unwrap();
+    settle(&mut rt);
+    assert!(!f.0.join("cancelled.pdf").exists());
+    rt.click("more");
+    settle(&mut rt);
+    rt.click("print-pdf");
+    settle(&mut rt);
+    for _ in 0..80 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        settle(&mut rt);
+        if rt.state.pdf_job.is_none() && !rt.state.status.contains("Preparing") {
+            break;
+        }
+    }
+    assert!(
+        rt.state.status.contains("unavailable") || rt.state.status.contains("Print"),
+        "{}",
+        rt.state.status
+    );
 }

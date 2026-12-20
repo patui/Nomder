@@ -153,6 +153,14 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 .disabled(d.is_none_or(|d| d.large.is_some()))
                 .shortcut(format!("{modifier}Shift+S")),
         )
+        .item(
+            action("export-pdf", "Export PDF…", |s, tx| s.export_pdf(tx))
+                .disabled(d.is_none() || d.is_some_and(|d| d.large.is_some())),
+        )
+        .item(
+            action("print-pdf", "Print…", |s, tx| s.print_pdf(tx))
+                .disabled(d.is_none() || d.is_some_and(|d| d.large.is_some())),
+        )
         .separator()
         .item(
             action("show-find", "Find…", reveal_find)
@@ -420,11 +428,15 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                                 .h(44.)
                                 .child(
                                     row()
+                                        .key(format!("tab-face-{id}"))
+                                        .w_full()
                                         .h(40.)
                                         .pt(5.)
                                         .items_center()
                                         .px(11.)
                                         .gap(4.)
+                                        .radius(6.)
+                                        .hover(t.hover)
                                         .child(
                                             row()
                                                 .key(format!("select-{}", d.id))
@@ -440,8 +452,6 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                                                 .items_center()
                                                 .gap(5.)
                                                 .cursor(Cursor::Pointer)
-                                                .hover(t.hover)
-                                                .radius(4.)
                                                 .child(icon(&MARKDOWN_ICON, 17.).color(file_accent))
                                                 .child(
                                                     text(label)
