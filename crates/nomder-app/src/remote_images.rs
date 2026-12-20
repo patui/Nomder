@@ -376,12 +376,25 @@ impl RemoteImages {
                 let mut key = [0; 32];
                 key[..16].copy_from_slice(b"nomder-remote-v1");
                 key[16..24].copy_from_slice(&self.next.to_le_bytes());
-                e.candidate =
-                    Some(
-                        cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |_| Ok(b)),
-                    );
+                let candidate =
+                    cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |_| Ok(b));
+                if !e.hidden {
+                    candidate.warm();
+                }
+                e.candidate = Some(candidate);
             }
-            if e.candidate.as_ref().is_some_and(|c| c.frame_count() > 0) {
+            if e.candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.error().is_some())
+            {
+                e.candidate = None;
+            }
+            // Decode readiness is not presentation readiness. When the visible image
+            // is GPU-resident, keep it bound until the new texture is also resident.
+            if e.candidate.as_ref().is_some_and(|candidate| {
+                candidate.frame_count() > 0
+                    && (e.hidden || !e.image.is_resident() || candidate.is_resident())
+            }) {
                 e.image = e.candidate.take().unwrap();
                 e.hidden = false;
                 changed = true;

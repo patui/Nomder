@@ -116,3 +116,170 @@ fn stale_preview_stays_painted_through_delayed_304_and_replacement_200() {
         }
     }
 }
+// Append to crates/nomder-app/src/remote_images/swr_ui.rs.
+// Run cargo test --locked -p nomder --features rune/tooling stale_pixels_never_flash -- --ignored --nocapture.
+#[test]
+#[ignore = "requires Rune tooling and a headless GPU API backend"]
+fn stale_pixels_never_flash() {
+    use std::time::Instant;
+    static PHASE: AtomicUsize = AtomicUsize::new(0);
+    static STARTED: AtomicUsize = AtomicUsize::new(0);
+    static RELEASE: AtomicUsize = AtomicUsize::new(0);
+    static FINISHED: AtomicUsize = AtomicUsize::new(0);
+    const RED:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="120"><rect width="180" height="120" fill="#dd1622"/></svg>"##;
+    const GREEN:&[u8]=br##"<svg xmlns="http://www.w3.org/2000/svg" width="180" height="120"><rect width="180" height="120" fill="#13b132"/></svg>"##;
+    fn fixture(_: &Url, _: usize, old: Option<&disk::Meta>) -> Result<Reply, &'static str> {
+        let phase = PHASE.load(Ordering::SeqCst);
+        STARTED.store(phase, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while RELEASE.load(Ordering::SeqCst) < phase {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let outcome = match phase {
+            1 => Ok(Reply::Same(old.unwrap().clone())),
+            2 => Ok(Reply::Body(old.unwrap().clone(), Arc::from(GREEN))),
+            3 => Err("simulated timeout"),
+            5 => Ok(Reply::Body(
+                old.unwrap().clone(),
+                Arc::from(&b"broken-image"[..]),
+            )),
+            _ => panic!("offline performed HTTP"),
+        };
+        FINISHED.store(phase, Ordering::SeqCst);
+        outcome
+    }
+    fn has_color(bytes: &[u8], red: bool) -> bool {
+        bytes
+            .chunks_exact(4)
+            .filter(|p| {
+                if red {
+                    p[0] > 175 && p[1] < 65 && p[2] < 80
+                } else {
+                    p[0] < 65 && p[1] > 135 && p[2] < 90
+                }
+            })
+            .take(100)
+            .count()
+            == 100
+    }
+    let f = Fixture::new();
+    let u = Url::parse("https://images.example.invalid/cache.svg").unwrap();
+    let a = f.file("SWR.md", &format!("![Solid fixture]({u})"));
+    let dir = f.0.join("images");
+    for phase in 1..=5 {
+        PHASE.store(phase, Ordering::SeqCst);
+        let now = disk::now() - 3;
+        let m = disk::Meta {
+            store: true,
+            stamp: now,
+            fresh: now,
+            swr: 60,
+            etag: "\"v1\"".into(),
+            cc: "max-age=0, stale-while-revalidate=60".into(),
+            ..Default::default()
+        };
+        disk::write(&dir, &disk::key(&u).unwrap(), &m, RED, disk::BUDGET).unwrap();
+        let service = Service::new(dir.clone(), f.0.join("prefs"));
+        service.fixture_fetch.set(fixture).unwrap();
+        if phase == 4 {
+            service.offline.store(true, Ordering::SeqCst);
+        }
+        // Config's type is not exported by the rune facade; infer it from the constructor.
+        let mut rt = crate::app::build()
+            .with_state(crate::workspace::State::default())
+            .headless_stepper(Default::default())
+            .unwrap();
+        rt.update(|s, _| {
+            s.images = Some(std::rc::Rc::new(ImageCache::new(Arc::new(|| {}))));
+            s.remote_images.borrow_mut().service = Some(service);
+            s.open(std::slice::from_ref(&a));
+        });
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let (frame, _) = rt.step_and_read_rgba().unwrap();
+            if has_color(&frame.bytes, true)
+                && (phase == 4 || STARTED.load(Ordering::SeqCst) == phase)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "stale pixels did not draw with response held"
+            );
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(FINISHED.load(Ordering::SeqCst) < phase);
+        for _ in 0..5 {
+            assert!(has_color(&rt.step_and_read_rgba().unwrap().0.bytes, true));
+        }
+        let initial = rt.state().remote_images.borrow().next;
+        RELEASE.store(phase, Ordering::SeqCst);
+        let mut replaced = false;
+        for _ in 0..40 {
+            let (frame, _) = rt.step_and_read_rgba().unwrap();
+            if phase == 2 && has_color(&frame.bytes, false) {
+                replaced = true;
+                break;
+            }
+            assert!(
+                has_color(&frame.bytes, true),
+                "phase {phase}: old pixels disappeared"
+            );
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        if phase == 2 {
+            assert!(replaced);
+            assert_eq!(rt.state().remote_images.borrow().next, initial + 1);
+        } else {
+            assert_eq!(rt.state().remote_images.borrow().next, initial);
+        }
+        if phase != 4 {
+            assert_eq!(FINISHED.load(Ordering::SeqCst), phase);
+        } else {
+            assert_eq!(STARTED.load(Ordering::SeqCst), 3);
+        }
+    }
+}
+// Append to crates/nomder-app/src/remote_images/swr_ui.rs.
+#[test]
+#[ignore = "manual cache timing sample"]
+fn measure_cache_read_verify_and_raster() {
+    use std::time::Instant;
+    let f = Fixture::new();
+    let dir = f.0.join("cache");
+    let now = disk::now();
+    let meta = disk::Meta {
+        store: true,
+        stamp: now,
+        fresh: now + 60,
+        ..Default::default()
+    };
+    let png = include_bytes!("../../../../assets/nomder.png");
+    let keys = (0..10)
+        .map(|i| {
+            disk::key(&Url::parse(&format!("https://images.example.invalid/{i}.png")).unwrap())
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    for key in &keys {
+        disk::write(&dir, key, &meta, png, disk::BUDGET).unwrap();
+    }
+    for _ in 0..5 {
+        let start = Instant::now();
+        let blobs = keys
+            .iter()
+            .map(|k| disk::read(&dir, k).unwrap().1)
+            .collect::<Vec<_>>();
+        let read = start.elapsed();
+        let start = Instant::now();
+        for b in blobs {
+            std::hint::black_box(rune::raster_rgba_contain(&b, 780, 780, LIMITS).unwrap());
+        }
+        println!(
+            "10x PNG read+verify+recency {} us; isolated raster {} us",
+            read.as_micros(),
+            start.elapsed().as_micros()
+        );
+    }
+}
