@@ -85,7 +85,6 @@ pub(crate) struct State {
     pub(crate) images_ready: usize,
     pub(crate) remote_images: std::rc::Rc<std::cell::RefCell<crate::remote_images::RemoteImages>>,
     pub(crate) remote_images_enabled: bool,
-    pub(crate) pdf_job: Option<crate::pdf::Job>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -131,7 +130,6 @@ impl Default for State {
             images_ready: 0,
             remote_images: Default::default(),
             remote_images_enabled: true,
-            pdf_job: None,
         }
     }
 }

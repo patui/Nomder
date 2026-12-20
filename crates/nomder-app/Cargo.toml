@@ -18,9 +18,6 @@ httpdate = "1"
 rune-log = { path = "../../deps/rune/crates/rune-log" }
 rune-sha = { path = "../../deps/rune/crates/rune-sha", default-features = false }
 notify = "8.2"
-typst = "0.15.1"
-typst-pdf = "0.15.1"
-typst-layout = "0.15.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
@@ -30,4 +27,3 @@ nomder-platform = { path = "../nomder-platform" }
 
 [dev-dependencies]
 nomder-platform = { path = "../nomder-platform", features = ["test-model"] }
-pdf-extract = "0.12.1"

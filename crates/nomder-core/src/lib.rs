@@ -5,7 +5,6 @@ pub mod drafts;
 pub mod disk_pages;
 pub mod files;
 pub mod html;
-pub mod typst_md;
 pub mod outline;
 pub mod paging;
 pub mod preview_style;

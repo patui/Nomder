@@ -50,8 +50,6 @@ pub(super) fn more(rt: &mut Runtime<State>, item: &str) {
     rt.click("more");
     settle(rt);
     assert!(rt.state.menu, "⋮ did not open");
-    rt.update(|_, tx| tx.scroll_into_view(item));
-    settle(rt);
     rt.click(item);
     settle(rt);
 }

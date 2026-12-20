@@ -14,14 +14,6 @@ Read technical notes, documentation and AI-generated reports in a calm, focused 
 - Select and copy rendered text
 - Switch between light and dark themes
 
-## Code
-
-```rust
-fn main() {
-    println!("Hello, Nomder!");
-}
-```
-
 ## Tables
 
 | Feature | Status |
@@ -29,20 +21,6 @@ fn main() {
 | Markdown | Native |
 | Code | Syntax highlighted |
 | Documents | Edit, split or preview |
-
-## Mermaid
-
-```mermaid
-flowchart LR
-    A[Markdown] --> B[Rune]
-    B --> C[Reader]
-```
-
-## Math
-
-$$
-E = mc^2
-$$
 
 ## 中文排版
 

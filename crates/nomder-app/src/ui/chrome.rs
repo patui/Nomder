@@ -153,14 +153,6 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 .disabled(d.is_none_or(|d| d.large.is_some()))
                 .shortcut(format!("{modifier}Shift+S")),
         )
-        .item(
-            action("export-pdf", "Export PDF…", |s, tx| s.export_pdf(tx))
-                .disabled(d.is_none() || d.is_some_and(|d| d.large.is_some())),
-        )
-        .item(
-            action("print-pdf", "Print…", |s, tx| s.print_pdf(tx))
-                .disabled(d.is_none() || d.is_some_and(|d| d.large.is_some())),
-        )
         .separator()
         .item(
             action("show-find", "Find…", reveal_find)
