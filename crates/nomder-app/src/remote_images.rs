@@ -317,32 +317,8 @@ impl RemoteImages {
         if self.doc_id != id {
             let now = disk::now();
             let offline = self.enabled(true);
-            self.handles.retain(|url, e| {
+            self.handles.retain(|_, e| {
                 let t = e.ticket.lock().unwrap();
-                if attachment::is_origin(url) {
-                    let Some(m) = t.meta.as_ref() else {
-                        return false;
-                    };
-                    if offline
-                        || !m.store
-                        || m.object.is_empty()
-                        || t.replacement.is_some()
-                        || e.candidate.is_some()
-                        || e.image.frame_count() == 0
-                    {
-                        return false;
-                    }
-                    let m = m.clone();
-                    drop(t);
-                    // A late response from the previous visit cannot reveal an old image or
-                    // attach new metadata to pixels which were never committed in this visit.
-                    let next = Ticket::default();
-                    next.lock().unwrap().meta = Some(m);
-                    e.ticket = next;
-                    e.recheck = true;
-                    e.hidden = true;
-                    return true;
-                }
                 let Some(m) = &t.meta else {
                     return true;
                 };

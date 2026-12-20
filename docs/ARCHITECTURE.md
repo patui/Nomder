@@ -64,7 +64,12 @@ tested independently via `cargo test -p nomder-core --locked`.
   filters resolved socket addresses, disables proxies, cookies and Referer, checks
   each redirect, and applies download/decode caps on Rune's separate worker pools.
   Decoded images can be reused across tabs through a bounded process-memory cache.
-  There is no disk image cache or document rewrite.
+  Cacheable public HTTPS responses persist in the per-user cache directory with a
+  default 200 MiB budget, plus validators for conditional revalidation. Fresh
+  entries can paint after restart without another request. Query-bearing URLs,
+  recognisable signed paths, and responses that forbid storage are not written to
+  disk. Local images are not stored in this cache. Fetched images never rewrite
+  the Markdown document.
 - Automated tests cover both file rules and the shipped UI entry point.
   Headless tests do not stand in for native ARM64, Windows filename/IME,
   OS toolkit integration, or real large-file performance tests.

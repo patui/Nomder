@@ -58,7 +58,7 @@ Windows 可给脚本传入 target/debug/nomder.exe。Windows 原生用例须用�
 | MD-03 | 预览选中带格式标题并复制 | 剪贴板是渲染文字，不含 Markdown 分隔符。Rust。 |
 | MD-04 | 点 HTTP、HTTPS、file 链接；远程图/越界图片/符号链接 | 普通链接只在点击时交给浏览器；本地图不越界，公开 HTTPS 图片后台自动加载，HTTP／私网图片保留替代文字。Rust Core/GUI、verify-images.py。 |
 | MD-05 | Windows ARM64 打开同时包含本地图片和可访问 HTTPS 图片的 Markdown | 两张图不点击即显示；断网或 HTTP 时预览不阻塞，显示替代文字。公开公网图可用 NOMDER_TEST_HTTPS_IMAGE 扩展回放。 |
-| MD-06 | 等远程图显示，切换标签再切回；随后 Ctrl/Cmd+R | 内存缓存命中时不再下载；显式重载可重新请求；关闭应用后不留图片缓存。受控请求计数测试。 |
+| MD-06 | 等远程图显示，切换标签再切回；随后 Ctrl/Cmd+R；再退出并重启 | 内存缓存命中时不再下载；显式重载可重新请求。可缓存的公开 HTTPS 图关闭应用后仍可从磁盘缓存恢复；带查询参数或可识别签名的链接不落盘。受控请求计数测试、verify-image-disk.py。 |
 | ASSET-01 | PNG、ICO 和原生图标 | 自动检查 PNG 尺寸与 ICO 多尺寸目录；原生图标见 WIN-08。 |
 
 ## 自动保存与恢复

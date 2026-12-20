@@ -198,9 +198,7 @@ impl Service {
         }
         let now = disk::now();
         let offline = self.offline.load(Ordering::SeqCst);
-        if let Some((m, b)) = &old
-            && !attachment::is_origin(url)
-        {
+        if let Some((m, b)) = &old {
             if now >= m.stamp && (now < m.fresh || (offline && !m.restricted)) {
                 trace.emit(
                     if now < m.fresh {
@@ -535,34 +533,36 @@ mod tests {
         }
     }
     #[test]
-    fn redirected_object_revalidates_on_restart_rejects_offline_corrupt_and_withdrawn() {
+    fn redirected_object_reuses_fresh_cache_and_rejects_corrupt_and_withdrawn() {
         fn asset(_: &Url, _: usize, old: Option<&Meta>) -> WireResult {
             let mut m = meta("max-age=2592000");
-            m.restricted = true;
-            m.swr = 0;
-            m.fresh = m.stamp;
             m.object = "a".repeat(64);
             assert!(old.is_none());
             Ok(Reply::Body(m, Arc::from(PNG)))
         }
         let f = Fixture::new();
-        let u = url();
+        let u = Url::parse(
+            "https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001",
+        )
+        .unwrap();
         let s = f.service();
         let t = Ticket::default();
         s.load(&u, MAX_BYTES as usize, t.clone(), asset).unwrap();
         drop(s);
         let s = f.service();
-        assert_eq!(read(&s).object, "a".repeat(64));
+        let cached = disk::read(&s.dir, &disk::key(&u).unwrap()).unwrap().0;
+        assert_eq!(cached.object, "a".repeat(64));
+        assert!(cached.fresh > disk::now());
         s.offline.store(true, Ordering::SeqCst);
-        assert!(s.load(&u, MAX_BYTES as usize, t.clone(), missed).is_err());
-        s.offline.store(false, Ordering::SeqCst);
-        let same = |_: &Url, _: usize, old: Option<&Meta>| {
-            let old = old.unwrap();
-            assert_eq!(old.object, "a".repeat(64));
-            Ok(Reply::Same(old.clone()))
-        };
         assert_eq!(
-            s.load(&u, MAX_BYTES as usize, t.clone(), same)
+            s.load(&u, MAX_BYTES as usize, t.clone(), missed)
+                .unwrap()
+                .as_ref(),
+            PNG
+        );
+        s.offline.store(false, Ordering::SeqCst);
+        assert_eq!(
+            s.load(&u, MAX_BYTES as usize, t.clone(), missed)
                 .unwrap()
                 .as_ref(),
             PNG
@@ -577,6 +577,11 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(file, bytes).unwrap();
         s.load(&u, MAX_BYTES as usize, t.clone(), asset).unwrap();
+        let mut stale = disk::read(&s.dir, &disk::key(&u).unwrap()).unwrap().0;
+        stale.cc = "no-cache".into();
+        stale.fresh = stale.stamp;
+        stale.restricted = true;
+        disk::write(&s.dir, &disk::key(&u).unwrap(), &stale, PNG, disk::BUDGET).unwrap();
         assert!(
             s.load(&u, MAX_BYTES as usize, t, |_, _, _| Err(
                 "Image access withdrawn"

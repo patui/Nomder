@@ -121,6 +121,38 @@ impl Meta {
             object: String::new(),
         }
     }
+    // Older attachment writes forced restricted/stale even when Cache-Control
+    // still allowed reuse. Restore the stored HTTP freshness on read.
+    fn restore_forced_freshness(&mut self) {
+        if self.object.is_empty() || !self.restricted || self.swr != 0 || self.fresh != self.stamp {
+            return;
+        }
+        let mut max = None;
+        let mut swr = 0;
+        let mut no_cache = false;
+        let mut must = false;
+        for d in self.cc.split(',') {
+            let (k, v) = d.trim().split_once('=').unwrap_or((d.trim(), ""));
+            let n = v.trim().trim_matches('"').parse::<u64>().ok();
+            match k.trim().to_ascii_lowercase().as_str() {
+                "no-cache" => no_cache = true,
+                "must-revalidate" => must = true,
+                "max-age" => max = n,
+                "stale-while-revalidate" => swr = n.unwrap_or(0),
+                _ => (),
+            }
+        }
+        if no_cache || must {
+            return;
+        }
+        let life = max.unwrap_or_else(|| date(&self.expires).unwrap_or(0).saturating_sub(self.stamp));
+        if life == 0 {
+            return;
+        }
+        self.restricted = false;
+        self.fresh = self.stamp.saturating_add(life);
+        self.swr = swr.min(24 * 3600);
+    }
 }
 // Keep this allowlist in sync with the fixed headers in transfer(). No Vary
 // wildcard, cookie, authorization, or representation chosen by environment is accepted.
@@ -149,6 +181,30 @@ fn vary_only_accepts_representation_fields_fixed_by_nomder() {
         denied.append("vary", HeaderValue::from_static(bad));
         assert!(!Meta::response(&denied, 2, 2, Some(&old)).store);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn forced_attachment_freshness_is_restored_from_stored_cache_control() {
+    let mut meta = Meta {
+        stamp: 100,
+        fresh: 100,
+        swr: 0,
+        restricted: true,
+        store: true,
+        cc: "max-age=2592000".into(),
+        object: "a".repeat(64),
+        ..Default::default()
+    };
+    meta.restore_forced_freshness();
+    assert!(!meta.restricted);
+    assert_eq!(meta.fresh, 100 + 2_592_000);
+    meta.restricted = true;
+    meta.fresh = meta.stamp;
+    meta.cc = "no-cache".into();
+    meta.restore_forced_freshness();
+    assert!(meta.restricted);
+    assert_eq!(meta.fresh, meta.stamp);
 }
 
 pub(super) fn key(u: &Url) -> Option<String> {
@@ -284,6 +340,8 @@ pub(super) fn read(dir: &Path, key: &str) -> io::Result<(Meta, Vec<u8>)> {
     if bytes.len() > LIMIT || sum != hex(&rune_sha::sha256(bytes)) {
         return Err(invalid());
     }
+    let mut m = m;
+    m.restore_forced_freshness();
     if let Ok(f) = OpenOptions::new().write(true).open(&p) {
         let _ = f.set_modified(SystemTime::now());
     }

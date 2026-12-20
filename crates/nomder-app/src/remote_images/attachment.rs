@@ -1,5 +1,5 @@
-//! Two independent resources: an uncached GitHub route and the PNG/GIF object it authorizes.
-//! Resolve the route on every reuse; do not store signed URLs, cookies, or permit offline reuse.
+//! GitHub attachment routes are resolved only when a network fetch is required.
+//! Cache freshness follows the stored HTTP metadata. Signed URLs and cookies are never stored.
 use super::*;
 use reqwest::header::{CACHE_CONTROL, HeaderMap, LOCATION};
 
@@ -109,9 +109,6 @@ fn bound(m: &mut disk::Meta, id: String, allowed: bool) {
                 .is_some_and(|k| k.trim().eq_ignore_ascii_case("private"))
         });
     m.object = id;
-    m.restricted = true;
-    m.fresh = m.stamp;
-    m.swr = 0;
 }
 pub(super) fn load(
     client: &Client,
@@ -231,8 +228,8 @@ mod tests {
         );
         let mut initial = meta("max-age=2592000", "\"v1\"");
         bound(&mut initial, id.clone(), true);
-        assert!(initial.store && initial.restricted);
-        assert_eq!((initial.fresh, initial.swr), (initial.stamp, 0));
+        assert!(initial.store && !initial.restricted);
+        assert_eq!(initial.fresh, initial.stamp + 2_592_000);
         for (target, want_conditional) in [
             (next, true),
             (cdn("13/different", "X-Amz-Signature=two"), false),
@@ -279,7 +276,7 @@ mod tests {
             })
             .unwrap();
             assert_eq!(n, 2);
-            assert!(matches!(result,Reply::Body(ref m,_) if m.store==store && m.restricted));
+            assert!(matches!(result, Reply::Body(ref m, _) if m.store == store));
         }
         assert!(!strong("W/\"v1\""));
     }
@@ -288,25 +285,19 @@ mod tests {
         use crate::menu_tests::{Fixture, runtime, settle};
         use std::sync::atomic::{AtomicUsize, Ordering};
         static REQUESTS: AtomicUsize = AtomicUsize::new(0);
-        static RELEASE: AtomicBool = AtomicBool::new(false);
         fn wire(_: &Url, _: usize, old: Option<&disk::Meta>) -> Result<Reply, &'static str> {
             let n = REQUESTS.fetch_add(1, Ordering::SeqCst);
-            if n == 0 {
-                assert!(old.is_none());
-                let mut m = meta("max-age=100", "\"v1\"");
-                bound(&mut m, "a".repeat(64), true);
-                return Ok(Reply::Body(
-                    m,
-                    Arc::from(include_bytes!("../../../../assets/nomder.png").as_slice()),
-                ));
-            }
-            assert_eq!(n, 1);
-            let deadline = std::time::Instant::now() + Duration::from_secs(8);
-            while !RELEASE.load(Ordering::SeqCst) {
-                assert!(std::time::Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(3))
-            }
-            Ok(Reply::Same(old.unwrap().clone()))
+            assert_eq!(n, 0, "fresh cached attachment must not refetch");
+            assert!(old.is_none());
+            let mut m = meta("max-age=100", "\"v1\"");
+            let now = disk::now();
+            m.stamp = now;
+            m.fresh = now + 100;
+            bound(&mut m, "a".repeat(64), true);
+            Ok(Reply::Body(
+                m,
+                Arc::from(include_bytes!("../../../../assets/nomder.png").as_slice()),
+            ))
         }
         let f = Fixture::new();
         let a=f.file("A.md","![Verified frame](https://github.com/user-attachments/assets/00000000-0000-4000-8000-000000000001)");
@@ -352,20 +343,16 @@ mod tests {
         settle(&mut rt);
         rt.update(|st, _| st.open(std::slice::from_ref(&a)));
         settle(&mut rt);
-        assert!(!visible(&rt), "closed tab incorrectly reused a live frame");
         let start = std::time::Instant::now();
-        while REQUESTS.load(Ordering::SeqCst) < 2 {
-            assert!(start.elapsed() < Duration::from_secs(5));
-            rt.frame(0.03);
-            std::thread::sleep(Duration::from_millis(3));
-        }
-        RELEASE.store(true, Ordering::SeqCst);
         while !visible(&rt) {
-            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "fresh cache was not reused after reopening the tab"
+            );
             rt.frame(0.03);
             std::thread::sleep(Duration::from_millis(3));
         }
-        assert_eq!(REQUESTS.load(Ordering::SeqCst), 2);
+        assert_eq!(REQUESTS.load(Ordering::SeqCst), 1);
     }
     #[test]
     fn no_store_origin_never_sends_old_validator() {
