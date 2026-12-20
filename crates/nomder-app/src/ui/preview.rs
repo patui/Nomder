@@ -26,6 +26,45 @@ fn http_link(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
+fn https_image(source: &str) -> bool {
+    source
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+/// Whether the preview would attempt to load this Markdown image source.
+pub(crate) fn image_loadable(s: &State, source: &str) -> bool {
+    if https_image(source) {
+        return s.remote_images_enabled;
+    }
+    let Some(base) = s
+        .active_doc()
+        .and_then(|d| d.path.as_ref())
+        .and_then(|p| p.parent())
+    else {
+        return false;
+    };
+    linked_image_in(base, source).is_some()
+}
+
+/// Load a preview image through the existing local and remote pipelines.
+pub(crate) fn decode_image(s: &State, source: &str) -> Option<rune::Image> {
+    let cache = s.images.as_ref()?;
+    if https_image(source) {
+        return if s.remote_images_enabled {
+            s.remote_images.borrow_mut().image(source, cache)
+        } else {
+            None
+        };
+    }
+    let base = s.active_doc()?.path.as_ref()?.parent()?;
+    let path = linked_image_in(base, source)?;
+    if let Some(image) = s.image_handles.borrow().get(&path).cloned() {
+        return Some(image);
+    }
+    Some(crate::local_images::load(cache, path))
+}
+
 pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
     let i = d
         .blocks
@@ -158,10 +197,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
             .wrap_anywhere(true)
             .images(move |source| {
                 let cache = cache.as_ref()?;
-                if source
-                    .get(..8)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-                {
+                if https_image(source) {
                     return if network {
                         remote.borrow_mut().image(source, cache)
                     } else {
@@ -204,13 +240,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                     menu = menu.save_path(path);
                 }
                 el.image_menu(menu).on_press(move |s: &mut State, _tx: &mut Tx| {
-                    s.viewing_diagram = None;
-                    s.image_zoom = rune_kit::ImageZoom::new();
-                    s.viewing_image = Some(super::preview_media::ImageView {
-                        image: image.clone(),
-                        size,
-                        alt: alt.clone(),
-                    });
+                    super::preview_media::open(s, image.clone(), size, alt.clone(), src.clone());
                 })
             })
             .link_menu(false)

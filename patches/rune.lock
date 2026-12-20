@@ -2,3 +2,6 @@
 rune-leading-ascii-bidi.patch	crates/rune-kit-core/src/markdown/bidi.rs	90115fd5f0ea73b1ff5ea6741f7bee72073e53b3	218f2b4552d062c151025a55e38b0631bff2abd3
 rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/cache.rs	3c9a985752598b471cff293c24fa1ee8624c6edf	36e39d41162f39444d9cfe21074cb83cb8313bdb
 rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/find.rs	29d775361073ac6d1e4b96bde32496b6cc0fc5a5	0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6
+rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/mod.rs	5bfa24299cef3d2f9b24aacb7fedd81b91c887db	2a46f22f90ea9870caeafebd2544392dc068f091
+rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/pane.rs	ab09bb9103430422ff6a1f0165f9b895bdcad220	74849fb649ae71517d4c187bef6103e8bc5a7c9e
+rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/engine_tests.rs	12f201700f1e021e955aa0c7ed63399b62536cf0	2cf9789c007540d8ce5277d4dd2bd81726d3add1

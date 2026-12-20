@@ -1,0 +1,223 @@
+diff --git a/crates/rune-kit-core/src/image_zoom/engine_tests.rs b/crates/rune-kit-core/src/image_zoom/engine_tests.rs
+index 12f201700f1e021e955aa0c7ed63399b62536cf0..2cf9789c007540d8ce5277d4dd2bd81726d3add1 100644
+--- a/crates/rune-kit-core/src/image_zoom/engine_tests.rs
++++ b/crates/rune-kit-core/src/image_zoom/engine_tests.rs
+@@ -111,6 +111,38 @@ fn image_zoom_public_key_wheel_and_magnify_drive_custom_chrome() {
+     assert_eq!(z.pan_live().get(), z.offset());
+ }
+ 
++#[test]
++fn image_zoom_wheel_mode_zoom_routes_plain_wheel_to_zoom_and_modified_wheel_to_pan() {
++    let mut z = ImageZoom::new();
++    let mut tx = Tx::default();
++    z.set_reduced_motion(true);
++    z.set_wheel_mode(super::WheelMode::Zoom);
++    let (body, _) = z.measure([800.0, 600.0], [1600.0, 1200.0], 56.0);
++    let (cx, cy) = (body[2] / 2.0, body[3] / 2.0);
++
++    assert!(z.wheel(WheelEvent::new(0.0, 24.0).at(cx, cy), &mut tx));
++    assert!(z.zoomed(), "plain wheel must zoom in WheelMode::Zoom: {:?}", z.view());
++    let zoomed = z.scale();
++
++    z.zoom_at(2.0, [cx, cy], &mut tx);
++    let pan_before = z.offset();
++    let shift = Mods { shift: true, ..Mods::default() };
++    assert!(z.wheel(WheelEvent::new(20.0, -10.0).at(cx, cy).mods(shift), &mut tx));
++    assert!((z.scale() - 2.0).abs() < 1e-5, "Shift+wheel must pan: {:?}", z.view());
++    assert_ne!(z.offset(), pan_before);
++
++    let ctrl = Mods { ctrl: true, ..Mods::default() };
++    assert!(z.wheel(WheelEvent::new(0.0, 10.0).at(cx, cy).mods(ctrl), &mut tx));
++    assert!((z.scale() - 2.0).abs() < 1e-5, "Ctrl+wheel must pan in Zoom mode: {:?}", z.view());
++
++    assert!(z.magnify(MagnifyEvent::new(0.2).at(cx, cy).wheel(true), &mut tx));
++    assert!((z.scale() - 2.0).abs() < 1e-5, "synthetic Ctrl+wheel magnify must pan: {:?}", z.view());
++
++    z.reset();
++    assert_eq!(z.wheel_mode(), super::WheelMode::Zoom);
++    let _ = zoomed;
++}
++
+ #[test]
+ fn image_zoom_observe_layout_ignores_jitter_and_reset_preserves_auto_size() {
+     let mut z = ImageZoom::new();
+diff --git a/crates/rune-kit-core/src/image_zoom/mod.rs b/crates/rune-kit-core/src/image_zoom/mod.rs
+index 5bfa24299cef3d2f9b24aacb7fedd81b91c887db..2a46f22f90ea9870caeafebd2544392dc068f091 100644
+--- a/crates/rune-kit-core/src/image_zoom/mod.rs
++++ b/crates/rune-kit-core/src/image_zoom/mod.rs
+@@ -4,6 +4,7 @@
+ //! In the preview a pinch or Ctrl + wheel zooms about the pointer, a wheel pans, a drag pans a
+ //! zoomed image, a double-click zooms to 100% (twice the fit for an image not much larger than
+ //! its fit) and back, and ⌘ + / ⌘ − step by √2 about the middle while ⌘ 0 and 0 fit it again.
++//! [`Preview::wheel_mode`] can switch the plain wheel to zoom about the pointer.
+ //! Steps, the double-click and fit glide on a 0.3 s spring; the hand moves it at once. Zoomed
+ //! in, the first Escape fits it. A click on the backdrop closes it.
+ //!
+@@ -43,6 +44,7 @@ use std::time::Duration;
+ use rune::{Color, Cursor, Drag, El, Icon, Key, KeyEvent, Live, Phase, Tx, el};
+ 
+ use crate::{Button, IconButton, Kit};
++pub use rune_headless::zoom_pan::WheelMode;
+ use controls::{ControlsBind, ControlsConfig, PAD, band, root_el};
+ #[cfg(test)]
+ use controls::default_icons;
+@@ -67,6 +69,7 @@ pub struct ImageZoom {
+     bounds: Cell<ZoomBounds>,
+     fit_ratio: Cell<f32>,
+     reduced_motion: Cell<bool>,
++    wheel_mode: Cell<WheelMode>,
+     /// Last positive container size observed by [`Preview::build_auto`].
+     auto_size: Option<[f32; 2]>,
+     /// The resolved pan, which the image draws offset by.
+@@ -81,6 +84,7 @@ impl Default for ImageZoom {
+             bounds: Cell::default(),
+             fit_ratio: Cell::default(),
+             reduced_motion: Cell::default(),
++            wheel_mode: Cell::new(WheelMode::Pan),
+             auto_size: None,
+             pan: Live::new([0.0, 0.0]),
+         }
+@@ -161,12 +165,21 @@ impl ImageZoom {
+     /// snap immediately instead of springing.
+     pub fn set_reduced_motion(&self, reduced_motion: bool) { self.reduced_motion.set(reduced_motion); }
+ 
++    /// Current plain mouse-wheel behaviour (default [`WheelMode::Pan`]).
++    pub fn wheel_mode(&self) -> WheelMode { self.wheel_mode.get() }
++
++    /// Sets how a plain mouse wheel behaves. [`WheelMode::Pan`] keeps Ctrl/Cmd + wheel zooming;
++    /// [`WheelMode::Zoom`] makes a plain wheel zoom about the pointer.
++    pub fn set_wheel_mode(&self, mode: WheelMode) { self.wheel_mode.set(mode); }
++
+     /// Back to fit at once, as a new image opens. Preserves any flex-measured container size from
+     /// [`Preview::build_auto`] so switching images in place keeps the viewport dimensions.
+     pub fn reset(&mut self) {
+         let auto_size = self.auto_size;
++        let wheel_mode = self.wheel_mode.get();
+         *self = ImageZoom::default();
+         self.auto_size = auto_size;
++        self.wheel_mode.set(wheel_mode);
+     }
+ 
+     fn sync_pan(&self) -> ZoomView {
+@@ -408,11 +421,18 @@ impl ImageZoom {
+         matches!(self.key(ev, tx), Some(false))
+     }
+ 
+-    /// Handles a wheel event on the body: Ctrl/Cmd + wheel zooms about the pointer, plain wheel
+-    /// (and Ctrl/Cmd + Option + wheel) pans. Ignores non-finite deltas or pointer coordinates.
++    /// Handles a wheel event on the body. In [`WheelMode::Pan`] (default), Ctrl/Cmd + wheel zooms
++    /// about the pointer and a plain wheel pans. In [`WheelMode::Zoom`], a plain mouse wheel zooms
++    /// about the pointer while Shift/Ctrl/Cmd + wheel pans. Touch pans and Ctrl/Cmd + Option + wheel
++    /// always pan. Ignores non-finite deltas or pointer coordinates.
+     pub fn wheel(&mut self, e: rune::WheelEvent, tx: &mut Tx) -> bool {
+-        let pinch = (e.mods.ctrl || e.mods.cmd) && !e.mods.alt;
+-        if pinch {
++        let zoom = match self.wheel_mode.get() {
++            WheelMode::Pan => !e.touch && (e.mods.ctrl || e.mods.cmd) && !e.mods.alt,
++            WheelMode::Zoom => {
++                !e.touch && !e.mods.shift && !e.mods.ctrl && !e.mods.cmd && !e.mods.alt
++            }
++        };
++        if zoom {
+             if !e.dy.is_finite() || !e.x.is_finite() || !e.y.is_finite() {
+                 tx.live_only();
+                 return true;
+@@ -425,26 +445,36 @@ impl ImageZoom {
+         let was_dragging = self.dragging();
+         let b = self.bounds.get();
+         let v = math::clamp_view(self.view(), &b);
+-        let to = if pinch {
++        let to = if zoom {
+             // Off macOS a pinch is a Ctrl + wheel; a browser's wheel runs the other way.
+             math::zoom_at(v, v.scale * math::wheel_zoom_factor(-e.dy), self.centred([e.x, e.y]), &b)
+         } else {
+             math::pan_by(v, [e.dx, e.dy], &b)
+         };
+         self.follow(to, tx);
+-        if !pinch && was_still && self.dragging() == was_dragging && to.scale == v.scale {
++        if !zoom && was_still && self.dragging() == was_dragging && to.scale == v.scale {
+             tx.live_only();
+         }
+         true
+     }
+ 
+     /// Handles a pinch-magnify gesture on the body about the gesture's pointer coordinates.
+-    /// Ignores non-finite deltas or pointer coordinates.
++    /// Native pinches always zoom. Synthetic Ctrl+wheel magnify events zoom in [`WheelMode::Pan`]
++    /// and pan vertically in [`WheelMode::Zoom`]. Ignores non-finite deltas or pointer coordinates.
+     pub fn magnify(&mut self, e: rune::MagnifyEvent, tx: &mut Tx) -> bool {
+         if !e.delta.is_finite() || !e.x.is_finite() || !e.y.is_finite() {
+             tx.live_only();
+             return true;
+         }
++        if e.wheel && self.wheel_mode.get() == WheelMode::Zoom {
++            let dy = e.delta * 200.0;
++            if !dy.is_finite() {
++                tx.live_only();
++                return true;
++            }
++            self.pan_by([0.0, dy], tx);
++            return true;
++        }
+         let b = self.bounds.get();
+         let v = math::clamp_view(self.view(), &b);
+         // A browser's `deltaY`: Ctrl + wheel's own, or what Chromium makes of a macOS pinch.
+@@ -592,6 +622,7 @@ struct PreviewCore {
+     format: fn(u32) -> String,
+     controls: ControlsConfig,
+     pan_cursors: bool,
++    wheel_mode: Option<WheelMode>,
+     label: Option<String>,
+     focus_return: Option<String>,
+ }
+@@ -604,6 +635,7 @@ impl PreviewCore {
+             format: |n| format!("{n}%"),
+             controls: ControlsConfig::default(),
+             pan_cursors: true,
++            wheel_mode: None,
+             label: None,
+             focus_return: None,
+         }
+@@ -611,6 +643,9 @@ impl PreviewCore {
+ 
+     fn build(self, zoom: &ImageZoom, k: &Kit, window: Option<[f32; 2]>, reduced_motion: bool, bind: &dyn PreviewBind) -> El {
+         zoom.reduced_motion.set(reduced_motion);
++        if let Some(mode) = self.wheel_mode {
++            zoom.set_wheel_mode(mode);
++        }
+         let auto = window.is_none();
+         let window = window.or(zoom.auto_size).unwrap_or([0.0, 0.0]);
+         let (body, fitted) = zoom.measure(window, self.natural, band(k));
+@@ -746,6 +781,12 @@ impl<S: 'static> Preview<S> {
+         self
+     }
+ 
++    /// How a plain mouse wheel behaves on this preview (default [`WheelMode::Pan`]).
++    pub fn wheel_mode(mut self, mode: WheelMode) -> Self {
++        self.core.wheel_mode = Some(mode);
++        self
++    }
++
+     /// The preview over a `window` of points. `reduced_motion` makes steps land at once.
+     pub fn build(self, zoom: &ImageZoom, k: &Kit, window: [f32; 2], reduced_motion: bool) -> El {
+         self.core.build(zoom, k, Some(window), reduced_motion, &self.handlers)
+diff --git a/crates/rune-kit-core/src/image_zoom/pane.rs b/crates/rune-kit-core/src/image_zoom/pane.rs
+index ab09bb9103430422ff6a1f0165f9b895bdcad220..74849fb649ae71517d4c187bef6103e8bc5a7c9e 100644
+--- a/crates/rune-kit-core/src/image_zoom/pane.rs
++++ b/crates/rune-kit-core/src/image_zoom/pane.rs
+@@ -37,8 +37,13 @@ impl<S: 'static> PaneBind for PaneHandlers<S> {
+         })
+         .on_wheel(move |s: &mut S, ev, tx| {
+             let z = wheel_lens(s);
+-            let pinch = (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt;
+-            if !pinch && !z.zoomed() {
++            let zoom = match z.wheel_mode() {
++                super::WheelMode::Pan => !ev.touch && (ev.mods.ctrl || ev.mods.cmd) && !ev.mods.alt,
++                super::WheelMode::Zoom => {
++                    !ev.touch && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt
++                }
++            };
++            if !zoom && !z.zoomed() {
+                 if ev.touch {
+                     tx.live_only();
+                 }

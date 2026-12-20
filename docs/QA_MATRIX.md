@@ -57,7 +57,7 @@ Windows 可给脚本传入 target/debug/nomder.exe。Windows 原生用例须用�
 | MD-02 | Mermaid、公式、本地 SVG | 渲染树和实际图片具有对应元素。可执行文件回放。 |
 | MD-03 | 预览选中带格式标题并复制 | 剪贴板是渲染文字，不含 Markdown 分隔符。Rust。 |
 | MD-04 | 点 HTTP、HTTPS、file 链接；远程图/越界图片/符号链接 | 普通 HTTP(S) 链接只在点击时交给浏览器；非 HTTP(S) 目标保持普通文字。本地图不越界，公开 HTTPS 图片后台自动加载，HTTP／私网图片保留替代文字。Rust Core/GUI、verify-images.py。 |
-| MD-08 | 点击图片放大；Mermaid 放大并复制源码；链接悬停 | 放大使用已解码图片，不另开网络；悬停显示完整地址且不发请求。Rust。 |
+| MD-08 | 点击图片放大；普通滚轮缩放；当前文档图集左右切换；Mermaid 放大并复制源码；链接悬停 | 放大使用已解码图片，不另开网络；普通滚轮缩放，修饰键加滚轮平移；多图可用按钮和方向键切换；悬停显示完整地址且不发请求。Rust。 |
 | MD-09 | 菜单复制 Markdown 源码／富文本；预览勾选任务 | 源码与 HTML 剪贴板分开；可编辑文档回写并可撤销；大文件只读不改文件。Rust。 |
 | MD-10 | 原始 HTML 与行内代码 URL | `<name>` 等按字面显示；行内代码中的 HTTPS 可点。Rust。 |
 | MD-05 | Windows ARM64 打开同时包含本地图片和可访问 HTTPS 图片的 Markdown | 两张图不点击即显示；断网或 HTTP 时预览不阻塞，显示替代文字。公开公网图可用 NOMDER_TEST_HTTPS_IMAGE 扩展回放。 |

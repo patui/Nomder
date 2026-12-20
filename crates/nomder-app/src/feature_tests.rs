@@ -1882,6 +1882,172 @@ fn preview_image_click_opens_cached_pixels_without_a_new_request() {
     settle(&mut rt);
     assert!(rt.state.viewing_image.is_some());
     assert!(rt.take_url_requests().is_empty());
+    assert!(
+        rt.find("image-gallery-next").is_none(),
+        "a single image must not show gallery navigation"
+    );
+}
+
+fn wait_for_preview_images(rt: &mut rune::Runtime<State>, count: usize) {
+    for _ in 0..40 {
+        settle(rt);
+        let ready = rt
+            .state
+            .image_handles
+            .borrow()
+            .values()
+            .filter(|image| image.is_ready())
+            .count();
+        if ready >= count {
+            return;
+        }
+    }
+    panic!("preview images did not decode");
+}
+
+fn click_preview_image(rt: &mut rune::Runtime<State>, index: usize) {
+    let images: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.role == "image")
+        .collect();
+    let image = images.get(index).expect("decoded preview image");
+    rt.pointer_down(image.rect[0] + 8., image.rect[1] + 8.);
+    rt.pointer_up(image.rect[0] + 8., image.rect[1] + 8.);
+    settle(rt);
+}
+
+#[test]
+fn preview_image_plain_wheel_zooms_the_lightbox() {
+    let f = Fixture::new();
+    let sub = f.0.join("doc");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("local.svg"), include_str!("../../../tests/sample.svg")).unwrap();
+    let a = sub.join("pic.md");
+    fs::write(&a, "# Pic\n\n![Local](local.svg)\n").unwrap();
+    let mut rt = runtime(&[a]);
+    wait_for_preview_images(&mut rt, 1);
+    click_preview_image(&mut rt, 0);
+    assert!(rt.state.viewing_image.is_some());
+    let body = rt
+        .find("image-preview-body")
+        .or_else(|| rt.find("image-preview"))
+        .expect("image preview body");
+    let before = rt.state.image_zoom.scale();
+    rt.pointer_move(body.0, body.1);
+    rt.wheel_event(rune::WheelEvent::new(0.0, 24.0).at(body.0, body.1));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.image_zoom.scale() > before,
+        "plain wheel must zoom in: {} -> {} at {body:?}",
+        before,
+        rt.state.image_zoom.scale()
+    );
+}
+
+#[test]
+fn preview_image_gallery_navigates_with_buttons_and_arrows() {
+    let f = Fixture::new();
+    let sub = f.0.join("doc");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("one.svg"), include_str!("../../../tests/sample.svg")).unwrap();
+    fs::write(sub.join("two.svg"), include_str!("../../../tests/sample.svg")).unwrap();
+    let a = sub.join("gallery.md");
+    fs::write(&a, "# Gallery\n\n![One](one.svg)\n\n![Two](two.svg)\n").unwrap();
+    let mut rt = runtime(&[a]);
+    wait_for_preview_images(&mut rt, 2);
+    click_preview_image(&mut rt, 0);
+    let view = rt.state.viewing_image.as_ref().expect("gallery open");
+    assert_eq!(view.items.len(), 2);
+    assert_eq!(view.index, 0);
+    assert_eq!(view.alt, "One");
+    assert!(rt.find("image-gallery-next").is_some());
+    rt.click("image-gallery-next");
+    settle(&mut rt);
+    let view = rt.state.viewing_image.as_ref().expect("gallery still open");
+    assert_eq!(view.index, 1);
+    assert_eq!(view.alt, "Two");
+    key(&mut rt, Key::Right);
+    settle(&mut rt);
+    let view = rt.state.viewing_image.as_ref().expect("gallery wraps");
+    assert_eq!(view.index, 0);
+    assert_eq!(view.alt, "One");
+    key(&mut rt, Key::Left);
+    settle(&mut rt);
+    let view = rt.state.viewing_image.as_ref().expect("gallery wraps back");
+    assert_eq!(view.index, 1);
+    rt.click("image-gallery-prev");
+    settle(&mut rt);
+    let view = rt.state.viewing_image.as_ref().expect("prev button");
+    assert_eq!(view.index, 0);
+    assert!(rt.take_url_requests().is_empty());
+}
+
+fn preview_label(rt: &Runtime<State>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("image-preview"))
+        .and_then(|e| e.label)
+}
+
+#[test]
+fn preview_image_gallery_updates_the_shown_picture() {
+    let f = Fixture::new();
+    let sub = f.0.join("doc");
+    fs::create_dir(&sub).unwrap();
+    fs::write(
+        sub.join("wide.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect width="400" height="100" fill="#5075DE"/></svg>"##,
+    )
+    .unwrap();
+    fs::write(
+        sub.join("tall.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="240"><rect width="80" height="240" fill="#DE7550"/></svg>"##,
+    )
+    .unwrap();
+    let a = sub.join("gallery.md");
+    fs::write(&a, "# Gallery\n\n![Wide](wide.svg)\n\n![Tall](tall.svg)\n").unwrap();
+    let mut rt = runtime(&[a]);
+    wait_for_preview_images(&mut rt, 2);
+    click_preview_image(&mut rt, 0);
+    settle(&mut rt);
+    rt.check_live_only(false);
+    let first = rt.state.viewing_image.as_ref().expect("gallery open");
+    assert_eq!(first.alt, "Wide");
+    assert!(first.image.as_ref().is_some_and(|image| image.is_ready()));
+    let first_size = first.size;
+    assert_eq!(preview_label(&rt).as_deref(), Some("Wide"));
+
+    rt.click("image-gallery-next");
+    rt.frame(1.0 / 60.0);
+    let next = rt.state.viewing_image.as_ref().expect("gallery still open");
+    assert_eq!(next.index, 1);
+    assert_eq!(next.alt, "Tall");
+    assert!(
+        next.image.as_ref().is_some_and(|image| image.is_ready()),
+        "gallery navigation must reuse the already decoded preview image"
+    );
+    assert_ne!(next.size, first_size);
+    assert_eq!(preview_label(&rt).as_deref(), Some("Tall"));
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("2 / 2")),
+        "gallery counter must advance with the picture"
+    );
+    assert!(
+        rt.find("image-preview-picture-1").is_some(),
+        "lightbox must mount the next picture"
+    );
+
+    key(&mut rt, Key::Left);
+    rt.frame(1.0 / 60.0);
+    let back = rt.state.viewing_image.as_ref().expect("gallery wraps");
+    assert_eq!(back.alt, "Wide");
+    assert!(back.image.as_ref().is_some_and(|image| image.is_ready()));
+    assert_eq!(back.size, first_size);
+    assert_eq!(preview_label(&rt).as_deref(), Some("Wide"));
+    assert!(rt.find("image-preview-picture-0").is_some());
 }
 
 #[test]

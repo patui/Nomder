@@ -97,6 +97,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.code_copy.poll(tx.clock());
     if s.viewing_image.is_some() {
         changed |= s.image_zoom.poll(tx.clock(), tx);
+        changed |= crate::ui::preview_media::poll(s, tx);
     }
     if s.active_doc_mut()
         .is_some_and(|d| d.poll_preview(Instant::now(), tx))
