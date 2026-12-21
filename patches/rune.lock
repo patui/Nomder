@@ -5,3 +5,9 @@ rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/find.rs	29d77
 rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/mod.rs	5bfa24299cef3d2f9b24aacb7fedd81b91c887db	2a46f22f90ea9870caeafebd2544392dc068f091
 rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/pane.rs	ab09bb9103430422ff6a1f0165f9b895bdcad220	74849fb649ae71517d4c187bef6103e8bc5a7c9e
 rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/engine_tests.rs	12f201700f1e021e955aa0c7ed63399b62536cf0	2cf9789c007540d8ce5277d4dd2bd81726d3add1
+rune-startup-handover.patch	crates/rune-host/src/window/win32/handover.rs	bca86ad99456270a7da2bc0aa7e7ec83ad15db0d	033597efa56dd46d7b38706a0861b4fd544da1f9
+rune-startup-handover.patch	crates/rune-host/src/window/win32/handover/host.rs	6e700e4b16441271e1169f6d570cd00bda0a0b18	6df868412102c129c90176b2f31460459f11ec1f
+rune-startup-handover.patch	crates/rune-host/src/window/win32/handover/thread.rs	0d6d643fc9ffe06f8527ce3ae278b3359513d470	90a85aa05ec05326c40120fffb3af08a2f8e4af4
+rune-startup-handover.patch	crates/rune-host/src/window/win32/cpu_frame/backend.rs	a95314c4bc0d7badec353fea69e05ae0b71d0a4a	c313d9a12fcc09955cf0d1060053019fb9f99831
+rune-startup-handover.patch	crates/rune-host/src/platform/win32/dpi_drag.rs	ace193ccd5807f0677f0824f982feb0320c05b9b	e6c20d6e50511f68a427f5492d6553fd00dd6855
+rune-startup-handover.patch	crates/rune/src/window/win32/handover_tests.rs	a038b706909377a0f872cd6f72b90efef9fff684	1703fe5fb873f1c7bb637c1bc3f2ac164d2c2bbf

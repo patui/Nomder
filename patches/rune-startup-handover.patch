@@ -1,0 +1,144 @@
+diff --git a/crates/rune-host/src/platform/win32/dpi_drag.rs b/crates/rune-host/src/platform/win32/dpi_drag.rs
+index ace193cc..e6c20d6e 100644
+--- a/crates/rune-host/src/platform/win32/dpi_drag.rs
++++ b/crates/rune-host/src/platform/win32/dpi_drag.rs
+@@ -450,11 +450,20 @@ fn apply_modal_effects(hwnd: HWND, effects: Effects<ModalTickEffect>) {
+     })
+ }
+ 
+-/// Whether `hwnd` is actively in synchronized drag resize and wants `WVR_VALIDRECTS` + erase
+-/// suppression. Always `false` when `RUNE_RESIZE_SYNC` is off.
++/// Whether `hwnd` wants `WVR_VALIDRECTS` + erase suppression. True during an active
++/// synchronized drag, and during any size-move on a window that opted into resize sync,
++/// including the CPU-first stretch before GPU handover. Always `false` when resize sync
++/// is off for this window.
+ #[doc(hidden)] pub fn wants_valid_rects(hwnd: HWND) -> bool {
+     let key = hwnd.addr();
+-    SYNC.with(|list| list.borrow().iter().any(|e| e.hwnd == key && e.flags.active))
++    let opted = SYNC.with(|list| list.borrow().iter().any(|e| e.hwnd == key));
++    if !opted {
++        return false;
++    }
++    let sync_active = SYNC.with(|list| {
++        list.borrow().iter().any(|e| e.hwnd == key && e.flags.active)
++    });
++    sync_active || moving(hwnd)
+ }
+ 
+ /// Runs `f` synchronously inside `WM_PAINT` (`BeginPaint`/`EndPaint`) for `hwnd` by invalidating
+diff --git a/crates/rune-host/src/window/win32/cpu_frame/backend.rs b/crates/rune-host/src/window/win32/cpu_frame/backend.rs
+index a95314c4..c313d9a1 100644
+--- a/crates/rune-host/src/window/win32/cpu_frame/backend.rs
++++ b/crates/rune-host/src/window/win32/cpu_frame/backend.rs
+@@ -27,7 +27,8 @@ impl CpuFrameBackend for Win32CpuFrame {
+                 ..
+             } = &mut w.native.mode
+         {
+-            if host.app.rt().has_pending_input() {
++            let resizing = crate::platform::win32::in_size_move(&w.window);
++            if host.app.rt().has_pending_input() || resizing {
+                 if !*paused {
+                     crate::marks::mark("gpu.window.paused");
+                 }
+diff --git a/crates/rune-host/src/window/win32/handover.rs b/crates/rune-host/src/window/win32/handover.rs
+index bca86ad9..033597ef 100644
+--- a/crates/rune-host/src/window/win32/handover.rs
++++ b/crates/rune-host/src/window/win32/handover.rs
+@@ -211,7 +211,10 @@ use waiting::{WaitingTurn, waiting_turn};
+     now: Instant,
+     ready_since: Instant,
+ ) -> bool {
+-    ready_ok && animating && !urgent && now < ready_since + QUIET_WAIT
++    let _ = (now, ready_since);
++    // Stay on the CPU path while the view is still moving. A fixed quiet timeout used to
++    // force the hand-over during a scroll, and the first GPU frames after that switch stalled.
++    ready_ok && animating && !urgent
+ }
+ 
+ /// Whether `hand_over_if_done` should run `count_drift` against the last CPU buffer.
+diff --git a/crates/rune-host/src/window/win32/handover/host.rs b/crates/rune-host/src/window/win32/handover/host.rs
+index 6e700e4b..6df86841 100644
+--- a/crates/rune-host/src/window/win32/handover/host.rs
++++ b/crates/rune-host/src/window/win32/handover/host.rs
+@@ -172,6 +172,7 @@ impl Host {
+     #[doc(hidden)] pub fn gpu_ready(&mut self) {
+         if self.poll_gpu_loss() { return; }
+         if self.win.as_ref().is_some_and(|w| matches!(w.native.mode, SurfaceMode::HandingOver { .. })) { return self.hand_over_if_done(); }
++        let input_pending = self.app.rt().has_pending_input();
+         let Some(w) = self.win.as_mut() else { return };
+         let SurfaceMode::Cpu { job: GpuJob::Building { slot, tries, animating, ready, urgent, allow_software, .. }, .. } = &mut w.native.mode else { return };
+         let (tries, urgent, allow_software) = (*tries, *urgent, *allow_software);
+@@ -181,7 +182,8 @@ impl Host {
+         // A hand-over triggered or escalated by `NeedsGpu` (`urgent`) skips `QUIET_WAIT` (0 ms).
+         let now = crate::time::now();
+         let ready_ok = matches!(slot.as_ref(), Some(PrepareOutcome::Ready(_)));
+-        if ready_ok && *animating && !urgent {
++        let busy = *animating || input_pending;
++        if ready_ok && busy && !urgent {
+             let ready_since = *ready.get_or_insert(now);
+             if should_defer_quiet_wait(true, true, false, now, ready_since) {
+                 crate::marks::mark("gpu.window.deferred");
+@@ -633,8 +635,14 @@ impl Host {
+         let input_pending = self.app.rt().has_pending_input();
+         let Some(w) = self.win.as_mut() else { return };
+         match &mut w.native.mode {
+-            SurfaceMode::Cpu { job: GpuJob::Building { thread, since, raised, ready, .. }, .. } => {
+-                if ready.is_some_and(|at| now >= at + QUIET_WAIT) { return self.gpu_ready(); }
++            SurfaceMode::Cpu { job: GpuJob::Building { thread, since, raised, ready, animating, urgent, .. }, .. } => {
++                let busy = *animating || input_pending;
++                if ready.is_some() && !busy && !*urgent && ready.is_some_and(|at| now >= at + QUIET_WAIT) {
++                    return self.gpu_ready();
++                }
++                if ready.is_some() && busy && !*urgent {
++                    crate::marks::mark("gpu.window.deferred");
++                }
+                 if !*raised && now >= *since + RAISE_AFTER {
+                     *raised = true;
+                     raise_priority(thread);
+diff --git a/crates/rune-host/src/window/win32/handover/thread.rs b/crates/rune-host/src/window/win32/handover/thread.rs
+index 0d6d643f..90a85aa0 100644
+--- a/crates/rune-host/src/window/win32/handover/thread.rs
++++ b/crates/rune-host/src/window/win32/handover/thread.rs
+@@ -114,6 +114,8 @@ fn prepare_warp_hwnd(
+     let target_format = crate::window::blend_target(config.format, effective_srgb);
+     let warmed = std::mem::take(&mut *latest.lock().unwrap_or_else(|e| e.into_inner()));
+     warm_frame_prepared(&gpu, &mut renderer, target_format, effective_srgb, (config.width, config.height), &warmed);
++    renderer.core.start_pinned(&gpu.device);
++    renderer.wait_pinned();
+     crate::marks::mark("gpu.window.warmed");
+     PrepareOutcome::Ready(Box::new(Prepared { gpu, renderer, surface, config, handover: None }))
+ }
+@@ -121,6 +123,7 @@ fn prepare_warp_hwnd(
+ #[cfg(target_os = "windows")]
+ #[allow(unsafe_code, clippy::too_many_arguments)]
+ #[doc(hidden)] pub fn prepare(hwnd: isize, size: (u32, u32), srgb: bool, wide_color: bool, wide_color_blend: crate::WideColorBlend, vsync: bool, present_mode: Option<rune_gpu::PresentMode>, frame_latency: u32, features: rune_gpu::Features, latest: &Mutex<super::WarmInstances>, defer_software: bool, direct_warp_hwnd: bool) -> PrepareOutcome {
++    crate::platform::win32::unidle_d3d_threads_soon();
+     let swapchain_kind = Gpu::dx12_swapchain_kind();
+     let env_override = rune_gpu::Dx12SwapchainKind::from_env();
+     let policy = crate::gpu::pick::env_policy();
+@@ -243,6 +246,8 @@ fn prepare_warp_hwnd(
+     let target_format = crate::window::blend_target(config.format, effective_srgb);
+     let warmed = std::mem::take(&mut *latest.lock().unwrap_or_else(|e| e.into_inner()));
+     warm_frame_prepared(&gpu, &mut renderer, target_format, effective_srgb, (config.width, config.height), &warmed);
++    renderer.core.start_pinned(&gpu.device);
++    renderer.wait_pinned();
+     crate::marks::mark("gpu.window.warmed");
+     PrepareOutcome::Ready(Box::new(Prepared { gpu, renderer, surface, config, handover }))
+ }
+diff --git a/crates/rune/src/window/win32/handover_tests.rs b/crates/rune/src/window/win32/handover_tests.rs
+index a038b706..1703fe5f 100644
+--- a/crates/rune/src/window/win32/handover_tests.rs
++++ b/crates/rune/src/window/win32/handover_tests.rs
+@@ -346,10 +346,10 @@ fn windows_handover_state_machine_matrix_software_deferred_and_hardware_bit_iden
+ #[test]
+ fn urgent_needs_gpu_handover_bypasses_quiet_wait_and_skips_degraded_drift() {
+     let now = crate::time::now();
+-    // Normal idle handover while animating defers during QUIET_WAIT (1 s).
++    // Normal idle handover while animating stays deferred until the view is at rest.
+     assert!(super::should_defer_quiet_wait(true, true, false, now, now));
+     assert!(super::should_defer_quiet_wait(true, true, false, now + std::time::Duration::from_millis(500), now));
+-    assert!(!super::should_defer_quiet_wait(true, true, false, now + super::QUIET_WAIT, now));
++    assert!(super::should_defer_quiet_wait(true, true, false, now + super::QUIET_WAIT, now));
+     // At rest: no deferral.
+     assert!(!super::should_defer_quiet_wait(true, false, false, now, now));
+     // Urgent NeedsGpu handover while animating: 0 ms QUIET_WAIT deferral.
