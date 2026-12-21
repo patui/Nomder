@@ -6,8 +6,18 @@ use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
+        if side == 0 {
+            if let Some(offset) = s.settings.editor_mounted(id, pos.max[1]) {
+                tx.scroll_to_instant(format!("editor-scroll-{id}"), offset[0], offset[1]);
+                return;
+            }
+        }
         if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
-            observe_scroll(d, side, pos, tx);
+            if d.mode == Mode::Editor && side == 0 {
+                d.scroll_sync.positions[0] = pos;
+            } else {
+                observe_scroll(d, side, pos, tx);
+            }
         }
     })
 }

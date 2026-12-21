@@ -8,6 +8,7 @@ mod preview_search;
 pub(crate) use preview_search::Hits;
 mod session;
 mod split_scroll;
+mod tab_rename;
 mod untitled;
 
 pub(crate) use document::{Document, PreviewLayout, ReadingSnapshot, WINDOWED_PREVIEW_BYTES};
@@ -51,6 +52,7 @@ pub(crate) struct State {
     pub(crate) dark: bool,
     pub(crate) preview_style: nomder_core::preview_style::Store,
     pub(crate) preview_style_menu: bool,
+    pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) copy_menu: bool,
     pub(crate) outline: bool,
     pub(crate) menu: bool,
@@ -65,6 +67,8 @@ pub(crate) struct State {
     pub(crate) hovered_tab: Option<u64>,
     pub(crate) tab_drag: crate::ui::tab_drag::TabDrag,
     pub(crate) tab_context: Option<(u64, PointerPress)>,
+    pub(crate) tab_rename: Option<tab_rename::Pending>,
+    pub(crate) rename_name: TextEdit,
     pub(crate) find_open: bool,
     pub(crate) pending_close: Option<Close>,
     pub(crate) status: String,
@@ -97,6 +101,7 @@ impl Default for State {
             dark: false,
             preview_style: Default::default(),
             preview_style_menu: false,
+            settings: Default::default(),
             copy_menu: false,
             outline: false,
             menu: false,
@@ -111,6 +116,8 @@ impl Default for State {
             hovered_tab: None,
             tab_drag: Default::default(),
             tab_context: None,
+            tab_rename: None,
+            rename_name: TextEdit::new(""),
             find_open: false,
             pending_close: None,
             status: String::new(),
@@ -233,6 +240,9 @@ impl State {
         }
         self.tab_drag.forget(self.docs[i].id);
         let closed = self.docs.remove(i);
+        if self.tab_rename.as_ref().is_some_and(|pending| pending.id() == closed.id) {
+            self.tab_rename = None;
+        }
         if self.tab_context.is_some_and(|(id, _)| id == closed.id) {
             self.tab_context = None;
         }

@@ -171,6 +171,9 @@ fn init() -> State {
     s
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(handled) = crate::ui::settings::keyboard(s, ev, tx) {
+        return handled;
+    }
     if ev.key == rune::Key::Tab && ev.mods.ctrl {
         s.cycle_tab(ev.mods.shift, tx);
         true
@@ -290,8 +293,7 @@ pub(crate) fn build() -> App<State> {
         .on_close(finish_window)
         .on_quit(finish_window)
         .on_open_files(|s, files, tx| {
-            s.open(files);
-            s.reveal_active_tab(tx);
+            crate::ui::settings::open_files(s, files, tx);
         })
         .on_close_request(|s, _| {
             if s.defer_exit_if_dirty() {

@@ -96,11 +96,7 @@ fn icon_button(
 fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
     use nomder_core::preview_style::Style;
 
-    fn choose(s: &mut State, style: Style) {
-        if let Err(error) = s.preview_style.choose(style) {
-            s.status = format!("Could not save preview style: {error}");
-        }
-    }
+    use super::settings::choose_style as choose;
 
     fn action(id: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> MenuItem {
         MenuItem::new(title)
@@ -138,6 +134,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .gutter(5.)
         .min_width(225.)
         .item(action("open", "Open…", open_dialog).shortcut(format!("{modifier}O")))
+        .item(action("settings", "Settings…", super::settings::open).shortcut(format!("{modifier},")))
         .item(
             action("show-recent", "Recent Files", State::show_recent)
                 .shortcut(format!("{modifier}E")),
@@ -152,8 +149,16 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             action("save-as", "Save As…", |s, tx| s.save(tx, true))
                 .disabled(d.is_none_or(|d| d.large.is_some()))
                 .shortcut(format!("{modifier}Shift+S")),
-        )
-        .separator()
+        );
+    // Keep the existing File Associations shortcut reachable at minimum size,
+    // alongside file operations. Settings provides the same dialog separately.
+    #[cfg(any(target_os = "windows", test))]
+    let menu = menu.item(action(
+        "file-associations",
+        "File Associations…",
+        super::file_associations::open,
+    ));
+    let menu = menu.separator()
         .item(
             action("show-find", "Find…", reveal_find)
                 .disabled(d.is_none())
@@ -208,12 +213,6 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             },
             |s, _| s.dark = !s.dark,
         ));
-    #[cfg(any(target_os = "windows", test))]
-    let menu = menu.separator().item(action(
-        "file-associations",
-        "File Associations…",
-        super::file_associations::open,
-    ));
     let image_settings = MenuItem::new("Remote Images")
         .key("image-settings")
         .submenu(
@@ -262,11 +261,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .item(action(
             "open-diagnostics",
             "Open Diagnostics Folder…",
-            |s, tx| {
-                if crate::diagnostics::folder().is_none_or(|dir| tx.open_path(dir).is_err()) {
-                    s.status = "Diagnostics folder unavailable.".into();
-                }
-            },
+            super::settings::diagnostics,
         ))
         .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
@@ -306,6 +301,7 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
                     1 => s.close_group(i, false),
                     2 => s.close_group(i, true),
                     5 => toggle_pin(s, id, tx),
+                    6 => s.begin_tab_rename(id, tx),
                     3 => {
                         if let Some(path) = &s.docs[i].path {
                             tx.copy(path.to_string_lossy().into_owned());
@@ -334,6 +330,10 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
             },
             5,
         ))
+        .separator()
+        .item(action("tab-rename", if s.docs[i].large.is_some() {
+            "Rename… (large file is read-only)"
+        } else { "Rename…" }, 6).disabled(s.docs[i].large.is_some()))
         .separator()
         .item(action("tab-close", "Close Tab", 0))
         .item(

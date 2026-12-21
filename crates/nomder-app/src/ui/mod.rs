@@ -12,7 +12,12 @@ mod preview_style;
 pub(crate) mod reading_position;
 mod recent;
 mod scroll_sync;
+pub(crate) mod settings;
+pub(crate) mod settings_route;
+#[cfg(test)]
+mod settings_tests;
 pub(crate) mod tab_drag;
+mod tab_rename;
 mod theme;
 mod window;
 
@@ -36,6 +41,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = Kit::neutral(s.dark);
     let t = tok::theme(s.dark);
     let p = Palette::new(s.dark);
+    if s.settings.is_open() && s.pending_close.is_none() {
+        return settings::page(s, cx, &k, &p);
+    }
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = s.active_doc();
@@ -131,6 +139,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if show_find {
         root = root.child(panels::find_panel(s, count).key("find-panel"));
     }
+    if s.tab_rename.is_some() {
+        root = root.child(tab_rename::panel(s));
+    }
     if let Some(action) = s.pending_close {
         let prompt = match action {
             Close::Tab(_) => "This tab has unsaved changes.",
@@ -203,8 +214,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let root = root.on_drop_files(|s: &mut State, files, tx| {
-        s.open(files);
-        s.reveal_active_tab(tx);
+        settings::open_files(s, files, tx);
     });
     #[cfg(any(target_os = "windows", test))]
     file_associations::dialog(s, &k, &mut overlays);

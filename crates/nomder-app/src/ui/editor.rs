@@ -56,9 +56,5 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         })
         .fill(reading_bg)
         .child(source.build(k));
-    if d.mode == Mode::Split {
-        scroll_sync::viewport(pane, id, 0)
-    } else {
-        pane
-    }
+    scroll_sync::viewport(pane, id, 0)
 }

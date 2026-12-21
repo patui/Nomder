@@ -20,7 +20,7 @@ rune-sha = { path = "../../deps/rune/crates/rune-sha", default-features = false 
 notify = "8.2"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nomder-platform = { path = "../nomder-platform" }
