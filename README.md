@@ -83,7 +83,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 已有本地仓库时，先运行 `git pull --ff-only`，再重新构建。
 
-Windows ARM64 现在直接使用 GPU 启动，并为符合条件的 D3D12 窗口启用拖拽同步呈现。只有拖动窗口边缘时才改变 GPU 呈现方式，不切换到 CPU 渲染。此项针对拖宽时短暂露黑，已在用户的 Surface 上确认不再出现。可运行 `.\tests\verify-win-gpu-resize.ps1` 做 GPU 对照和帧日志采集；如遇兼容问题，设置 `$env:RUNE_RESIZE_SYNC = '0'` 再启动可只关闭同步呈现。
+Windows 现在直接使用 GPU 启动，并为符合条件的 D3D12 窗口启用拖拽同步呈现。只有拖动窗口边缘时才改变 GPU 呈现方式，不切换到 CPU 渲染。此项针对拖宽时短暂露黑。可运行 `.\tests\verify-win-gpu-resize.ps1` 做 GPU 对照和帧日志采集；如遇兼容问题，设置 `$env:RUNE_RESIZE_SYNC = '0'` 再启动可只关闭同步呈现。
 
 ### Linux / macOS
 

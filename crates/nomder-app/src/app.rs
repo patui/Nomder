@@ -309,11 +309,11 @@ pub(crate) fn build() -> App<State> {
         })
 }
 
-/// Roll out the live resize presentation change on the platform that exposed the black band.
+/// Enable the Windows live-resize presentation path on every Windows target.
 /// Rune keeps the normal GPU swap chain outside a drag, and gates its synchronous drag path
 /// on the actual adapter, window and swap-chain capabilities.
 fn desktop_presentation(app: App<State>) -> App<State> {
-    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    #[cfg(target_os = "windows")]
     let app = app
         .cpu_first(rune::CpuFirst::Off)
         .resize_sync(rune::ResizeSync::On);
