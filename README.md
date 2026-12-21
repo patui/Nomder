@@ -81,9 +81,17 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 .\target\release\nomder.exe
 ```
 
+一键构建并打包便携版：
+
+```powershell
+.\scripts\package_windows.ps1
+```
+
+产物在 `dist\Nomder-<版本>-Windows-<x64|arm64>.7z`（没有 7-Zip 时改为 `.zip`），旁边有对应的 `.sha256`。
+
 已有本地仓库时，先运行 `git pull --ff-only`，再重新构建。
 
-Windows 现在直接使用 GPU 启动，并为符合条件的 D3D12 窗口启用拖拽同步呈现。只有拖动窗口边缘时才改变 GPU 呈现方式，不切换到 CPU 渲染。此项针对拖宽时短暂露黑。可运行 `.\tests\verify-win-gpu-resize.ps1` 做 GPU 对照和帧日志采集；如遇兼容问题，设置 `$env:RUNE_RESIZE_SYNC = '0'` 再启动可只关闭同步呈现。
+Windows（含 ARM64 与 x64）先用 CPU 画出首帧，GPU 在后台交接；交接完成后，符合条件的 D3D12 窗口在拖动边缘时启用同步呈现。此项针对拖宽时短暂露黑。窗口刚出现后的短暂交接期内，立刻拖边框仍可能露黑。可运行 `.\tests\verify-win-gpu-resize.ps1` 做 GPU 对照和帧日志采集；如遇兼容问题，设置 `$env:RUNE_RESIZE_SYNC = '0'` 再启动可只关闭同步呈现。
 
 ### Linux / macOS
 
@@ -93,6 +101,14 @@ Linux 需要 xkbcommon 和 OpenSSL 开发包，例如 Debian 上的 `libxkbcommo
 bash bootstrap.sh
 ./target/release/nomder
 ```
+
+一键构建并打包：
+
+```sh
+bash scripts/package.sh
+```
+
+产物在 `dist/Nomder-<版本>-<Linux|macOS>-<x64|arm64>.tar.gz`，旁边有对应的 `.sha256`。
 
 Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 ICO。可用 `python tests/verify-windows-icon.py target/release/nomder.exe` 检查打包后的 GUI 子系统和图标资源（可选，需 Python）。
 

@@ -309,13 +309,14 @@ pub(crate) fn build() -> App<State> {
         })
 }
 
-/// Enable the Windows live-resize presentation path on every Windows target.
-/// Rune keeps the normal GPU swap chain outside a drag, and gates its synchronous drag path
-/// on the actual adapter, window and swap-chain capabilities.
+/// Keep a fast CPU first frame, then use GPU drag-resize sync after handover.
+/// Applies to every Windows target, including ARM64. Rune keeps the normal GPU
+/// swap chain outside a drag, and gates its synchronous drag path on the actual
+/// adapter, window and swap-chain capabilities.
 fn desktop_presentation(app: App<State>) -> App<State> {
     #[cfg(target_os = "windows")]
     let app = app
-        .cpu_first(rune::CpuFirst::Off)
+        .cpu_first(rune::CpuFirst::Auto)
         .resize_sync(rune::ResizeSync::On);
     app
 }

@@ -1,10 +1,10 @@
 # Nomder 验证报告
 
-## Windows 拖拽同步扩到 x64（未改版本号）
+## Windows 拖拽同步与 CPU 首帧（未改版本号）
 
-- 拖宽窗口时的黑带不是 ARM64 独有。此前 `cpu_first(Off)` 和 `resize_sync(On)` 只在 `windows + aarch64` 编译，x64 构建仍走 Rune 默认的 DirectComposition 翻转呈现。
-- 现在所有 Windows 目标都从第一帧走 GPU，并为符合条件的 D3D12 窗口启用拖拽同步呈现。稳态仍是普通 GPU 呈现；`RUNE_RESIZE_SYNC=0` 仍可只退出同步路径。
-- 本机 Windows 10 x64、Intel HD Graphics 530、DX12：默认启动后拖宽右边框，拖拽期间进程新加载 Intel 用户态显示驱动模块；设置 `RUNE_RESIZE_SYNC=0` 再拖，没有这些新增模块。这证明 x64 默认已进入同步路径，不是像素级黑带录屏。
+- 拖宽窗口时的黑带不是 ARM64 独有。同步缩放需要 GPU 交接完成后才生效，但首帧不必等 GPU：Windows（含 ARM64 与 x64）使用 `cpu_first(Auto)` 和 `resize_sync(On)`。
+- 稳态仍是普通 GPU 呈现；`RUNE_RESIZE_SYNC=0` 仍可只退出同步路径。交接完成前立刻拖边框仍可能露黑。
+- 本机 Windows 10 x64、Intel HD Graphics 530：默认启动首帧中位 1499 ms；GPU 交接约 3127 ms。首帧后立刻拖边框未进入同步路径；交接后再拖，进程加载 Intel 用户态显示驱动，说明已进入同步路径。ARM64 使用同一套 Windows 策略，本机未做 ARM 实机复测。
 
 ## 远程图片缓存基线测量（未改版本号）
 
