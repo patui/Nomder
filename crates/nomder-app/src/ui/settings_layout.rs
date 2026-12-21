@@ -1,7 +1,7 @@
 //! Presentation only. Keys, callbacks and preferences stay with their owners.
 use super::{settings_route::Section, theme::Palette};
 use crate::workspace::State;
-use rune::{Color, Cursor, El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, glyphs};
 
 fn name(section: Section) -> &'static str {
@@ -13,8 +13,7 @@ fn name(section: Section) -> &'static str {
     }
 }
 
-// A section path and anchored footer echo a desktop preferences dialog without
-// suggesting that all controls use a deferred Apply/Cancel transaction.
+// Keep the settings path visible while the form scrolls, independent of navigation.
 pub(super) fn page_title(section: Section, k: &Kit, p: &Palette) -> El {
     row()
         .key("settings-section-header")
@@ -35,40 +34,43 @@ pub(super) fn page_title(section: Section, k: &Kit, p: &Palette) -> El {
         )
 }
 
-pub(super) fn footer(k: &Kit, p: &Palette, back: fn(&mut State, &mut Tx)) -> El {
-    let done = row()
+static BACK_ARROW: Icon = Icon {
+    name: "nomder-settings-back-arrow",
+    view: 24.,
+    body: r#"<path d="M19 12H5m7-7-7 7 7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn back_button(k: &Kit, back: fn(&mut State, &mut Tx)) -> El {
+    row()
         .key("settings-back")
-        .label("Done, back to document")
-        .help("Back to document (Esc)")
+        .label("Back to app")
+        .help("Back to app (Esc)")
         .role("button")
         .focusable(true)
         .cursor(Cursor::Pointer)
         .items_center()
-        .justify_center()
-        .w(70.)
-        .h(28.)
+        .h(34.)
+        .px(9.)
+        .gap(7.)
         .radius(5.)
-        .fill(k.c.info.fg)
         .hover(k.c.hover)
         .press(k.c.pressed)
-        .child(text("Done").font(k.ty.ui_medium).color(k.c.bg_base))
-        .on_press(back);
-    row()
-        .key("settings-footer")
-        .w_full()
-        .h(46.)
-        .px(16.)
-        .items_center()
-        .fill(p.sidebar)
-        .border_sides([1., 0., 0., 0.], p.divider)
-        .child(el().grow(1.))
-        .child(done)
+        .child(icon(&BACK_ARROW, 15.).color(k.c.icon_muted))
+        .child(
+            text("Back to app")
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base),
+        )
+        .on_press(back)
 }
 
-pub(super) fn navigation(s: &State, k: &Kit, p: &Palette, compact: bool) -> El {
-    let title = text("Settings")
-        .font(TextStyle::new(16., 600.))
-        .color(k.c.text_base);
+pub(super) fn navigation(
+    s: &State,
+    k: &Kit,
+    p: &Palette,
+    compact: bool,
+    back: fn(&mut State, &mut Tx),
+) -> El {
     let mut list = if compact {
         row().w_full().gap(3.).flex_wrap()
     } else {
@@ -130,15 +132,17 @@ pub(super) fn navigation(s: &State, k: &Kit, p: &Palette, compact: bool) -> El {
         );
     }
     let nav = col().key("settings-navigation").fill(p.sidebar);
+    let back = row().w_full().child(back_button(k, back));
     if compact {
-        nav.w_full().px(9.).py(6.).child(list)
+        nav.w_full().px(9.).py(6.).gap(4.).child(back).child(list)
     } else {
         nav.w(200.)
             .min_w(200.)
             .h_full()
             .px(6.)
-            .pt(10.)
-            .child(row().px(8.).h(34.).items_center().child(title))
+            .pt(6.)
+            .gap(7.)
+            .child(back)
             .child(list)
     }
 }

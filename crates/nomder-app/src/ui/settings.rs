@@ -168,7 +168,7 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
     let compact = width < 640.;
     let stacked = width < 520.;
     let section = s.settings.section;
-    let nav = form::navigation(s, k, p, compact);
+    let nav = form::navigation(s, k, p, compact, back);
     let mut content = col().w_full().max_w(638.).min_w(0.).gap(7.);
     content = match section {
         Section::Appearance => appearance(content, s, k, stacked),
@@ -215,8 +215,7 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
         .fill(p.sidebar)
         .child(window::titlebar(s, cx, p))
         .child(el().w_full().h(1.).fill(p.divider))
-        .child(panes.w_full().grow(1.).min_h(0.))
-        .child(form::footer(k, p, back));
+        .child(panes.w_full().grow(1.).min_h(0.));
     #[allow(unused_mut)]
     let mut overlays = Vec::new();
     #[cfg(any(target_os = "windows", test))]

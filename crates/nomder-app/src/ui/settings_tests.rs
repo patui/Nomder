@@ -45,6 +45,21 @@ fn from_more_settings_is_not_a_document_and_cannot_edit_or_close_the_source() {
     assert!(rt.find(&format!("source-{id}")).is_some());
     assert!(rt.state.pending_close.is_none());
     assert!(rt.state.active_doc().unwrap().edit.focused);
+
+    // The visible return button reuses the same route as the existing shortcut.
+    more(&mut rt, "settings");
+    rt.click("settings-editing");
+    settle(&mut rt);
+    rt.click("settings-back");
+    settle(&mut rt);
+    assert!(!rt.state.settings.is_open());
+    assert_eq!(rt.state.docs.len(), docs);
+    assert_eq!(rt.state.active, active);
+    let doc = rt.state.active_doc().unwrap();
+    assert_eq!(doc.edit.text, source);
+    assert_eq!(doc.edit.focus, caret);
+    assert_eq!(doc.mode, Mode::Editor);
+    assert!(doc.edit.focused);
     let mut expected = source;
     expected.insert(caret, '!');
     key(&mut rt, Key::Text("!".into()));
@@ -134,7 +149,7 @@ fn preview_and_split_offsets_survive_settings_round_trip() {
 }
 
 #[test]
-fn responsive_settings_keep_navigation_done_and_all_font_controls_reachable() {
+fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
     for (width, height, dark) in [(980., 650., false), (940., 580., true), (440., 420., true)] {
         let mut rt = crate::app::build()
             .with_state(crate::workspace::State::default())
@@ -153,8 +168,21 @@ fn responsive_settings_keep_navigation_done_and_all_font_controls_reachable() {
         };
         let [nx, ny, nw, nh] = rect(&rt, "settings-navigation");
         let [cx, cy, cw, ch] = rect(&rt, "settings-content");
-        let [dx, dy, dw, dh] = rect(&rt, "settings-back");
-        assert!(dx >= 0. && dx + dw <= width + 1. && dy + dh <= height + 1. && dy >= cy + ch - 1.);
+        let back = rect(&rt, "settings-back");
+        let [bx, by, bw, bh] = back;
+        let [_, first_y, _, _] = rect(&rt, "settings-appearance");
+        assert!(rt.find_by_role("button", "Back to app").is_ok());
+        assert!(rt.find("settings-footer").is_none());
+        assert!(bx >= nx && bx <= nx + 12. && bx + bw <= nx + nw);
+        assert!(by >= ny && by + bh <= first_y);
+        assert!(by + bh <= height);
+        assert_eq!(
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.key.as_deref() == Some("settings-back"))
+                .count(),
+            1,
+        );
         if width < 640. {
             assert!(cy >= ny + nh);
         } else {
@@ -169,6 +197,7 @@ fn responsive_settings_keep_navigation_done_and_all_font_controls_reachable() {
             rt.wheel(hx, hy, -400.);
             settle(&mut rt);
             assert!(rt.scroll_offset_f64("settings-content").unwrap().1 > 1.);
+            assert_eq!(rect(&rt, "settings-back"), back, "Back must not scroll");
             let [_, btn_y, _, bh] = rect(&rt, "settings-preview-larger");
             assert!(
                 btn_y >= cy && btn_y + bh <= cy + ch + 1.,
@@ -184,6 +213,7 @@ fn responsive_settings_keep_navigation_done_and_all_font_controls_reachable() {
             rt.click(section);
             settle(&mut rt);
             assert!(rt.find("settings-section-title").is_some());
+            assert_eq!(rect(&rt, "settings-back"), back, "Back must not move with sections");
         }
         rt.click("settings-back");
         settle(&mut rt);
