@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     menu = replay("more-menu", "TEST_REPORT.md", 0.9)
     assert all(node(menu, key) for key in
                ["open", "new", "save", "save-as", "show-find", "outline", "reload", "theme", "exit"])
+    assert all(node(menu, key) is None for key in ("copy-menu", "copy-markdown", "copy-rich"))
     tab_menu = replay("tab-menu", "TEST_REPORT.md", 0.95)
     assert all(node(tab_menu, key) for key in
                ["tab-close", "tab-close-others", "tab-close-right", "tab-copy-path", "tab-reveal"])

@@ -1,5 +1,5 @@
 //! Scoped typography. Document sizing never changes the window's UI/DPI scale.
-use super::{controls::button, reading_position, settings};
+use super::{controls::button, reading_position, settings, settings_layout as form};
 use crate::workspace::{EditorReflow, Mode, State};
 use nomder_core::appearance::{
     EDITOR_DEFAULT, EDITOR_MAX, EDITOR_MIN, PREVIEW_DEFAULT, PREVIEW_MAX, PREVIEW_MIN, Preferences,
@@ -169,13 +169,13 @@ pub(super) fn open_inputs(s: &mut State) {
     s.preview_family_input = TextEdit::new(&p.preview_family);
 }
 
-pub(super) fn options(mut body: El, s: &State, k: &Kit) -> El {
+pub(super) fn options(mut body: El, s: &State, k: &Kit, stacked: bool) -> El {
     let p = s.appearance.current();
     for (id, target, title, default, value, field) in [
         (
             "editor",
             Target::Editor,
-            "Editor font",
+            "Editor",
             "Default monospace",
             format!("{} pt", p.editor_size),
             &s.editor_family_input,
@@ -183,7 +183,7 @@ pub(super) fn options(mut body: El, s: &State, k: &Kit) -> El {
         (
             "preview",
             Target::Preview,
-            "Preview font & zoom",
+            "Markdown preview",
             "Default preview font",
             format!("{}%", p.preview_percent),
             &s.preview_family_input,
@@ -200,13 +200,14 @@ pub(super) fn options(mut body: El, s: &State, k: &Kit) -> El {
             .single_line()
             .grow(1.)
             .min_w(0.)
-            .h(33.)
+            .h(30.)
             .px(8.)
+            .py(5.)
             .placeholder(default, k.c.text_muted)
             .color(k.c.text_base)
-            .fill(k.c.layer_01)
-            .border(1., k.c.border_base)
-            .radius(6.)
+            .fill(k.c.bg_base)
+            .border(1., k.c.border_strong)
+            .radius(4.)
             .on_edit(move |s: &mut State| {
                 if target == Target::Editor {
                     &mut s.editor_family_input
@@ -229,48 +230,77 @@ pub(super) fn options(mut body: El, s: &State, k: &Kit) -> El {
                 move |s, _| step(s, target, direction),
             )
         };
-        body = body
-            .child(settings::heading(k, title))
+        let fonts = row()
+            .key(format!("settings-{id}-font-row"))
+            .grow(1.)
+            .min_w(0.)
+            .max_w(375.)
+            .items_center()
+            .gap(7.)
+            .child(font_input)
             .child(
-                row()
-                    .key(format!("settings-{id}-font-row"))
-                    .items_center()
-                    .gap(6.)
-                    .child(font_input)
-                    .child(button(
-                        format!("settings-{id}-font-apply"),
-                        "Apply",
-                        s.dark,
-                        move |s, _| font_apply(s, target),
-                    )),
+                button(
+                    format!("settings-{id}-font-apply"),
+                    "Apply",
+                    s.dark,
+                    move |s, _| font_apply(s, target),
+                )
+                .py(5.)
+                .border(1., k.c.border_base),
+            );
+        let stepper = row()
+            .items_center()
+            .border(1., k.c.border_base)
+            .radius(5.)
+            .child(
+                action("smaller", "−", Step::Smaller)
+                    .label(format!("{label}: decrease size"))
+                    .py(5.),
             )
             .child(
-                row()
-                    .key(format!("settings-{id}-zoom-row"))
-                    .items_center()
-                    .gap(7.)
-                    .child(
-                        action("smaller", "−", Step::Smaller)
-                            .label(format!("{label}: decrease size")),
-                    )
-                    .child(
-                        text(value)
-                            .key(format!("settings-{id}-value"))
-                            .font(k.ty.ui)
-                            .color(k.c.text_base),
-                    )
-                    .child(
-                        action("larger", "+", Step::Larger)
-                            .label(format!("{label}: increase size")),
-                    )
-                    .child(action("reset", "Reset size", Step::Reset)),
+                row().w(54.).justify_center().child(
+                    text(value)
+                        .key(format!("settings-{id}-value"))
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base),
+                ),
+            )
+            .child(
+                action("larger", "+", Step::Larger)
+                    .label(format!("{label}: increase size"))
+                    .py(5.),
             );
+        let sizes = row()
+            .key(format!("settings-{id}-zoom-row"))
+            .items_center()
+            .gap(6.)
+            .child(stepper)
+            .child(action("reset", "Reset size", Step::Reset).py(5.));
+        body = body
+            .child(form::group(k, title))
+            .child(form::field(k, "Font family", fonts, stacked))
+            .child(form::field(
+                k,
+                if target == Target::Editor {
+                    "Font size"
+                } else {
+                    "Zoom"
+                },
+                sizes,
+                stacked,
+            ));
     }
     let modifier = if cfg!(target_os = "macos") {
         "Cmd"
     } else {
         "Ctrl"
     };
-    body.child(settings::hint(k, "Enter an installed font family, or leave it blank for the default. Unavailable fonts use the default."))
-        .child(settings::hint(k, &format!("{modifier} + Plus, Minus, or 0 resizes the pane you are using.")))
+    body.child(settings::hint(
+        k,
+        "Use an installed font name, or leave the field blank to use the default.",
+    ))
+    .child(settings::hint(
+        k,
+        &format!("{modifier} + Plus, Minus, or 0 resizes the pane you are using."),
+    ))
 }

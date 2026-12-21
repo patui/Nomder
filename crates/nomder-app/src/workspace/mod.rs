@@ -56,7 +56,6 @@ pub(crate) struct State {
     pub(crate) preview_style: nomder_core::preview_style::Store,
     pub(crate) preview_style_menu: bool,
     pub(crate) settings: crate::ui::settings_route::Navigation,
-    pub(crate) copy_menu: bool,
     pub(crate) outline: bool,
     pub(crate) menu: bool,
     #[cfg(any(target_os = "windows", test))]
@@ -108,7 +107,6 @@ impl Default for State {
             preview_style: Default::default(),
             preview_style_menu: false,
             settings: Default::default(),
-            copy_menu: false,
             outline: false,
             menu: false,
             #[cfg(any(target_os = "windows", test))]

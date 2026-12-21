@@ -13,6 +13,7 @@ pub(crate) mod reading_position;
 mod recent;
 mod scroll_sync;
 pub(crate) mod settings;
+mod settings_layout;
 pub(crate) mod settings_route;
 #[cfg(test)]
 mod settings_tests;

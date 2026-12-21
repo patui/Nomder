@@ -1,6 +1,7 @@
 //! Application settings are a temporary view of the native window, never an editor tab.
 use super::{
     controls::button,
+    settings_layout as form,
     settings_route::{Focus, KeyAction, ReturnTarget, Section, key_action},
     theme::Palette,
     window,
@@ -141,118 +142,81 @@ fn choice(
     k: &Kit,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let mut b = button(key, label, s.dark, f).label(label);
+    let b = button(key, label, s.dark, f)
+        .label(label)
+        .px(12.)
+        .py(4.)
+        .radius(4.);
     if selected {
-        b = b.fill(k.c.border_base).description_static("Selected");
+        b.fill(k.c.bg_base)
+            .border(1., k.c.border_strong)
+            .description_static("Selected")
+    } else {
+        b
     }
-    b
 }
-pub(super) fn heading(k: &Kit, text_: &str) -> El {
-    text(text_.to_owned())
-        .font(k.ty.ui_medium)
-        .color(k.c.text_base)
-}
-pub(super) fn hint(k: &Kit, text_: &str) -> El {
-    text(text_.to_owned())
-        .font(k.ty.small)
+pub(super) fn hint(k: &Kit, message: &str) -> El {
+    text(message.to_owned())
+        .font(k.ty.text_xsmall)
         .color(k.c.text_muted)
         .wrap()
         .w_full()
 }
 
 pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
-    let compact = cx.window_size().0 < 650.;
+    let width = cx.window_size().0;
+    let compact = width < 640.;
+    let stacked = width < 520.;
     let section = s.settings.section;
-    let mut nav = col()
-        .key("settings-navigation")
-        .w(if compact { 110. } else { 181. })
-        .h_full()
-        .px(8.)
-        .pt(18.)
-        .gap(5.)
-        .fill(p.sidebar);
-    for (id, title, short, group) in [
-        (
-            "settings-appearance",
-            "Appearance & preview",
-            "Appearance",
-            Section::Appearance,
-        ),
-        (
-            "settings-editing",
-            "Editing & recovery",
-            "Recovery",
-            Section::Editing,
-        ),
-        (
-            "settings-images",
-            "Images & privacy",
-            "Images",
-            Section::Images,
-        ),
-        (
-            "settings-system",
-            "System & diagnostics",
-            "System",
-            Section::System,
-        ),
-    ] {
-        nav = nav.child(choice(
-            id,
-            if compact { short } else { title },
-            group == section,
-            s,
-            k,
-            move |s, _| s.settings.select(group),
-        ));
+    let nav = form::navigation(s, k, p, compact);
+    let mut content = col().w_full().max_w(638.).min_w(0.).gap(7.);
+    content = match section {
+        Section::Appearance => appearance(content, s, k, stacked),
+        Section::Editing => editing(content, s, k),
+        Section::Images => images(content, s, k),
+        Section::System => system(content, s, k),
+    };
+    if !s.status.is_empty() {
+        content = content.child(hint(k, &s.status));
     }
-    let mut body = col()
+    let body = col()
         .key("settings-content")
         .grow(1.)
         .min_w(0.)
-        .h_full()
+        .min_h(0.)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .px(if compact { 14. } else { 24. })
-        .py(16.)
-        .gap(9.);
-    body = match section {
-        Section::Appearance => appearance(body, s, k),
-        Section::Editing => editing(body, s, k),
-        Section::Images => images(body, s, k),
-        Section::System => system(body, s, k),
+        .px(if compact { 16. } else { 23. })
+        .pt(4.)
+        .pb(20.)
+        .child(content);
+    let panel = col()
+        .min_w(0.)
+        .min_h(0.)
+        .grow(1.)
+        .child(form::page_title(section, k, p))
+        .child(body.w_full());
+    let panes = if compact {
+        col()
+            .child(nav)
+            .child(el().h(1.).w_full().fill(p.divider))
+            .child(panel.w_full())
+    } else {
+        row()
+            .child(nav)
+            .child(el().w(1.).h_full().fill(p.divider))
+            .child(panel.h_full())
     };
-    if !s.status.is_empty() {
-        body = body.child(hint(k, &s.status));
-    }
     let root = col()
         .key("settings-view")
         .w_full()
         .h_full()
-        .fill(p.reading)
+        .fill(p.sidebar)
         .child(window::titlebar(s, cx, p))
-        .child(
-            row()
-                .w_full()
-                .h(46.)
-                .px(12.)
-                .items_center()
-                .gap(12.)
-                .fill(p.top)
-                .child(button("settings-back", "Back", s.dark, back).label("Back to document"))
-                .child(heading(k, "Settings")),
-        )
         .child(el().w_full().h(1.).fill(p.divider))
-        .child(
-            row()
-                .w_full()
-                .grow(1.)
-                .min_h(0.)
-                .child(nav)
-                .child(el().w(1.).h_full().fill(p.divider))
-                .child(body),
-        );
+        .child(panes.w_full().grow(1.).min_h(0.))
+        .child(form::footer(k, p, back));
     #[allow(unused_mut)]
     let mut overlays = Vec::new();
     #[cfg(any(target_os = "windows", test))]
@@ -261,9 +225,8 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
     rune_kit::root(root, overlays)
 }
 
-fn appearance(body: El, s: &State, k: &Kit) -> El {
-    let theme = row()
-        .gap(6.)
+fn appearance(body: El, s: &State, k: &Kit, stacked: bool) -> El {
+    let theme = form::segments(k)
         .child(choice("settings-light", "Light", !s.dark, s, k, |s, _| {
             s.dark = false
         }))
@@ -271,8 +234,7 @@ fn appearance(body: El, s: &State, k: &Kit) -> El {
             s.dark = true
         }));
     let style = s.preview_style.selected();
-    let previews = row()
-        .gap(6.)
+    let previews = form::segments(k)
         .child(choice(
             "settings-nomder",
             "Nomder",
@@ -289,15 +251,11 @@ fn appearance(body: El, s: &State, k: &Kit) -> El {
             k,
             |s, _| choose_style(s, Style::GitHub),
         ));
-    let body = body.child(heading(k, "Interface theme"))
-        .child(theme)
-        .child(heading(k, "Markdown preview"))
-        .child(hint(
-            k,
-            "Changes typography, not the editor or the page alignment.",
-        ))
-        .child(previews);
-    super::typography::options(body, s, k)
+    let body = body
+        .child(form::group(k, "Display"))
+        .child(form::field(k, "Interface theme", theme, stacked))
+        .child(form::field(k, "Preview style", previews, stacked));
+    super::typography::options(body, s, k, stacked)
 }
 fn editing(body: El, s: &State, k: &Kit) -> El {
     let saving = if s.autosave {
@@ -310,38 +268,43 @@ fn editing(body: El, s: &State, k: &Kit) -> El {
     } else {
         "No local recovery store is active."
     };
-    body.child(heading(k, "Automatic saving"))
+    body.child(form::group(k, "Automatic saving"))
         .child(hint(k, saving))
-        .child(heading(k, "Draft recovery"))
+        .child(form::group(k, "Draft recovery"))
         .child(hint(k, recovery))
 }
 fn images(body: El, s: &State, k: &Kit) -> El {
-    let state = |value| if value { "On" } else { "Off" };
-    let cache = state(s.remote_images.borrow().enabled(false));
-    let offline = state(s.remote_images.borrow().enabled(true));
+    let cache = s.remote_images.borrow().enabled(false);
+    let offline = s.remote_images.borrow().enabled(true);
     let body = body
-        .child(heading(k, "Remote images"))
-        .child(button(
-            "settings-cache",
-            format!("Cache on disk: {cache}"),
-            s.dark,
-            |s, _| s.remote_images.borrow_mut().setting(0),
-        ))
-        .child(button(
-            "settings-offline",
-            format!("Offline mode: {offline}"),
-            s.dark,
-            |s, _| s.remote_images.borrow_mut().setting(1),
-        ));
+        .child(form::group(k, "Remote images"))
+        .child(
+            rune_kit::Checkbox::new(cache)
+                .label("Cache images on disk")
+                .on_toggle(|s: &mut State| s.remote_images.borrow_mut().setting(0))
+                .build(k)
+                .key("settings-cache"),
+        )
+        .child(
+            rune_kit::Checkbox::new(offline)
+                .label("Offline mode")
+                .on_toggle(|s: &mut State| s.remote_images.borrow_mut().setting(1))
+                .build(k)
+                .key("settings-offline"),
+        )
+        .child(form::group(k, "Storage"));
     if !s.settings.confirm_clear {
-        return body.child(button(
-            "settings-clear",
-            "Clear cached images…",
-            s.dark,
-            |s, tx| {
-                s.settings.confirm_clear = true;
-                tx.focus("settings-keep", false);
-            },
+        return body.child(form::action(
+            k,
+            button(
+                "settings-clear",
+                "Clear cached images…",
+                s.dark,
+                |s, tx| {
+                    s.settings.confirm_clear = true;
+                    tx.focus("settings-keep", false);
+                },
+            ),
         ));
     }
     let buttons = row()
@@ -365,16 +328,25 @@ fn images(body: El, s: &State, k: &Kit) -> El {
 }
 fn system(body: El, s: &State, k: &Kit) -> El {
     #[cfg(any(target_os = "windows", test))]
-    let body = body.child(heading(k, "Windows integration")).child(button(
-        "settings-associations",
-        "File associations…",
-        s.dark,
-        super::file_associations::open,
-    ));
-    body.child(heading(k, "Diagnostics")).child(button(
-        "settings-diagnostics",
-        "Open diagnostics folder…",
-        s.dark,
-        diagnostics,
-    ))
+    let body = body
+        .child(form::group(k, "Windows integration"))
+        .child(form::action(
+            k,
+            button(
+                "settings-associations",
+                "File associations…",
+                s.dark,
+                super::file_associations::open,
+            ),
+        ));
+    body.child(form::group(k, "Diagnostics"))
+        .child(form::action(
+            k,
+            button(
+                "settings-diagnostics",
+                "Open diagnostics folder…",
+                s.dark,
+                diagnostics,
+            ),
+        ))
 }

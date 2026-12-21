@@ -131,3 +131,61 @@ fn preview_and_split_offsets_survive_settings_round_trip() {
         }
     }
 }
+
+#[test]
+fn responsive_settings_keep_navigation_done_and_all_font_controls_reachable() {
+    for (width, height, dark) in [(980., 650., false), (940., 580., true), (440., 420., true)] {
+        let mut rt = crate::app::build()
+            .with_state(crate::workspace::State::default())
+            .headless_runtime((width, height), rune::Env::new(dark, 1.));
+        rt.update(|s, _| {
+            s.dark = dark;
+        });
+        rt.key(command(','));
+        settle(&mut rt);
+        let rect = |rt: &rune::Runtime<crate::workspace::State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("{key} is missing at {width}"))
+                .rect
+        };
+        let [nx, ny, nw, nh] = rect(&rt, "settings-navigation");
+        let [cx, cy, cw, ch] = rect(&rt, "settings-content");
+        let [dx, dy, dw, dh] = rect(&rt, "settings-back");
+        assert!(dx >= 0. && dx + dw <= width + 1. && dy + dh <= height + 1. && dy >= cy + ch - 1.);
+        if width < 640. {
+            assert!(cy >= ny + nh);
+        } else {
+            assert!(cx >= nx + nw);
+        }
+        let [x, _, w, _] = rect(&rt, "settings-editor-family");
+        assert!(w > 60. && x >= cx && x + w <= cx + cw + 1.);
+        let [px, _, pw, _] = rect(&rt, "settings-preview-family");
+        assert!((px - x).abs() < 1. && (pw - w).abs() < 1.);
+        if width < 640. {
+            let (hx, hy) = rt.find("settings-content").unwrap();
+            rt.wheel(hx, hy, -400.);
+            settle(&mut rt);
+            assert!(rt.scroll_offset_f64("settings-content").unwrap().1 > 1.);
+            let [_, btn_y, _, bh] = rect(&rt, "settings-preview-larger");
+            assert!(
+                btn_y >= cy && btn_y + bh <= cy + ch + 1.,
+                "last control unreachable: {btn_y}"
+            );
+        }
+        for section in [
+            "settings-editing",
+            "settings-images",
+            "settings-system",
+            "settings-appearance",
+        ] {
+            rt.click(section);
+            settle(&mut rt);
+            assert!(rt.find("settings-section-title").is_some());
+        }
+        rt.click("settings-back");
+        settle(&mut rt);
+        assert!(!rt.state.settings.is_open());
+    }
+}

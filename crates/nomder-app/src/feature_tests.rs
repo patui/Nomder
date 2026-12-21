@@ -1828,33 +1828,37 @@ fn editable_preview_task_toggle_writes_source_and_undo_restores_it() {
 }
 
 #[test]
-fn copy_markdown_source_and_rich_text_from_the_menu() {
+fn overflow_omits_document_copy_without_disabling_editor_copy() {
     let f = Fixture::new();
-    let a = f.file("copy.md", "# Title\n\nHello **world**.\n");
+    let source = "# Title\n\nHello **world**.\n";
+    let a = f.file("copy.md", source);
     let mut rt = runtime(&[a]);
     let board = rune::clipboard::memory();
     rt.use_clipboard(&board);
-    settle(&mut rt);
+
     rt.click("more");
     settle(&mut rt);
-    rt.click("copy-menu");
-    settle(&mut rt);
-    rt.click("copy-markdown");
-    settle(&mut rt);
-    assert_eq!(board.content().unwrap().text(), "# Title\n\nHello **world**.\n");
+    assert!(rt.state.menu);
+    for retained in ["save-as", "show-find", "outline", "settings"] {
+        assert!(rt.find(retained).is_some(), "missing menu item {retained}");
+    }
+    for removed in ["copy-menu", "copy-markdown", "copy-rich"] {
+        assert!(rt.find(removed).is_none(), "unexpected menu item {removed}");
+    }
+    assert!(board.content().is_none());
+
     rt.click("more");
     settle(&mut rt);
-    rt.click("copy-menu");
+    rt.click("mode-editor");
     settle(&mut rt);
-    rt.click("copy-rich");
-    settle(&mut rt);
-    let copied = board.content().expect("rich copy");
-    assert!(copied.text().contains("Hello **world**."));
-    assert!(
-        copied.html().is_some_and(|html| html.contains("<strong>world</strong>")),
-        "{:?}",
-        copied.html()
-    );
+    for command in ['a', 'c'] {
+        rt.key(KeyEvent {
+            key: Key::Command(command),
+            mods: Mods::CMD,
+        });
+        settle(&mut rt);
+    }
+    assert_eq!(board.content().expect("selected text copied").text(), source);
 }
 
 #[test]
