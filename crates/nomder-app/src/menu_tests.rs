@@ -215,12 +215,15 @@ fn more_reload_reads_external_edit_and_is_disabled_on_dirty_tab() {
     assert_eq!(fs::read_to_string(a).unwrap(), "# External changes");
 }
 #[test]
-fn more_theme_switches_both_ways() {
+fn settings_theme_switches_both_ways() {
     let mut rt = runtime(&[]);
     assert!(!rt.state.dark);
-    more(&mut rt, "theme");
+    more(&mut rt, "settings");
+    rt.click("settings-dark");
+    settle(&mut rt);
     assert!(rt.state.dark);
-    more(&mut rt, "theme");
+    rt.click("settings-light");
+    settle(&mut rt);
     assert!(!rt.state.dark);
 }
 #[test]
@@ -612,10 +615,20 @@ fn recent_prunes_missing_paths_but_clear_leaves_open_tabs() {
     assert!(!rt.state.recent_menu);
 }
 
+pub(super) fn open_associations_from_settings(rt: &mut Runtime<State>) {
+    if !rt.state.settings.is_open() {
+        more(rt, "settings");
+    }
+    rt.click("settings-system");
+    settle(rt);
+    rt.click("settings-associations");
+    settle(rt);
+}
+
 #[test]
 fn file_association_settings_can_register_open_defaults_and_remove() {
     let mut rt = runtime(&[]);
-    more(&mut rt, "file-associations");
+    open_associations_from_settings(&mut rt);
     assert!(rt.find("file-associations-dialog").is_some());
     let shown = |rt: &Runtime<State>, label: &str| {
         rt.elements()
@@ -646,7 +659,7 @@ fn file_association_settings_can_register_open_defaults_and_remove() {
     rt.click("association-close");
     settle(&mut rt);
     assert!(rt.state.association_panel.is_none());
-    more(&mut rt, "file-associations");
+    open_associations_from_settings(&mut rt);
     key(&mut rt, Key::Escape);
     settle(&mut rt);
     assert!(rt.state.association_panel.is_none());
@@ -662,7 +675,7 @@ fn file_association_dialog_has_aligned_gutters_and_separate_footer() {
             .headless_runtime(MIN_SIZE, Env::new(dark, 1.5));
         rt.update(|s, _| s.dark = dark);
         rt.frame(0.);
-        more(&mut rt, "file-associations");
+        open_associations_from_settings(&mut rt);
         let elements = rt.elements();
         let node = |key: &str| {
             elements
@@ -747,26 +760,25 @@ fn last_named_tab_closes_and_empty_workspace_can_open_files_again() {
 }
 
 #[test]
-fn image_settings_submenu_toggles_offline_and_disk_independently() {
+fn image_settings_toggles_offline_and_disk_independently() {
     let dir = Fixture::new();
     let mut rt = runtime(&[]);
     rt.update(|s, _| s.remote_images.borrow_mut().test_storage(&dir.0));
+    more(&mut rt, "settings");
+    rt.click("settings-images");
+    settle(&mut rt);
     for (key, offline, disk) in [
-        ("image-offline", true, true),
-        ("image-cache", true, false),
-        ("image-purge", true, false),
+        ("settings-offline", true, true),
+        ("settings-cache", true, false),
+        ("settings-clear", true, false),
     ] {
-        rt.click("more");
-        settle(&mut rt);
-        let (x, y) = rt.find("image-settings").expect("image settings visible");
-        rt.pointer_move(x, y);
-        settle(&mut rt);
-        if rt.find(key).is_none() {
-            rt.click("image-settings");
-            settle(&mut rt);
-        }
         rt.click(key);
         settle(&mut rt);
+        if key == "settings-clear" {
+            assert!(rt.find("settings-confirm-clear").is_some());
+            rt.click("settings-confirm-clear");
+            settle(&mut rt);
+        }
         assert_eq!(rt.state.remote_images.borrow().enabled(true), offline);
         assert_eq!(rt.state.remote_images.borrow().enabled(false), disk);
     }

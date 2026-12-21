@@ -45,13 +45,13 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 `![说明](assets/shot.png)` 从已保存文档的所在目录读取图片；`![说明](https://example.org/shot.png)` 在后台请求公开 HTTPS 图片。不需要点击，不会改写 Markdown。原始 HTTP、私网/本机地址和不安全的跳转不会被加载；加载失败显示替代文字。远程图默认会联系图片来源，但不发送浏览器 Cookie 或文档路径。严格离线时可在启动前设置 `NOMDER_REMOTE_IMAGES=0`（PowerShell：`$env:NOMDER_REMOTE_IMAGES = '0'`）；本地图不受影响。
 
-远程图支持 PNG、JPEG、WebP、GIF 和 SVG；单图下载最多 8 MiB（SVG 1 MiB），同一预览最多 64 张远程图，动画显示首帧。来源不能访问或超过限制时，文档仍可编辑和阅读。 切换标签优先复用已解码图片；可缓存的公开 HTTPS 图片默认写入当前用户的系统缓存目录（约 200 MiB 上限），重启后仍新鲜的图片无需联网。超过有效期按来源声明进行条件校验；仅在来源允许时先显示旧图并后台更新。跳转后的公开图片使用同一套新鲜度和过期规则，不另开特例。带查询参数的链接、可识别的签名路径，以及来源禁止存储的图片不会写盘。签名跳转地址本身不会保存。更多菜单 → Remote Images 中的「Cache on Disk」控制磁盘缓存，「Offline (Cache Only)」禁止发起新请求并尝试读取允许复用的缓存，「Clear Cached Images」清空已持久化的图片。本地图不写入此缓存。Ctrl/Cmd+R 可重新加载。
+远程图支持 PNG、JPEG、WebP、GIF 和 SVG；单图下载最多 8 MiB（SVG 1 MiB），同一预览最多 64 张远程图，动画显示首帧。来源不能访问或超过限制时，文档仍可编辑和阅读。 切换标签优先复用已解码图片；可缓存的公开 HTTPS 图片默认写入当前用户的系统缓存目录（约 200 MiB 上限），重启后仍新鲜的图片无需联网。超过有效期按来源声明进行条件校验；仅在来源允许时先显示旧图并后台更新。跳转后的公开图片使用同一套新鲜度和过期规则，不另开特例。带查询参数的链接、可识别的签名路径，以及来源禁止存储的图片不会写盘。签名跳转地址本身不会保存。「⋮ → Settings… → Images & privacy」中的「Cache images on disk」控制磁盘缓存，「Offline mode」禁止发起新请求并尝试读取允许复用的缓存，「Clear cached images…」确认后清空已持久化的图片。本地图不写入此缓存。Ctrl/Cmd+R 可重新加载。
 
 点击预览中的图片会打开放大查看。普通鼠标滚轮绕指针放大或缩小；Shift／Ctrl／Cmd 加滚轮平移已放大的图片。底栏 − / +、双击和拖动仍然可用。当前文档里可加载的图片组成图集：可用左右按钮或方向键切换上一张／下一张，并显示当前位置。大文件只包含当前页的图片。切换时沿用已有缓存和离线设置，不会改写 Markdown。
 
 ## 预览样式
 
-在右上角「⋮ → Preview Style」中可选「Nomder」或「GitHub」。默认保持 Nomder 样式。GitHub 风格是本地原生渲染，沿用 Nomder 左对齐的预览布局和可用宽度，只调整排版、配色、标题分隔线、引用、代码块与表格样式，不嵌入网页。样式跟随当前浅色／深色配色，并在重启后记住；不会改动编辑器、窗口主题或文档内容。大文件的 Markdown 分页预览也可换样式，原文模式与其查找结果保持不变。
+在右上角「⋮ → Settings… → Appearance & preview → Preview style」中可选「Nomder」或「GitHub」。默认保持 Nomder 样式。GitHub 风格是本地原生渲染，沿用 Nomder 左对齐的预览布局和可用宽度，只调整排版、配色、标题分隔线、引用、代码块与表格样式，不嵌入网页。样式跟随当前浅色／深色配色，并在重启后记住；不会改动编辑器、窗口主题或文档内容。大文件的 Markdown 分页预览也可换样式，原文模式与其查找结果保持不变。
 
 ## 大文件阅读
 
@@ -116,7 +116,7 @@ Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 IC
 
 ## Windows 文件关联
 
-在 Nomder 右上角选择「⋮ → File Associations…」。点 **Add to Open with**，就能在当前 Windows 用户的「打开方式」里看到 Nomder，支持 `.md`、`.markdown`、`.mdown`，不关联 `.txt`，也不需要管理员权限。要让双击默认打开 Nomder，点击 **Open Windows Settings**，然后在系统设置中逐个选择文件类型。Nomder 不会自行更改默认应用。
+在 Nomder 右上角选择「⋮ → Settings… → System & diagnostics → File associations…」。点 **Add to Open with**，就能在当前 Windows 用户的「打开方式」里看到 Nomder，支持 `.md`、`.markdown`、`.mdown`，不关联 `.txt`，也不需要管理员权限。要让双击默认打开 Nomder，点击 **Open Windows Settings**，然后在系统设置中逐个选择文件类型。Nomder 不会自行更改默认应用。
 
 可在同一界面移除当前程序的注册，不会卸载另一个已注册的 Nomder 副本。如果移动了便携程序，可以用新位置打开 Nomder 后重新注册。批量部署仍可使用 `packaging/windows/Set-NomderFileAssociation.ps1`，但手动操作不再需要脚本。
 
@@ -140,6 +140,6 @@ Windows 可给回放脚本传入 `target/debug/nomder.exe`。回放不等于 Win
 
 ### 图片加载日志
 
-遇到图片一直等待或重启又需要加载时，复现后打开右上角 **⋮ → Open Diagnostics Folder…**，取最新的 `nomder-images-*.log`。Windows 默认目录为 `%LOCALAPPDATA%\Nomder\logs`。每次运行最多 512 KiB，保留最近 5 份；日志只保存在本机，不自动上传。
+遇到图片一直等待或重启又需要加载时，复现后打开右上角 **⋮ → Settings… → System & diagnostics → Open diagnostics folder…**，取最新的 `nomder-images-*.log`。Windows 默认目录为 `%LOCALAPPDATA%\Nomder\logs`。每次运行最多 512 KiB，保留最近 5 份；日志只保存在本机，不自动上传。
 
 `request` 是本次进程内的临时图片请求编号。`elapsed_ms` 从该请求创建起算。`LookupReady`、`HttpRouteElapsed`、`HttpHeadersElapsed`、`BodyReady`、`NotModified`、`NewBody`、`HttpTimeout` 和 `DiskStored` 的 `value` 是对应阶段毫秒数；`HttpRoute` 和 `HttpImage` 的 `value` 是 HTTP 状态码。`StaleFirst` 表示可以先用已有缓存，`BlockingAttachment`、`BlockingPolicy`、`BlockingExpired` 则表示本次需要先验证。`DecodeReady` 和 `TextureReady` 分别是程序观察到解码完成及 GPU 纹理就绪，不代表画面已呈现。不会记录 URL、文件路径、文档内容、请求头、凭据或账号。

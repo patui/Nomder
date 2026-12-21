@@ -6,7 +6,7 @@ use super::{
 };
 use crate::workspace::{Mode, State, commands::open_dialog};
 use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text, tok};
-use rune_kit::{Kit, Menu, MenuEntry, MenuItem, Placement};
+use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 static EDIT_ICON: Icon = Icon {
     name: "nomder-edit",
@@ -94,10 +94,6 @@ fn icon_button(
 }
 
 fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
-    use nomder_core::preview_style::Style;
-
-    use super::settings::choose_style as choose;
-
     fn action(id: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> MenuItem {
         MenuItem::new(title)
             .key(id)
@@ -121,8 +117,6 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         s.dark,
         |s, _| {
             s.tab_context = None;
-            s.remote_images.borrow_mut().menu = false;
-            s.preview_style_menu = false;
             s.menu = !s.menu;
         },
     );
@@ -149,15 +143,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 .disabled(d.is_none_or(|d| d.large.is_some()))
                 .shortcut(format!("{modifier}Shift+S")),
         );
-    // Keep the existing File Associations shortcut reachable at minimum size,
-    // alongside file operations. Settings provides the same dialog separately.
-    #[cfg(any(target_os = "windows", test))]
-    let menu = menu.item(action(
-        "file-associations",
-        "File Associations…",
-        super::file_associations::open,
-    ));
-    let menu = menu.separator()
+    menu.separator()
         .item(
             action("show-find", "Find…", reveal_find)
                 .disabled(d.is_none())
@@ -180,65 +166,6 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             .shortcut(format!("{modifier}R"))
             .disabled(d.is_none_or(|d| d.path.is_none() || d.dirty())),
         )
-        .item(action(
-            "theme",
-            if s.dark {
-                "Switch to Light Theme"
-            } else {
-                "Switch to Dark Theme"
-            },
-            |s, _| s.dark = !s.dark,
-        ));
-    let image_settings = MenuItem::new("Remote Images")
-        .key("image-settings")
-        .submenu(
-            vec![
-                MenuEntry::item(
-                    action("image-cache", "Cache on Disk", |s, _| {
-                        s.remote_images.borrow_mut().setting(0)
-                    })
-                    .checked(s.remote_images.borrow().enabled(false)),
-                ),
-                MenuEntry::item(
-                    action("image-offline", "Offline (Cache Only)", |s, _| {
-                        s.remote_images.borrow_mut().setting(1)
-                    })
-                    .checked(s.remote_images.borrow().enabled(true)),
-                ),
-                MenuEntry::item(action("image-purge", "Clear Cached Images", |s, _| {
-                    s.remote_images.borrow_mut().setting(2)
-                })),
-            ],
-            s.remote_images.borrow().menu,
-        )
-        .on_submenu(|s: &mut State, open| s.remote_images.borrow_mut().menu = open);
-    let preview_style = MenuItem::new("Preview Style")
-        .key("preview-style")
-        .submenu(
-            vec![
-                MenuEntry::item(
-                    action("preview-style-nomder", "Nomder", |s, _| {
-                        choose(s, Style::Nomder);
-                    })
-                    .checked(s.preview_style.selected() == Style::Nomder),
-                ),
-                MenuEntry::item(
-                    action("preview-style-github", "GitHub", |s, _| {
-                        choose(s, Style::GitHub);
-                    })
-                    .checked(s.preview_style.selected() == Style::GitHub),
-                ),
-            ],
-            s.preview_style_menu,
-        )
-        .on_submenu(|s: &mut State, open| s.preview_style_menu = open);
-    menu.item(image_settings)
-        .item(preview_style)
-        .item(action(
-            "open-diagnostics",
-            "Open Diagnostics Folder…",
-            super::settings::diagnostics,
-        ))
         .item(action("exit", "Exit Nomder", State::request_exit))
         .open(s.menu)
         .on_close(|s: &mut State| s.menu = false)

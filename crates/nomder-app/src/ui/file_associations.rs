@@ -276,7 +276,7 @@ fn action(k: &Kit, key: &'static str, label: &str, variant: ButtonVariant) -> El
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu_tests::{more, runtime, settle};
+    use crate::menu_tests::{open_associations_from_settings, runtime, settle};
 
     #[test]
     fn actions_reflect_incomplete_other_copy_and_unavailable_status() {
@@ -286,7 +286,7 @@ mod tests {
             (Err("Registry unavailable".to_owned()), None, false),
         ];
         let mut rt = runtime(&[]);
-        more(&mut rt, "file-associations");
+        open_associations_from_settings(&mut rt);
         for (registration, register_label, can_remove) in cases {
             rt.update(move |s, _| {
                 s.association_panel.as_mut().unwrap().registration = registration

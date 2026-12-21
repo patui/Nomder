@@ -76,6 +76,7 @@ fn shortcut_settings_uses_existing_preferences_and_nested_back_stays_on_settings
     assert!(!rt.state.settings.confirm_clear);
     rt.click("settings-system");
     settle(&mut rt);
+    assert!(rt.find("settings-diagnostics").is_some());
     rt.click("settings-associations");
     settle(&mut rt);
     assert!(rt.state.association_panel.is_some());
@@ -86,11 +87,11 @@ fn shortcut_settings_uses_existing_preferences_and_nested_back_stays_on_settings
     key(&mut rt, Key::Escape);
     settle(&mut rt);
     assert!(!rt.state.settings.is_open());
-    more(&mut rt, "theme");
-    assert!(!rt.state.dark);
     rt.key(command(','));
     settle(&mut rt);
     assert!(rt.find("settings-light").is_some());
+    rt.click("settings-light");
+    settle(&mut rt);
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
     assert!(!rt.state.dark);
 }

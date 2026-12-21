@@ -21,24 +21,15 @@ fn runtime(path: &Path, width: f32, dark: bool) -> Runtime<State> {
     rt
 }
 
-fn choose_preview(rt: &mut Runtime<State>, item: &str, scroll_to_end: bool) {
-    rt.click("more");
-    settle(rt);
-    assert!(rt.state.menu);
-    if scroll_to_end {
-        let (x, y) = rt.find("document-actions-scroll-area").unwrap();
-        rt.wheel(x, y, -320.);
-        settle(rt);
-    }
-    let (x, y) = rt.find("preview-style").expect("style submenu is present");
-    rt.pointer_move(x, y);
-    settle(rt);
-    if rt.find(item).is_none() {
-        rt.click("preview-style");
-        settle(rt);
-    }
+fn choose_preview(rt: &mut Runtime<State>, item: &str) {
+    more(rt, "settings");
+    assert!(rt.state.settings.is_open());
+    assert!(rt.find(item).is_some(), "preview style is in Appearance");
     rt.click(item);
     settle(rt);
+    rt.click("settings-back");
+    settle(rt);
+    assert!(!rt.state.settings.is_open());
 }
 
 fn text_visible(rt: &Runtime<State>, needle: &str) -> bool {
@@ -57,7 +48,7 @@ fn heading_size(rt: &Runtime<State>, title: &str) -> f32 {
 }
 
 #[test]
-fn preview_style_menu_persists_without_changing_document_or_shell_theme() {
+fn preview_style_setting_persists_without_changing_document_or_shell_theme() {
     let f = Fixture::new();
     let path = f.file("style.md", SAMPLE);
     let settings = f.0.join("preview-style-store");
@@ -67,7 +58,7 @@ fn preview_style_menu_persists_without_changing_document_or_shell_theme() {
     assert_eq!(heading_size(&rt, "Partitioned Reading"), 28.);
     let mode = rt.state.active_doc().unwrap().mode;
 
-    choose_preview(&mut rt, "preview-style-github", false);
+    choose_preview(&mut rt, "settings-github");
     assert_eq!(heading_size(&rt, "Partitioned Reading"), 30.);
     assert_eq!(Store::load(settings.clone()).selected(), Style::GitHub);
     assert!(rt.state.dark);
@@ -75,10 +66,14 @@ fn preview_style_menu_persists_without_changing_document_or_shell_theme() {
     assert_eq!(rt.state.active_doc().unwrap().edit.text, SAMPLE);
     assert!(!rt.state.active_doc().unwrap().dirty());
 
-    more(&mut rt, "theme");
+    more(&mut rt, "settings");
+    rt.click("settings-light");
+    settle(&mut rt);
+    rt.click("settings-back");
+    settle(&mut rt);
     assert!(!rt.state.dark);
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
-    choose_preview(&mut rt, "preview-style-nomder", false);
+    choose_preview(&mut rt, "settings-nomder");
     assert_eq!(heading_size(&rt, "Partitioned Reading"), 28.);
     assert_eq!(Store::load(settings).selected(), Style::Nomder);
     assert_eq!(fs::read_to_string(path).unwrap(), SAMPLE);
@@ -125,7 +120,7 @@ fn github_preview_shares_nomder_gutters_and_available_width_in_preview_and_split
                     )
                 };
                 let (baseline, size, color) = geometry(&rt);
-                choose_preview(&mut rt, "preview-style-github", false);
+                choose_preview(&mut rt, "settings-github");
                 let (github, new_size, new_color) = geometry(&rt);
                 let gutter = if split { 18. } else { 27. };
                 assert!((github[0] - gutter).abs() < 1., "{github:?}");
@@ -166,7 +161,7 @@ fn github_preview_split_keeps_native_editor_and_bidirectional_scroll_sync() {
     rt.click("mode-split");
     settle(&mut rt);
     rt.update(|s, _| s.active_doc_mut().unwrap().edit.set_caret(17));
-    choose_preview(&mut rt, "preview-style-github", false);
+    choose_preview(&mut rt, "settings-github");
     assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
     assert_eq!(rt.state.active_doc().unwrap().edit.focus, 17);
     assert!(rt.find("input").is_some());
@@ -192,7 +187,7 @@ fn github_preview_split_keeps_native_editor_and_bidirectional_scroll_sync() {
     assert!(up[0] < down[0] - 20. && up[1] < down[1] - 20., "{up:?}");
     settle(&mut rt);
     assert_eq!(offset(&rt), up, "mirrored scroll must not echo");
-    choose_preview(&mut rt, "preview-style-nomder", false);
+    choose_preview(&mut rt, "settings-nomder");
     let restored = offset(&rt);
     assert!(
         restored[0] > 50. && restored[1] > 50.,
@@ -213,7 +208,7 @@ fn github_preview_windowed_find_still_mounts_offscreen_heading() {
     md.push_str("## ExactStyleTestMarker\n\nTail content.\n");
     let mut rt = runtime(&f.file("long.md", &md), 1100., true);
     assert!(rt.state.active_doc().unwrap().preview_key().is_some());
-    choose_preview(&mut rt, "preview-style-github", false);
+    choose_preview(&mut rt, "settings-github");
     assert!(!text_visible(&rt, "ExactStyleTestMarker"));
     more(&mut rt, "show-find");
     key(&mut rt, Key::Text("ExactStyleTestMarker".into()));
@@ -244,7 +239,7 @@ fn github_preview_applies_to_formatted_disk_pages_but_not_literal_source() {
     drop(out);
 
     let mut rt = runtime(&rich, 1100., false);
-    choose_preview(&mut rt, "preview-style-github", false);
+    choose_preview(&mut rt, "settings-github");
     let d = rt.state.active_doc().unwrap();
     assert!(d.large.is_some());
     assert!(!d.literal_page());
@@ -266,7 +261,7 @@ fn github_preview_applies_to_formatted_disk_pages_but_not_literal_source() {
             .text_color
     };
     let github = literal_color(&rt);
-    choose_preview(&mut rt, "preview-style-nomder", false);
+    choose_preview(&mut rt, "settings-nomder");
     assert_eq!(
         literal_color(&rt),
         github,
@@ -285,7 +280,7 @@ fn preview_style_remains_reachable_in_a_minimum_size_window() {
         .headless_runtime(MIN_SIZE, Env::new(false, 1.5));
     rt.update(|s, _| s.open(&[path]));
     settle(&mut rt);
-    choose_preview(&mut rt, "preview-style-github", true);
+    choose_preview(&mut rt, "settings-github");
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
     assert_eq!(heading_size(&rt, "Partitioned Reading"), 30.);
 }
