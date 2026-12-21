@@ -1,6 +1,6 @@
 //! Paint and measure only the rendered Markdown; the editor and shell keep their own palette.
 use super::theme::rgb;
-use rune::{Color, TextStyle, tok};
+use rune::{Color, TextStyle, tok::{self, Family}};
 use rune_kit::{Kit, markdown::MarkdownStyle};
 
 #[derive(Clone, Copy)]
@@ -40,6 +40,13 @@ impl GitHub {
     }
 
     pub(super) fn markdown(self, k: &Kit) -> MarkdownStyle {
+        self.markdown_content(k, Family::Sans)
+    }
+
+    pub(super) fn markdown_content(self, k: &Kit, family: Family) -> MarkdownStyle {
+        let prose = |size, weight, height| {
+            TextStyle::new(k.text_size(size), weight).family(family).lh(k.text_size(height))
+        };
         MarkdownStyle::from_kit(k)
             .text(self.text)
             .muted(self.muted)
@@ -47,14 +54,14 @@ impl GitHub {
             .link_underline(Color::TRANSPARENT)
             .link_icons(14., 4.)
             .rule(self.line)
-            .body_font(TextStyle::new(15., 400.).lh(23.))
+            .body_font(prose(15., 400., 23.))
             .strong_weight(600.)
-            .heading_font(1, TextStyle::new(30., 650.).lh(38.))
-            .heading_font(2, TextStyle::new(23., 650.).lh(31.))
-            .heading_font(3, TextStyle::new(19., 650.).lh(26.))
-            .heading_font(4, TextStyle::new(16., 650.).lh(23.))
-            .heading_font(5, TextStyle::new(14., 650.).lh(21.))
-            .heading_font(6, TextStyle::new(13., 650.).lh(20.))
+            .heading_font(1, prose(30., 650., 38.))
+            .heading_font(2, prose(23., 650., 31.))
+            .heading_font(3, prose(19., 650., 26.))
+            .heading_font(4, prose(16., 650., 23.))
+            .heading_font(5, prose(14., 650., 21.))
+            .heading_font(6, prose(13., 650., 20.))
             .heading_level_color(6, self.muted)
             .heading_margin(1, 24., 16.)
             .heading_margin(2, 24., 16.)
@@ -65,11 +72,11 @@ impl GitHub {
             .paragraph_margin(0., 16.)
             .quote(self.line, 4., 15., self.muted)
             .list(24., 3.)
-            .list_item_line_height(23.)
+            .list_item_line_height(k.text_size(23.))
             .inline_code_bg(self.inline)
             .shortcut_keycaps(false)
             .code_block(self.surface, Color::TRANSPARENT)
-            .code_block_font(TextStyle::new(13., 400.).mono().lh(20.))
+            .code_block_font(TextStyle::new(k.text_size(13.), 400.).mono().lh(k.text_size(20.)))
             .code_block_padding(16., 14.)
             .code_block_radius(6.)
             .code_margin(0., 16.)
@@ -86,16 +93,28 @@ impl GitHub {
 }
 
 pub(super) fn nomder(k: &Kit, dark: bool) -> MarkdownStyle {
+    nomder_content(k, dark, Family::Sans)
+}
+
+pub(super) fn nomder_content(k: &Kit, dark: bool, family: Family) -> MarkdownStyle {
     let t = tok::theme(dark);
+    let prose = |size, weight, height| {
+        TextStyle::new(k.text_size(size), weight).family(family).lh(k.text_size(height))
+    };
     MarkdownStyle::from_kit(k)
-        .body_font(TextStyle::new(13.0, 400.).lh(19.))
+        .body_font(prose(13., 400., 19.))
         .text(if dark { t.text } else { rgb(10, 10, 10) })
-        .heading_font(1, TextStyle::new(28., 700.).lh(35.))
-        .heading_font(2, TextStyle::new(24., 700.).lh(31.))
+        .heading_font(1, prose(28., 700., 35.))
+        .heading_font(2, prose(24., 700., 31.))
+        // Match Rune's default lower-level heading metrics, but carry the user's family.
+        .heading_font(3, prose(13., 600., 20.))
+        .heading_font(4, prose(13., 600., 20.))
+        .heading_font(5, prose(13., 600., 20.))
+        .heading_font(6, prose(13., 600., 20.))
         .heading_margin(1, 40., 18.)
         .heading_margin(2, 40., 16.)
         .paragraph_margin(0., 17.)
-        .list_item_line_height(20.)
+        .list_item_line_height(k.text_size(20.))
         .list(24., 1.)
         .link_icons(13., 4.)
         .code_block(

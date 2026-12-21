@@ -1,6 +1,6 @@
 use super::scroll_sync;
 use crate::workspace::{Mode, State};
-use rune::{Color, El, ScrollSpec, TextStyle, col};
+use rune::{Color, El, ScrollSpec, col};
 use rune_kit::{CodeEditor, Kit};
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
@@ -10,7 +10,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     let mut source = CodeEditor::new(&d.edit)
         .key(format!("source-{id}"))
         .label("Markdown source")
-        .style(TextStyle::new(13., 400.).mono().lh(19.))
+        .style(super::typography::editor_style(s.appearance.current()))
         .language("markdown")
         .wrap(true)
         .plain()
@@ -19,6 +19,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             s.docs.iter_mut().find(|d| d.id == id).map(|d| &mut d.edit)
         })
         .on_key(|s: &mut State, ev, tx| {
+            if super::typography::keyboard(s, ev, tx) { return true; }
             if ev.key == rune::Key::Tab && ev.mods.ctrl {
                 s.cycle_tab(ev.mods.shift, tx);
                 true
@@ -43,7 +44,9 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 s.note_edit(id, tx);
             }
         });
-    if d.mode == Mode::Split || d.session_caret.is_some() {
+    if d.mode == Mode::Split || d.session_caret.is_some() || d.edit.text.len() <= 256 * 1024 {
+        // A full source-layout snapshot is already used in split mode.
+        // Do not add that per-frame work to ordinary editing of multi-MiB files.
         source = source.layout_handle(&d.scroll_sync.source);
     }
     let pane = col()
@@ -55,6 +58,8 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             stick_bottom: false,
         })
         .fill(reading_bg)
-        .child(source.build(k));
+        .child(source.build(k).on_layout_tx(move |s: &mut State, _, tx| {
+            if super::scroll_sync::restore_editor_font(s, id, None, tx) { tx.live_only(); }
+        }));
     scroll_sync::viewport(pane, id, 0)
 }

@@ -14,7 +14,7 @@ mod untitled;
 pub(crate) use document::{Document, PreviewLayout, ReadingSnapshot, WINDOWED_PREVIEW_BYTES};
 use nomder_core::files::{MAX_BYTES,  markdown_path, read_disk, read_document};
 use rune::{PointerPress, TextEdit};
-pub(crate) use split_scroll::BlockId;
+pub(crate) use split_scroll::{BlockId, EditorReflow};
 use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
 const MAX_LARGE_TABS: usize = 8;
@@ -50,6 +50,9 @@ pub(crate) struct State {
     pub(crate) next_untitled: u64,
     pub(crate) query: TextEdit,
     pub(crate) dark: bool,
+    pub(crate) appearance: nomder_core::appearance::Store,
+    pub(crate) editor_family_input: TextEdit,
+    pub(crate) preview_family_input: TextEdit,
     pub(crate) preview_style: nomder_core::preview_style::Store,
     pub(crate) preview_style_menu: bool,
     pub(crate) settings: crate::ui::settings_route::Navigation,
@@ -99,6 +102,9 @@ impl Default for State {
             next_untitled: 1,
             query: TextEdit::new(""),
             dark: false,
+            appearance: Default::default(),
+            editor_family_input: TextEdit::new(""),
+            preview_family_input: TextEdit::new(""),
             preview_style: Default::default(),
             preview_style_menu: false,
             settings: Default::default(),

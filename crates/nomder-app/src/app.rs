@@ -154,6 +154,7 @@ fn init() -> State {
         session: nomder_core::session::Session::load_user(),
         window_geometry: Store::load_user(),
         preview_style: nomder_core::preview_style::Store::load_user(),
+        appearance: nomder_core::appearance::Store::load_user(),
         autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
         remote_images_enabled: !std::env::var("NOMDER_REMOTE_IMAGES").is_ok_and(|v| v == "0"),
         ..State::default()
@@ -173,6 +174,9 @@ fn init() -> State {
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if let Some(handled) = crate::ui::settings::keyboard(s, ev, tx) {
         return handled;
+    }
+    if crate::ui::typography::keyboard(s, ev, tx) {
+        return true;
     }
     if ev.key == rune::Key::Tab && ev.mods.ctrl {
         s.cycle_tab(ev.mods.shift, tx);

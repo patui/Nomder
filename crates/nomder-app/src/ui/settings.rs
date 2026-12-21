@@ -35,6 +35,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     if !s.settings.open(origin) {
         return;
     }
+    super::typography::open_inputs(s);
     s.menu = false;
     s.tab_context = None;
     s.recent_menu = false;
@@ -146,12 +147,12 @@ fn choice(
     }
     b
 }
-fn heading(k: &Kit, text_: &str) -> El {
+pub(super) fn heading(k: &Kit, text_: &str) -> El {
     text(text_.to_owned())
         .font(k.ty.ui_medium)
         .color(k.c.text_base)
 }
-fn hint(k: &Kit, text_: &str) -> El {
+pub(super) fn hint(k: &Kit, text_: &str) -> El {
     text(text_.to_owned())
         .font(k.ty.small)
         .color(k.c.text_muted)
@@ -288,14 +289,15 @@ fn appearance(body: El, s: &State, k: &Kit) -> El {
             k,
             |s, _| choose_style(s, Style::GitHub),
         ));
-    body.child(heading(k, "Interface theme"))
+    let body = body.child(heading(k, "Interface theme"))
         .child(theme)
         .child(heading(k, "Markdown preview"))
         .child(hint(
             k,
             "Changes typography, not the editor or the page alignment.",
         ))
-        .child(previews)
+        .child(previews);
+    super::typography::options(body, s, k)
 }
 fn editing(body: El, s: &State, k: &Kit) -> El {
     let saving = if s.autosave {

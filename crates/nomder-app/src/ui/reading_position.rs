@@ -3,7 +3,11 @@ use super::{preview, scroll_sync};
 use crate::workspace::{Document, PreviewLayout, ReadingSnapshot, State};
 use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 
-pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout) -> El {
+pub(super) fn prepare_reflow(d: &mut Document) {
+    d.reading_position.needs_restore = d.reading_position.snapshot.is_some();
+}
+
+pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout, typography: u64) -> El {
     view.on_unmount(move |s: &mut State, tx| {
         tx.live_only();
         // The new tab is already active; look up the departing document by ID.
@@ -21,12 +25,12 @@ pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout) -> El {
             d.reading_position.session = None;
         }
         d.apply_session_reading(pos, Some(layout), tx);
-        observe(d, layout, pos, tx);
+        observe(d, layout, typography, pos, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
     })
 }
 
-fn observe(d: &mut Document, layout: PreviewLayout, pos: ScrollPos, tx: &mut Tx) {
+fn observe(d: &mut Document, layout: PreviewLayout, typography: u64, pos: ScrollPos, tx: &mut Tx) {
     let id = d.id;
     let page = d.large.as_ref().map(|reader| reader.current);
     let revision = d.preview_revision;
@@ -42,7 +46,8 @@ fn observe(d: &mut Document, layout: PreviewLayout, pos: ScrollPos, tx: &mut Tx)
         && let Some(previous) = previous
     {
         let old = previous.position;
-        if old.offset[1] > 0.5 && pos.offset[1] < 0.5 && pos.max[1] > 0.5 {
+        let font_reflow = previous.typography != typography;
+        if old.offset[1] > 0.5 && (font_reflow || pos.offset[1] < 0.5) && pos.max[1] > 0.5 {
             if virtualized
                 && previous.revision == revision
                 && let Some(anchor) = &previous.anchor
@@ -51,6 +56,7 @@ fn observe(d: &mut Document, layout: PreviewLayout, pos: ScrollPos, tx: &mut Tx)
             } else {
                 let target = if previous.revision == revision
                     && previous.layout == layout
+                    && !font_reflow
                     && (old.viewport[0] - pos.viewport[0]).abs() < 0.5
                 {
                     old.offset[1]
@@ -76,6 +82,7 @@ fn observe(d: &mut Document, layout: PreviewLayout, pos: ScrollPos, tx: &mut Tx)
         revision,
         page,
         layout,
+        typography,
         anchor: old_anchor,
     });
     if capture {

@@ -90,6 +90,7 @@ pub(crate) struct ReadingSnapshot {
     pub(crate) revision: u64,
     pub(crate) page: Option<usize>,
     pub(crate) layout: PreviewLayout,
+    pub(crate) typography: u64,
     pub(crate) anchor: Option<rune::ScrollAnchor>,
 }
 

@@ -1,6 +1,6 @@
 //! Per-tab split viewport and Markdown layout state.
 use rune::ScrollPos;
-use rune_kit::CodeLayoutHandle;
+use rune_kit::{CodeLayoutHandle, SourceAnchor};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -10,8 +10,14 @@ use std::{
 #[derive(Default)]
 pub(crate) struct ScrollSync {
     pub(crate) source: CodeLayoutHandle,
+    pub(crate) editor_reflow: Option<EditorReflow>,
     pub(crate) preview: Rc<PreviewGeometry>,
     pub(crate) positions: [ScrollPos; 2],
+}
+
+pub(crate) struct EditorReflow {
+    pub(crate) anchor: Option<SourceAnchor>,
+    pub(crate) fraction: f32,
 }
 
 #[derive(Default)]

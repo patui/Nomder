@@ -19,6 +19,9 @@ mod settings_tests;
 pub(crate) mod tab_drag;
 mod tab_rename;
 mod theme;
+pub(crate) mod typography;
+#[cfg(test)]
+mod typography_tests;
 mod window;
 
 pub(crate) use window::HEIGHT as TITLEBAR_HEIGHT;

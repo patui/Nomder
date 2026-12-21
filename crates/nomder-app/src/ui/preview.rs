@@ -2,7 +2,7 @@ use super::{preview_style, scroll_sync, theme::rgb};
 use crate::workspace::{Document, Hits, Mode, State};
 use nomder_core::{files::linked_image_in, preview_style::Style};
 use rune::{
-    Color, Cursor, El, ScrollSpec, TextStyle, Tx, col, el, text,
+    Color, Cursor, El, ScrollSpec, Tx, col, el, text,
     tok::{self, type_},
 };
 use rune_kit::{
@@ -115,14 +115,23 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         && disk_hit.is_none()
         && !d.literal_page())
         .then(|| preview_style::GitHub::new(s.dark));
+    let prefs = s.appearance.current();
+    let text_kit;
+    let content_kit = if prefs.preview_percent == 100 {
+        k
+    } else {
+        text_kit = k.with_text_scale(k.text_scale() * f32::from(prefs.preview_percent) / 100.);
+        &text_kit
+    };
+    let family = super::typography::font(&prefs.preview_family, rune::tok::Family::Sans);
     let style = github.map_or_else(
-        || preview_style::nomder(k, s.dark),
-        |colors| colors.markdown(k),
+        || preview_style::nomder_content(content_kit, s.dark, family),
+        |colors| colors.markdown_content(content_kit, family),
     );
     let reading_bg = github.map_or(reading_bg, |colors| colors.background);
     let mut md = if let Some((before, hit, after)) = disk_hit {
         let source = |s: &str| text(s.to_owned()).color(t.text)
-            .font(TextStyle::new(12.0, 400.0).mono().lh(17.))
+            .font(super::typography::literal_style(prefs))
             .wrap_anywhere().selectable(true).w_full();
         col().key(d.key()).w_full()
             .child(source(before))
@@ -132,7 +141,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         text(d.preview_source())
             .key(d.key())
             .color(t.text)
-            .font(TextStyle::new(12.0, 400.0).mono().lh(17.))
+            .font(super::typography::literal_style(prefs))
             .wrap_anywhere()
             .selectable(true)
             .w_full()
@@ -307,7 +316,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     } else {
         crate::workspace::PreviewLayout::Markdown { github: github.is_some(), split }
     };
-    let viewport = super::reading_position::viewport(viewport, d.id, layout);
+    let viewport = super::reading_position::viewport(viewport, d.id, layout, s.appearance.preview_revision());
     viewport
         .scroll_bar_styled(
             ScrollBarStyle::native(

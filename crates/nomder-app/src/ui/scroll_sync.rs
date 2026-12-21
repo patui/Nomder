@@ -7,6 +7,12 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
         if side == 0 {
+            if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
+                if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
+                    d.scroll_sync.editor_reflow = None;
+                }
+            }
+            if restore_editor_font(s, id, Some(pos), tx) { return; }
             if let Some(offset) = s.settings.editor_mounted(id, pos.max[1]) {
                 tx.scroll_to_instant(format!("editor-scroll-{id}"), offset[0], offset[1]);
                 return;
@@ -20,6 +26,32 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
             }
         }
     })
+}
+
+pub(super) fn restore_editor_font(
+    s: &mut State, id: u64, position: Option<ScrollPos>, tx: &mut Tx,
+) -> bool {
+    let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.mode.editor()) else {
+        return false;
+    };
+    let Some(reflow) = &d.scroll_sync.editor_reflow else { return false; };
+    let viewport = format!("editor-scroll-{id}");
+    let completed = if let Some(anchor) = reflow.anchor {
+        d.scroll_sync.source.is_wrap_settled()
+            && d.scroll_sync.source.scroll_to_anchor(tx, viewport, anchor).is_some()
+    } else if let Some(pos) = position.filter(|p| p.max[1] > 0.5) {
+        tx.scroll_to_instant(viewport, pos.offset[0], (reflow.fraction * pos.max[1]).clamp(0., pos.max[1]));
+        true
+    } else {
+        false
+    };
+    if completed {
+        d.scroll_sync.editor_reflow = None;
+        // A settings return may also have queued the old pixel offset. Prefer the
+        // reflow bookmark after a font changes wrapping or line heights.
+        let _ = s.settings.editor_mounted(id, f32::MAX);
+    }
+    true
 }
 
 pub(super) fn observe_scroll(d: &mut Document, side: usize, pos: ScrollPos, tx: &mut Tx) {
