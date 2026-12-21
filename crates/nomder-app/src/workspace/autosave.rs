@@ -47,6 +47,14 @@ impl State {
     }
 
     fn restore_draft(&mut self, r: Recovery) {
+        if r.path.is_none()
+            && let Some(key) = untitled::from_hint(&r.hint)
+            && let Some(store) = &self.drafts
+            && store.has_closed_backup(key.id, &r.text, r.bom)
+        {
+            let _ = store.remove(r.key);
+            return;
+        }
         let original = r.path.as_deref().and_then(|p| read_disk(p).ok());
         if original
             .as_ref()
@@ -163,6 +171,42 @@ impl State {
             }
         }
         durable
+    }
+
+    /// Complete the disk portion of a deliberate Untitled close before
+    /// removing it from the UI. An explicit discard never creates a backup.
+    pub(super) fn prepare_untitled_close(
+        &mut self,
+        i: usize,
+        keep: bool,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        let doc = &self.docs[i];
+        let Some(identity) = doc.untitled.filter(|_| doc.path.is_none()) else {
+            return Ok(None);
+        };
+        let contents =
+            (keep && !doc.edit.text.is_empty()).then_some((doc.edit.text.as_str(), doc.bom));
+        let Some(store) = &self.drafts else {
+            return if contents.is_some() || doc.draft_key.is_some() {
+                Err("Local draft storage is unavailable".into())
+            } else {
+                Ok(None)
+            };
+        };
+        let backup = store.close_untitled(identity.id, contents)?;
+        if !keep {
+            store.discard_matching_closed_backup(identity.id, &doc.edit.text, doc.bom)?;
+        }
+        if let Some(key) = doc.draft_key {
+            // A durable Markdown backup permits best-effort journal cleanup.
+            // Without a backup we must not silently leave a draft to resurrect.
+            let removed = store.remove(key);
+            if backup.is_none() {
+                removed?;
+            }
+        }
+        self.docs[i].draft_key = None;
+        Ok(backup)
     }
 
     pub(crate) fn remove_draft_at(&mut self, i: usize) {

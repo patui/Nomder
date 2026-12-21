@@ -207,9 +207,41 @@ impl State {
         if doc.dirty() && !(self.autosave && self.auto_commit(i)) {
             self.pending_close = Some(Close::Tab(self.docs[i].id));
         } else {
-            self.close(i);
+            match self.prepare_untitled_close(i, true) {
+                Ok(backup) => {
+                    let untitled = self.docs[i].untitled.is_some();
+                    self.close(i);
+                    if untitled {
+                        self.persist_session();
+                    }
+                    if let Some(path) = backup {
+                        self.status = format!("Closed draft backed up at {}", path.display());
+                    }
+                }
+                Err(err) => {
+                    self.status =
+                        format!("Could not close the draft safely: {err}. The tab remains open.")
+                }
+            }
         }
     }
+
+    pub(crate) fn discard_tab(&mut self, i: usize) {
+        match self.prepare_untitled_close(i, false) {
+            Ok(_) => {
+                let untitled = self.docs[i].untitled.is_some();
+                self.remove_draft_at(i);
+                self.close(i);
+                if untitled {
+                    self.persist_session();
+                }
+            }
+            Err(err) => {
+                self.status = format!("Could not discard the draft: {err}. The tab remains open.")
+            }
+        }
+    }
+
     pub(crate) fn new_tab(&mut self, tx: &mut Tx) {
         self.tab_drag.cancel();
         self.add_untitled(None);

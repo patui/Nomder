@@ -261,18 +261,38 @@ impl State {
     }
     pub(crate) fn close_group(&mut self, selected: usize, right_only: bool) {
         let mut skipped = 0;
+        let mut backup = None;
+        let mut closed_untitled = false;
+        let mut error = None;
         for i in (0..self.docs.len()).rev() {
             if !self.group_close_candidate(selected, right_only, i) {
                 continue;
             }
             if self.docs[i].dirty() && !(self.autosave && self.auto_commit(i)) {
                 skipped += 1;
-            } else {
-                self.close(i);
+                continue;
+            }
+            match self.prepare_untitled_close(i, true) {
+                Ok(path) => {
+                    backup = path.or(backup);
+                    closed_untitled |= self.docs[i].untitled.is_some();
+                    self.close(i);
+                }
+                Err(err) => {
+                    skipped += 1;
+                    error = Some(err);
+                }
             }
         }
-        self.status = if skipped > 0 {
+        if closed_untitled {
+            self.persist_session();
+        }
+        self.status = if let Some(error) = error {
+            format!("Kept {skipped} tab(s) open because their changes could not be safely closed: {error}")
+        } else if skipped > 0 {
             format!("Kept {skipped} tab(s) with unsaved changes.")
+        } else if let Some(path) = backup {
+            format!("Closed drafts backed up in {}", path.parent().unwrap_or(&path).display())
         } else {
             String::new()
         };

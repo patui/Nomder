@@ -2075,3 +2075,118 @@ fn preview_mermaid_can_enlarge_and_copy_source() {
     settle(&mut rt);
     assert!(rt.state.viewing_diagram.is_none());
 }
+
+#[test]
+fn explicit_untitled_close_keeps_an_open_draft_without_stale_session_duplicates() {
+    use nomder_core::session::Session;
+    let f = Fixture::new();
+    let session = f.0.join("session");
+    let mut rt = runtime(&[]);
+    enable_autosave(&mut rt, &f.0);
+    rt.state.session = Session::load(session.clone());
+    crate::menu_tests::more(&mut rt, "new");
+    key(
+        &mut rt,
+        Key::Text("closed draft preserved as Markdown".into()),
+    );
+    let closed_identity = rt.state.active_doc().unwrap().untitled.unwrap();
+    crate::menu_tests::more(&mut rt, "new");
+    key(&mut rt, Key::Text("leave this draft open".into()));
+    crate::menu_tests::more(&mut rt, "new");
+    rt.state.persist_session();
+    let old_session = fs::read(&session).unwrap();
+    for id in [1, 3] {
+        rt.click(&format!("select-{id}"));
+        settle(&mut rt);
+        chord(&mut rt, 'w', false);
+        assert!(!rt.state.docs.iter().any(|d| d.id == id));
+    }
+    assert!(rt.state.flush_autosave());
+    let archive = fs::read_dir(f.0.join("closed-drafts"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .collect::<Vec<_>>();
+    assert_eq!(archive.len(), 1);
+    assert_eq!(
+        fs::read_to_string(&archive[0]).unwrap(),
+        "closed draft preserved as Markdown"
+    );
+    drop(rt);
+    // Simulate termination after the durable close but before replacing the
+    // tab list or deleting the original (now safely duplicated) journal.
+    {
+        use nomder_core::drafts::{Drafts, Snapshot};
+        let (drafts, _) = Drafts::open(&f.0).unwrap();
+        drafts
+            .save(
+                drafts.new_key(1),
+                Snapshot {
+                    path: None,
+                    hint: &format!(
+                        "Untitled-{}.md\nnomder-untitled-v1:{:032x}",
+                        closed_identity.number, closed_identity.id
+                    ),
+                    saved: "",
+                    text: "closed draft preserved as Markdown",
+                    bom: false,
+                    caret: 0,
+                },
+            )
+            .unwrap();
+    }
+    fs::write(&session, old_session).unwrap();
+    let mut restarted = runtime(&[]);
+    restarted.update(|s, _| {
+        s.session = Session::load(session);
+        s.load_drafts_at(&f.0).unwrap();
+        s.restore_session();
+    });
+    assert_eq!(restarted.state.docs.len(), 1);
+    assert_eq!(
+        restarted.state.active_doc().unwrap().edit.text,
+        "leave this draft open"
+    );
+}
+
+#[test]
+fn failed_untitled_backup_keeps_text_and_explicit_discard_does_not_archive_it() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[]);
+    enable_autosave(&mut rt, &f.0);
+    crate::menu_tests::more(&mut rt, "new");
+    key(
+        &mut rt,
+        Key::Text("clear me only on explicit discard".into()),
+    );
+    let obstruction = f.file("closed-drafts", "not a directory");
+    chord(&mut rt, 'w', false);
+    assert_eq!(
+        rt.state.active_doc().unwrap().edit.text,
+        "clear me only on explicit discard"
+    );
+    assert!(rt.state.active_doc().unwrap().draft_key.is_some());
+    assert!(rt.state.status.contains("Could not close"));
+    fs::remove_file(obstruction).unwrap();
+    rt.state.autosave = false;
+    chord(&mut rt, 'w', false);
+    assert!(matches!(rt.state.pending_close, Some(Close::Tab(1))));
+    rt.click("discard");
+    settle(&mut rt);
+    assert!(!rt.state.docs.iter().any(|d| d.id == 1));
+    let (drafts, recovered) = {
+        drop(rt);
+        nomder_core::drafts::Drafts::open(&f.0).unwrap()
+    };
+    assert!(recovered.is_empty());
+    assert!(
+        fs::read_dir(f.0.join("closed-drafts"))
+            .unwrap()
+            .all(|entry| entry
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "closed"))
+    );
+    drop(drafts);
+}

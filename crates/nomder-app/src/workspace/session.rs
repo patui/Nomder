@@ -41,6 +41,8 @@ impl State {
                         .position(|d| d.untitled.is_some_and(|t| t.id == key.id))
                     {
                         self.active = index;
+                    } else if self.drafts.as_ref().is_some_and(|store| store.was_closed(key.id)) {
+                        continue;
                     } else {
                         self.add_untitled(Some(*key));
                     }

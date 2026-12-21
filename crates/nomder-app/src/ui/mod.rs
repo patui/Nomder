@@ -158,8 +158,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         match action {
                             Close::Tab(id) => {
                                 if let Some(i) = s.docs.iter().position(|d| d.id == id) {
-                                    s.remove_draft_at(i);
-                                    s.close(i);
+                                    s.discard_tab(i);
                                 }
                             }
                             Close::Window => {

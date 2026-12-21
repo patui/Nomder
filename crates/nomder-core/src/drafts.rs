@@ -66,6 +66,7 @@ impl Drop for Session {
 }
 
 pub struct Drafts {
+    closed: PathBuf,
     runs: Vec<Session>, // index 0 belongs to this instance
 }
 
@@ -98,6 +99,7 @@ impl Drafts {
             .collect();
         folders.sort_unstable_by(|a, b| b.cmp(a));
         let mut drafts = Self {
+            closed: state.join("closed-drafts"),
             runs: vec![current],
         };
         let mut recovered = Vec::new();
@@ -147,6 +149,75 @@ impl Drafts {
             }
         }
         Ok((drafts, recovered))
+    }
+
+    fn closed_path(&self, identity: u128, extension: &str) -> PathBuf {
+        self.closed.join(format!("{identity:032x}.{extension}"))
+    }
+
+    /// The backup itself is also a durable tombstone. An empty or explicitly
+    /// discarded tab needs only a marker, not Markdown content.
+    pub fn close_untitled(
+        &self,
+        identity: u128,
+        contents: Option<(&str, bool)>,
+    ) -> Result<Option<PathBuf>, String> {
+        if identity == 0 {
+            return Err("Invalid Untitled identity".into());
+        }
+        private_dirs(&self.closed).map_err(display)?;
+        if let Some(parent) = self.closed.parent() {
+            sync_directory(parent);
+        }
+        let path = self.closed_path(identity, if contents.is_some() { "md" } else { "closed" });
+        let answer = contents.map(|_| path.clone());
+        let (text, bom) = contents.unwrap_or(("", false));
+        if text.len() as u64 > MAX_READING_BYTES {
+            return Err("Draft exceeds the recovery limit".into());
+        }
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
+            && same_closed_text(&path, text, bom)
+        {
+            sync_directory(&self.closed);
+            return Ok(answer);
+        }
+        let with_bom;
+        let bytes = if bom {
+            with_bom = [b"\xef\xbb\xbf".as_slice(), text.as_bytes()].concat();
+            with_bom.as_slice()
+        } else {
+            text.as_bytes()
+        };
+        replace(&path, bytes, true, || Ok(()))?;
+        Ok(answer)
+    }
+
+    pub fn discard_matching_closed_backup(
+        &self,
+        identity: u128,
+        text: &str,
+        bom: bool,
+    ) -> Result<(), String> {
+        if self.has_closed_backup(identity, text, bom) {
+            fs::remove_file(self.closed_path(identity, "md")).map_err(display)?;
+            sync_directory(&self.closed);
+        }
+        Ok(())
+    }
+
+    pub fn was_closed(&self, identity: u128) -> bool {
+        ["md", "closed"].iter().any(|ext| {
+            fs::symlink_metadata(self.closed_path(identity, ext))
+                .is_ok_and(|m| m.file_type().is_file())
+        })
+    }
+
+    /// If cleanup failed after publication, suppress only the exact journal
+    /// already present in the backup. Never hide a newer or different edit.
+    pub fn has_closed_backup(&self, identity: u128, text: &str, bom: bool) -> bool {
+        let path = self.closed_path(identity, "md");
+        fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file())
+            && same_closed_text(&path, text, bom)
     }
 
     pub fn new_key(&self, tab: u64) -> Key {
@@ -204,6 +275,28 @@ impl Drafts {
             Err(err) => Err(display(err)),
         }
     }
+}
+
+fn same_closed_text(path: &Path, text: &str, bom: bool) -> bool {
+    let compare = || -> io::Result<bool> {
+        let mut file = File::open(path)?;
+        let prefix: &[u8] = if bom { b"\xef\xbb\xbf" } else { b"" };
+        if file.metadata()?.len() != (text.len() + prefix.len()) as u64 {
+            return Ok(false);
+        }
+        let mut buffer = [0; 8192];
+        for chunk in [prefix, text.as_bytes()]
+            .into_iter()
+            .flat_map(|s| s.chunks(8192))
+        {
+            file.read_exact(&mut buffer[..chunk.len()])?;
+            if buffer[..chunk.len()] != *chunk {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    compare().unwrap_or(false)
 }
 
 fn private_dirs(path: &Path) -> io::Result<()> {
