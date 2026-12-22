@@ -19,6 +19,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
     crate::cjk_font::preload();
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
+    s.folders.set_waker(wake.clone());
     if s.continuous_preview {
         s.continuous_wake = Some(wake.clone());
     }
@@ -156,6 +157,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     s.reveal_session_caret(tx);
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
+    changed |= s.folders.poll(tx);
     changed | s.poll_residency()
 }
 fn init() -> State {

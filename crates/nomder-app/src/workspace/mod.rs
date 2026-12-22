@@ -8,6 +8,7 @@ pub(crate) mod continuous_viewport;
 mod document;
 mod large_jobs;
 mod file_watch;
+pub(crate) mod folder_tree;
 mod pinned;
 mod preview_search;
 mod residency;
@@ -68,6 +69,7 @@ pub(crate) struct State {
     pub(crate) preview_style: nomder_core::preview_style::Store,
     pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) outline: bool,
+    pub(crate) folders: folder_tree::FolderTree,
     pub(crate) outline_nav: crate::ui::outline::Navigation,
     pub(crate) menu: bool,
     pub(crate) open_picker_pending: bool,
@@ -128,6 +130,7 @@ impl Default for State {
             preview_style: Default::default(),
             settings: Default::default(),
             outline: false,
+            folders: Default::default(),
             outline_nav: Default::default(),
             menu: false,
             open_picker_pending: false,

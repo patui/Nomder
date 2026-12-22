@@ -1341,7 +1341,12 @@ fn adaptive_plain_preview_records_width_without_an_extra_root_view() {
     expect_text(&rt, "Plain preview probe");
     assert_eq!(active_path(&rt), Some(path.as_path()));
     let doc = rt.state.active_doc().unwrap();
-    assert_eq!(doc.reading_position.body_widths[0], Some(903));
+    let key = format!("scroll-{}", doc.id);
+    let viewport = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()))
+        .expect("mounted preview viewport");
+    let width = (viewport.rect[2] - 54.).floor() as u32; // 27-point padding per side
+    assert_eq!(width, 848, "54-point rail and 1-point divider reduce the old 903-point body");
+    assert_eq!(doc.reading_position.body_widths[0], Some(width));
     assert_eq!(rt.present_view_commits() - before, 1);
 }
 

@@ -25,7 +25,7 @@ WIDTH, HEIGHT, FPS = 850, 580, 60
 
 class Inspector:
     def __init__(self, binary, folder, docs, *, watching=True, autosave=False, state=None,
-                 size=(WIDTH, HEIGHT), duration=120):
+                 size=(WIDTH, HEIGHT), duration=120, scale=None, theme=None):
         self.folder = folder
         self.size = size
         folder.mkdir()
@@ -36,7 +36,7 @@ class Inspector:
         self.proc = subprocess.Popen(
             [str(binary), *map(str, docs), "--inspect-socket", "stdin",
              "--realtime", "--duration", str(duration),
-             "--size", f"{size[0]}x{size[1]}", "--fps", str(FPS)],
+             "--size", f"{size[0]}x{size[1]}", "--fps", str(FPS)] + ([] if scale is None else ["--scale", str(scale)]) + ([] if theme is None else ["--theme", theme]),
             cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=self.log, bufsize=0,
         )

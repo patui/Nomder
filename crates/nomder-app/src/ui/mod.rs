@@ -5,6 +5,9 @@ mod controls;
 mod conflict;
 mod continuous;
 mod editor;
+mod files;
+#[cfg(test)]
+mod files_tests;
 pub(crate) mod history_view;
 pub(crate) mod outline;
 #[cfg(any(target_os = "windows", test))]
@@ -34,6 +37,7 @@ pub(crate) mod typography;
 #[cfg(test)]
 mod typography_tests;
 mod window;
+mod workspace_rail;
 
 pub(crate) use window::HEIGHT as TITLEBAR_HEIGHT;
 
@@ -60,6 +64,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.history.workbench.open() && s.pending_close.is_none() {
         let width=cx.window_size().0;
+        let rail = workspace_rail::width(width);
         let mut overlays=Vec::new();
         let root=col().w_full().h_full().fill(p.reading)
             .child(window::titlebar(s,cx,&p))
@@ -67,12 +72,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(row().w_full().h(19.).px(12.).items_center().fill(k.c.layer_01)
                 .child(text("Workspace  /  Local history").font(k.ty.small).color(k.c.text_muted)))
             .child(row().w_full().grow(1.).min_h(0.)
-                .child(col().key("history-activity-rail").w(54.).h_full().items_center().gap(6.).py(10.).fill(k.c.layer_01)
-                    .child(button("rail-editor","←",s.dark,|s,tx|s.back_from_history(tx)).label("Back to editor").help("Back to editor"))
-                    .child(text("◷").font(k.ty.body_medium).color(k.c.text_base).label("Local history"))
-                    .child(col().grow(1.))
-                    .child(button("rail-settings","⚙",s.dark,|s,tx|{s.back_from_history(tx);settings::open(s,tx);}).label("Settings").help("Settings")))
-                .child(history_view::render(s,&k,(width-54.).max(1.))));
+                .child(workspace_rail::render(s, &k, &p, rail, true))
+                .child(el().w(1.).h_full().fill(p.divider))
+                .child(history_view::render(s,&k,(width-rail-1.).max(1.))));
         return rune_kit::root(root,overlays);
     }
     let reading_bg = p.reading;
@@ -102,16 +104,28 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         d.filter(|d| d.mode.preview() && preview::windowed(d))
             .map(|d| d.id),
     );
-    let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
+    let width = cx.window_size().0;
+    let rail = workspace_rail::width(width);
+    let show_outline = outline::shown(s);
+    let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.)
+        .child(workspace_rail::render(s, &k, &p, rail, false))
+        .child(el().w(1.).h_full().fill(divider));
+    if s.folders.shown {
+        let mut sidebar = col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.);
+        sidebar = sidebar.child(files::pane(s, &k, &p));
+        if show_outline {
+            let height = (cx.window_size().1 * 0.31).clamp(105., 230.);
+            sidebar = sidebar.child(el().h(1.).w_full().fill(divider))
+                .child(outline::pane(s, &p, width).w_full().h(height).min_h(0.));
+        }
+        body = body.child(sidebar).child(el().w(1.).h_full().fill(divider));
+    } else if show_outline {
+        body = body.child(outline::pane(s, &p, width)).child(el().w(1.).h_full().fill(divider));
+    }
     if let Some(d) = d {
         let editor = || editor::pane(s, &k, p.reading);
         let reading = || continuous::pane(s, &k, p.reading)
             .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
-        if outline::shown(s) {
-            body = body
-                .child(outline::pane(s, &p, cx.window_size().0))
-                .child(el().w(1.).h_full().fill(divider));
-        }
         let id = d.id;
         body = body.child(match d.mode {
             Mode::Editor => editor(),
