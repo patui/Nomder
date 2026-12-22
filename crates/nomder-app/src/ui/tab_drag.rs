@@ -1,5 +1,6 @@
 //! Horizontal document-tab gestures. Keep the document order untouched until drop; a drag
 //! only moves pixels. Stable tab IDs preserve the editor buffer and focus across the commit.
+use super::tab_window;
 use crate::workspace::State;
 use rune::{Drag, El, Phase, ScrollPos, Tx};
 use std::collections::HashMap;
@@ -130,18 +131,52 @@ impl TabDrag {
     }
 }
 
+pub(crate) fn reveal(s: &State, id: u64, tx: &mut Tx) {
+    if !tab_window::enabled(s.docs.len()) {
+        tx.scroll_into_view(format!("tab-{id}"));
+        return;
+    }
+    let Some(index) = s.docs.iter().position(|d| d.id == id) else { return };
+    if let Some(target) = tab_window::reveal_offset(index, s.tab_drag.scroll.offset[0], s.tab_drag.viewport[2]) {
+        tx.scroll_to_instant(SCROLL_KEY, target, 0.);
+    }
+}
+
+pub(super) fn mounted(s: &State) -> Vec<usize> {
+    let captured = s.tab_drag.press.and_then(|(id, _)| s.docs.iter().position(|d| d.id == id));
+    tab_window::mount(
+        s.docs.len(),
+        s.tab_drag.scroll.offset[0],
+        s.tab_drag.viewport[2],
+        [s.active_index(), captured],
+    )
+}
+
 pub(super) fn viewport(el: El) -> El {
     el.on_layout_tx(|s: &mut State, rect, tx| {
+        let before = s.tab_drag.viewport[2];
         s.tab_drag.viewport = rect;
-        tx.live_only();
+        if tab_window::enabled(s.docs.len()) && before <= 0. && rect[2] > 0. {
+            // The startup selection can be farther than the first mounted
+            // window. Its logical offset is known even before rendering it.
+            s.reveal_active_tab(tx);
+        }
+        if tab_window::visible(s.docs.len(), s.tab_drag.scroll.offset[0], before)
+            == tab_window::visible(s.docs.len(), s.tab_drag.scroll.offset[0], rect[2])
+        {
+            tx.live_only();
+        }
     })
     .on_scroll_offset_state(|s: &mut State, pos, tx| {
-        let dx = s.tab_drag.scroll.offset[0] - pos.offset[0];
+        let before = s.tab_drag.scroll.offset[0];
+        let dx = before - pos.offset[0];
         s.tab_drag.scroll = pos;
         if dx.abs() > 0.1 && s.tab_drag.lift.is_some() {
             s.tab_drag.update();
             tx.animated();
-        } else {
+        } else if tab_window::visible(s.docs.len(), before, s.tab_drag.viewport[2])
+            == tab_window::visible(s.docs.len(), pos.offset[0], s.tab_drag.viewport[2])
+        {
             tx.live_only();
         }
     })
@@ -164,11 +199,14 @@ fn create_lift(s: &State, id: u64, start_scroll: f32, dx: f32) -> Option<Lift> {
     } else {
         (boundary, s.docs.len() - 1)
     };
-    let widths: Vec<_> = s
-        .docs
-        .iter()
-        .map(|d| s.tab_drag.widths.get(&d.id).copied().unwrap_or(0.))
-        .collect();
+    let widths: Vec<_> = if tab_window::enabled(s.docs.len()) {
+        vec![tab_window::WIDTH; s.docs.len()]
+    } else {
+        s.docs
+            .iter()
+            .map(|d| s.tab_drag.widths.get(&d.id).copied().unwrap_or(0.))
+            .collect()
+    };
     // Layout can still be settling after an open/restore. Retry on the first
     // actual move and accept any measured contiguous area of the same lane.
     if widths[from] <= 0. {

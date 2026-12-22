@@ -167,6 +167,8 @@ pub(crate) struct Document {
     pub(crate) id: u64,
     pub(crate) pinned: bool,
     pub(crate) path: Option<PathBuf>,
+    /// A lexical session path has not been probed or resolved into a disk file.
+    pub(super) resolve_on_activate: bool,
     edit: Option<Box<TextEdit>>,
     dormant_caret: u32,
     pub(super) residency: super::residency::DocumentResidency,
@@ -217,6 +219,12 @@ impl Document {
         Self::with_editor(id, Some(path), String::new(), None, None, 0)
     }
 
+    pub(super) fn deferred_path(id: u64, path: PathBuf) -> Self {
+        let mut doc = Self::dormant(id, path);
+        doc.resolve_on_activate = true;
+        doc
+    }
+
     fn with_editor(
         id: u64,
         path: Option<PathBuf>,
@@ -234,6 +242,7 @@ impl Document {
             id,
             pinned: false,
             path,
+            resolve_on_activate: false,
             edit,
             dormant_caret: 0,
             residency: Default::default(),

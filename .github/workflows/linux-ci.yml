@@ -52,4 +52,5 @@ jobs:
         run: |
           timeout 900s python3 tests/verify-ui.py target/debug/nomder
           timeout 480s python3 tests/verify-untitled-close.py target/debug/nomder
+          timeout 480s python3 tests/verify-expanded-tabs.py target/debug/nomder
           timeout 420s python3 tests/verify-disk-large.py target/debug/nomder --mib 32

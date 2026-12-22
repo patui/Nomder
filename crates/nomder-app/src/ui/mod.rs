@@ -20,6 +20,8 @@ pub(crate) mod settings_route;
 #[cfg(test)]
 mod settings_tests;
 pub(crate) mod tab_drag;
+mod tab_picker;
+mod tab_window;
 mod tab_rename;
 mod theme;
 pub(crate) mod typography;

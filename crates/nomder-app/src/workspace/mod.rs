@@ -1,4 +1,5 @@
 mod autosave;
+mod batch_open;
 pub(crate) mod commands;
 mod document;
 mod large_jobs;
@@ -10,6 +11,7 @@ pub(crate) use preview_search::Hits;
 mod selection;
 pub(crate) use selection::Selection;
 mod session;
+mod session_restore;
 mod split_scroll;
 mod tab_rename;
 mod untitled;
@@ -73,6 +75,7 @@ pub(crate) struct State {
     pub(crate) window_geometry: nomder_core::window_geometry::Store,
     pub(crate) autosave: bool,
     pub(crate) drafts: Option<nomder_core::drafts::Drafts>,
+    pub(crate) tab_picker: rune_kit::ComboboxState,
     pub(crate) hovered_tab: Option<u64>,
     pub(crate) tab_drag: crate::ui::tab_drag::TabDrag,
     pub(crate) tab_context: Option<(u64, PointerPress)>,
@@ -126,6 +129,7 @@ impl Default for State {
             window_geometry: Default::default(),
             autosave: false,
             drafts: None,
+            tab_picker: Default::default(),
             hovered_tab: None,
             tab_drag: Default::default(),
             tab_context: None,
@@ -156,8 +160,12 @@ impl Default for State {
 impl State {
     pub(crate) fn reveal_active_tab(&self, tx: &mut rune::Tx) {
         if let Some(id) = self.active_id() {
-            tx.scroll_into_view(format!("tab-{id}"));
+            self.reveal_tab(id, tx);
         }
+    }
+
+    pub(crate) fn reveal_tab(&self, id: u64, tx: &mut rune::Tx) {
+        crate::ui::tab_drag::reveal(self, id, tx);
     }
 
     pub(crate) fn open(&mut self, paths: &[PathBuf]) {
@@ -172,13 +180,33 @@ impl State {
             return Ok(());
         }
         let path = d.path.as_deref().ok_or("A sleeping tab requires a file.")?;
-        let disk = read_document(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let resolved = if d.resolve_on_activate {
+            let resolved = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if !markdown_path(&resolved) {
+                return Err(format!("{}: Choose a Markdown or text file", path.display()));
+            }
+            if resolved.as_path() != path && self.docs.iter().enumerate().any(|(j, doc)| {
+                j != i && doc.path.as_ref() == Some(&resolved)
+            }) {
+                return Err("This file is already open in another tab.".into());
+            }
+            Some(resolved)
+        } else {
+            None
+        };
+        let disk = read_document(resolved.as_deref().unwrap_or(path))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         if disk.source.is_some()
             && self.docs.iter().filter(|d| d.large.is_some()).count() >= MAX_LARGE_TABS
         {
             return Err(LARGE_TAB_LIMIT.to_owned());
         }
-        self.docs[i].hydrate(disk);
+        let doc = &mut self.docs[i];
+        if let Some(resolved) = resolved {
+            doc.path = Some(resolved);
+            doc.resolve_on_activate = false;
+        }
+        doc.hydrate(disk);
         self.sync_file_watch();
         Ok(())
     }
@@ -192,6 +220,10 @@ impl State {
     }
 
     fn open_batch(&mut self, paths: &[PathBuf], remember: bool) {
+        if remember && self.should_stage_large_batch(paths) {
+            self.open_many_named(paths);
+            return;
+        }
         self.status.clear();
         let mut errors = 0;
         let mut recent_changed = false;

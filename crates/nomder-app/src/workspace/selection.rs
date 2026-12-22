@@ -77,15 +77,24 @@ impl State {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn tab_headers(&self) -> impl Iterator<Item = TabHeader<'_>> {
-        self.docs.iter().map(|d| TabHeader {
+        self.docs.iter().map(|d| self.tab_header(d))
+    }
+
+    pub(crate) fn tab_header_at(&self, i: usize) -> TabHeader<'_> {
+        self.tab_header(&self.docs[i])
+    }
+
+    fn tab_header<'a>(&self, d: &'a Document) -> TabHeader<'a> {
+        TabHeader {
             id: d.id,
             path: d.path.as_deref(),
             title: d.title(),
             pinned: d.pinned,
             dirty: d.dirty(),
             selected: self.active_id() == Some(d.id),
-        })
+        }
     }
 }
 

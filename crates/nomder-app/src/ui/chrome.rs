@@ -1,7 +1,7 @@
 use super::{
     panels::reveal_find,
     path_label::display_path,
-    recent, tab_drag,
+    recent, tab_drag, tab_picker, tab_window,
     theme::{Palette, rgb},
 };
 use crate::workspace::{Mode, State, commands::open_dialog};
@@ -194,7 +194,7 @@ fn toggle_pin(s: &mut State, id: u64, tx: &mut Tx) {
         tab_drag::TabDrag::clear_boundary_status(s);
         s.tab_drag.cancel();
         s.persist_session();
-        tx.scroll_into_view(format!("tab-{id}"));
+        s.reveal_tab(id, tx);
     }
 }
 
@@ -268,12 +268,218 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
         .build(k, overlays)
 }
 
-pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -> El {
+fn short_tab_label(title: &str) -> String {
+    // Keep space for the glyph, pin and close buttons in every mounted cell.
+    // The tooltip and accessible label retain the full file name/path.
+    const MAX_UNITS: usize = 18;
+    let mut end = 0;
+    let mut units = 0;
+    for (offset, ch) in title.char_indices() {
+        units += if ch.is_ascii() { 1 } else { 2 };
+        if units > MAX_UNITS {
+            return format!("{}…", &title[..end]);
+        }
+        end = offset + ch.len_utf8();
+    }
+    title.to_owned()
+}
+
+fn tab_gap(cells: usize) -> El {
+    let width = cells as f32 * tab_window::WIDTH;
+    el().size(width, 44.).min_w(width)
+}
+
+fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
+    let d = s.tab_header_at(i);
     let t = tok::theme(s.dark);
+    let chrome = p.chrome;
+    let top = p.top;
+    let selected = d.selected;
+    let file_accent = if selected {
+        rgb(53, 112, 238)
+    } else {
+        rgb(96, 144, 246)
+    };
+    let title = d.title;
+    let label = if virtualized {
+        short_tab_label(&title)
+    } else if title.chars().count() > 29 {
+        format!("{}…", title.chars().take(28).collect::<String>())
+    } else {
+        title.clone()
+    };
+    let id = d.id;
+    let hovered = s.hovered_tab == Some(id);
+    let dirty = d.dirty;
+    let path = d.path.map(display_path).unwrap_or_default();
+    let lifted = s.tab_drag.lifted(id);
+    let base = col()
+        .key(format!("tab-{id}"))
+        .motion(tab_drag::MOTION)
+        .offset(s.tab_drag.offset(i), 0.);
+    let base = if virtualized {
+        base.w(tab_window::WIDTH).min_w(tab_window::WIDTH)
+    } else {
+        base
+    };
+    let base = if lifted {
+        base.raise().fill(top).offset_motion(rune::Anim::INSTANT)
+    } else {
+        base.help(path)
+    };
+    tab_drag::measure(
+        base.help_delay(0.55)
+            .on_hover_change(move |s: &mut State, inside, tx| {
+                if inside && s.hovered_tab != Some(id) {
+                    s.hovered_tab = Some(id);
+                } else if !inside && s.hovered_tab == Some(id) {
+                    s.hovered_tab = None;
+                } else {
+                    tx.live_only();
+                }
+            })
+            .on_secondary_press(move |s: &mut State, p, _| {
+                s.menu = false;
+                s.tab_context = Some((id, p));
+            })
+            .on_middle_press(move |s: &mut State| {
+                if let Some(i) = s.docs.iter().position(|d| d.id == id) {
+                    s.request_close(i);
+                }
+            })
+            .h(44.)
+            .child(
+                row()
+                    .key(format!("tab-face-{id}"))
+                    .w_full()
+                    .h(40.)
+                    .pt(5.)
+                    .items_center()
+                    .px(11.)
+                    .gap(4.)
+                    .radius(6.)
+                    .hover(t.hover)
+                    .child(
+                        row()
+                            .key(format!("select-{}", d.id))
+                            .role("tab")
+                            .label(title)
+                            .description_static(if d.pinned {
+                                "Pinned tab"
+                            } else {
+                                ""
+                            })
+                            .focusable(true)
+                            .h(28.)
+                            .items_center()
+                            .gap(5.)
+                            .cursor(Cursor::Pointer)
+                            .child(icon(&MARKDOWN_ICON, 17.).color(file_accent))
+                            .child(
+                                text(label)
+                                    .font(TextStyle::new(13.0, 400.))
+                                    .color(if selected && !s.dark {
+                                        rgb(10, 10, 10)
+                                    } else {
+                                        t.text
+                                    }),
+                            )
+                            .click_slop(5.)
+                            .on_drag(move |s: &mut State, drag, tx| {
+                                tab_drag::gesture(s, id, drag, tx)
+                            })
+                            .on_press(move |s: &mut State| {
+                                s.activate_tab(id);
+                            }),
+                    )
+                    .child(if d.pinned || selected || hovered {
+                        icon_button(
+                            &format!("pin-{id}"),
+                            if d.pinned { "Unpin tab" } else { "Pin tab" },
+                            if d.pinned { &PINNED_ICON } else { &PIN_ICON },
+                            if d.pinned { file_accent } else { chrome },
+                            false,
+                            s.dark,
+                            move |s, tx| toggle_pin(s, id, tx),
+                        )
+                        .help("")
+                    } else {
+                        el().size(20., 23.)
+                    })
+                    .child(if dirty || selected || hovered {
+                        icon_button(
+                            &format!("close-{id}"),
+                            if dirty {
+                                "Close tab (unsaved changes)"
+                            } else {
+                                "Close tab"
+                            },
+                            if dirty && !hovered {
+                                &DIRTY_ICON
+                            } else {
+                                &CLOSE_ICON
+                            },
+                            chrome,
+                            false,
+                            s.dark,
+                            move |s, _| {
+                                if let Some(i) =
+                                    s.docs.iter().position(|d| d.id == id)
+                                {
+                                    s.request_close(i);
+                                }
+                            },
+                        )
+                        // The whole tab supplies the file-path tooltip, including here.
+                        .help("")
+                    } else {
+                        el().size(20., 23.)
+                    }),
+            )
+            .child(el().w_full().h(4.).radius(3.).fill(if selected {
+                if s.dark {
+                    rgb(94, 110, 143)
+                } else {
+                    rgb(164, 170, 186)
+                }
+            } else {
+                Color::TRANSPARENT
+            })),
+        id,
+    )
+}
+
+pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -> El {
     let d = s.active_doc();
     let chrome = p.chrome;
     let divider = p.divider;
     let top = p.top;
+    let count = s.docs.len();
+    let virtualized = tab_window::enabled(count);
+    let mut tab_row = row().key("document-tab-row").w_full().h(44.).items_center();
+    if virtualized {
+        let mut prev = 0;
+        for i in tab_drag::mounted(s) {
+            if i > prev {
+                tab_row = tab_row.child(tab_gap(i - prev));
+            }
+            tab_row = tab_row.child(tab_cell(s, p, i, true));
+            prev = i + 1;
+        }
+        if prev < count {
+            tab_row = tab_row.child(tab_gap(count - prev));
+        }
+    } else {
+        tab_row = tab_row.children((0..count).map(|i| tab_cell(s, p, i, false)));
+    }
+    // The blank tail is its own hit target, not an ancestor of the tabs.
+    tab_row = tab_row.child(
+        el().key("empty-tab-strip")
+            .grow(1.)
+            .min_w(0.)
+            .h(44.)
+            .on_double_press(State::new_tab),
+    );
     let tabs = tab_drag::viewport(
         el().key(tab_drag::SCROLL_KEY)
             .grow(1.)
@@ -281,169 +487,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
             .h(44.)
             .scroll_x()
             .scroll_x_wheel(true)
-            .child(
-                row()
-                    .key("document-tab-row")
-                    .w_full()
-                    .h(44.)
-                    .items_center()
-                    .children(s.tab_headers().enumerate().map(|(i, d)| {
-                        let selected = d.selected;
-                        let file_accent = if selected {
-                            rgb(53, 112, 238)
-                        } else {
-                            rgb(96, 144, 246)
-                        };
-                        let title = d.title;
-                        let label = if title.chars().count() > 29 {
-                            format!("{}…", title.chars().take(28).collect::<String>())
-                        } else {
-                            title.clone()
-                        };
-                        let id = d.id;
-                        let hovered = s.hovered_tab == Some(id);
-                        let dirty = d.dirty;
-                        let path = d.path.map(display_path).unwrap_or_default();
-                        let lifted = s.tab_drag.lifted(id);
-                        let base = col()
-                            .key(format!("tab-{id}"))
-                            .motion(tab_drag::MOTION)
-                            .offset(s.tab_drag.offset(i), 0.);
-                        let base = if lifted {
-                            base.raise().fill(top).offset_motion(rune::Anim::INSTANT)
-                        } else {
-                            base.help(path)
-                        };
-                        tab_drag::measure(
-                            base.help_delay(0.55)
-                                .on_hover_change(move |s: &mut State, inside, tx| {
-                                    if inside && s.hovered_tab != Some(id) {
-                                        s.hovered_tab = Some(id);
-                                    } else if !inside && s.hovered_tab == Some(id) {
-                                        s.hovered_tab = None;
-                                    } else {
-                                        tx.live_only();
-                                    }
-                                })
-                                .on_secondary_press(move |s: &mut State, p, _| {
-                                    s.menu = false;
-                                    s.tab_context = Some((id, p));
-                                })
-                                .on_middle_press(move |s: &mut State| {
-                                    if let Some(i) = s.docs.iter().position(|d| d.id == id) {
-                                        s.request_close(i);
-                                    }
-                                })
-                                .h(44.)
-                                .child(
-                                    row()
-                                        .key(format!("tab-face-{id}"))
-                                        .w_full()
-                                        .h(40.)
-                                        .pt(5.)
-                                        .items_center()
-                                        .px(11.)
-                                        .gap(4.)
-                                        .radius(6.)
-                                        .hover(t.hover)
-                                        .child(
-                                            row()
-                                                .key(format!("select-{}", d.id))
-                                                .role("tab")
-                                                .label(title)
-                                                .description_static(if d.pinned {
-                                                    "Pinned tab"
-                                                } else {
-                                                    ""
-                                                })
-                                                .focusable(true)
-                                                .h(28.)
-                                                .items_center()
-                                                .gap(5.)
-                                                .cursor(Cursor::Pointer)
-                                                .child(icon(&MARKDOWN_ICON, 17.).color(file_accent))
-                                                .child(
-                                                    text(label)
-                                                        .font(TextStyle::new(13.0, 400.))
-                                                        .color(if selected && !s.dark {
-                                                            rgb(10, 10, 10)
-                                                        } else {
-                                                            t.text
-                                                        }),
-                                                )
-                                                .click_slop(5.)
-                                                .on_drag(move |s: &mut State, drag, tx| {
-                                                    tab_drag::gesture(s, id, drag, tx)
-                                                })
-                                                .on_press(move |s: &mut State| {
-                                                    s.activate_tab(id);
-                                                }),
-                                        )
-                                        .child(if d.pinned || selected || hovered {
-                                            icon_button(
-                                                &format!("pin-{id}"),
-                                                if d.pinned { "Unpin tab" } else { "Pin tab" },
-                                                if d.pinned { &PINNED_ICON } else { &PIN_ICON },
-                                                if d.pinned { file_accent } else { chrome },
-                                                false,
-                                                s.dark,
-                                                move |s, tx| toggle_pin(s, id, tx),
-                                            )
-                                            .help("")
-                                        } else {
-                                            el().size(20., 23.)
-                                        })
-                                        .child(if dirty || selected || hovered {
-                                            icon_button(
-                                                &format!("close-{id}"),
-                                                if dirty {
-                                                    "Close tab (unsaved changes)"
-                                                } else {
-                                                    "Close tab"
-                                                },
-                                                if dirty && !hovered {
-                                                    &DIRTY_ICON
-                                                } else {
-                                                    &CLOSE_ICON
-                                                },
-                                                chrome,
-                                                false,
-                                                s.dark,
-                                                move |s, _| {
-                                                    if let Some(i) =
-                                                        s.docs.iter().position(|d| d.id == id)
-                                                    {
-                                                        s.request_close(i);
-                                                    }
-                                                },
-                                            )
-                                            // The whole tab supplies the file-path tooltip, including here.
-                                            .help("")
-                                        } else {
-                                            el().size(20., 23.)
-                                        }),
-                                )
-                                .child(el().w_full().h(4.).radius(3.).fill(if selected {
-                                    if s.dark {
-                                        rgb(94, 110, 143)
-                                    } else {
-                                        rgb(164, 170, 186)
-                                    }
-                                } else {
-                                    Color::TRANSPARENT
-                                })),
-                            id,
-                        )
-                    }))
-                    // The blank tail is its own hit target, not an ancestor of the tabs.
-                    .child(
-                        el().key("empty-tab-strip")
-                            .grow(1.)
-                            .min_w(0.)
-                            .h(44.)
-                            .on_double_press(State::new_tab),
-                    ),
-            ),
+            .child(tab_row),
     );
     let context_anchor = tab_context_menu(s, k, overlays);
     let toolbar = row()
@@ -487,7 +531,13 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
             )
             .disabled(d.is_none()),
         )
-        .child(el().w(1.).h(21.).fill(divider))
+        .child(el().w(1.).h(21.).fill(divider));
+    let toolbar = if tab_picker::visible(s) {
+        toolbar.child(tab_picker::button(s, k, p, overlays))
+    } else {
+        toolbar
+    };
+    let toolbar = toolbar
         .child(more_menu(s, k, chrome, overlays))
         .child(recent::popup(s, k, overlays));
     let bar = row()

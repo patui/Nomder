@@ -3,18 +3,55 @@ use crate::{
     files::{markdown_path, replace},
     recent::{decode_path, encode_path, state_dir},
 };
-use std::{collections::HashSet, fs, io::Read, path::PathBuf};
+use std::{
+    collections::HashSet,
+    fs,
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+};
 
 const MAGIC_V1: &[u8] = b"Nomder open tabs v1";
 const MAGIC_V2: &[u8] = b"Nomder open tabs v2";
 const MAGIC_V3: &[u8] = b"Nomder open tabs v3";
 const MAGIC: &[u8] = b"Nomder open tabs v4";
+const MAGIC_V5: &[u8] = b"Nomder open tabs v5";
 const READING_BYTES: usize = 45;
 const MAX_TABS: usize = 256;
 const MAX_PATH: usize = 64 * 1024;
 // Keep the pre-existing byte budget even though normal sessions may have more tabs.
 const MAX_FILE: usize = MAGIC.len() + 8 + 64 * (12 + MAX_PATH + READING_BYTES);
+/// Maximum number of records in expanded session metadata, not a count
+/// of loaded editors or a guarantee that long paths fit the byte budget.
+pub const EXPANDED_TAB_CAPACITY: usize = 2048;
+const MAX_FILE_V5: usize = 8 * 1024 * 1024;
 const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Format {
+    #[default]
+    V4,
+    V5,
+}
+impl Format {
+    fn magic(self) -> &'static [u8] {
+        match self {
+            Self::V4 => MAGIC,
+            Self::V5 => MAGIC_V5,
+        }
+    }
+    fn tab_limit(self) -> usize {
+        match self {
+            Self::V4 => MAX_TABS,
+            Self::V5 => EXPANDED_TAB_CAPACITY,
+        }
+    }
+    fn byte_limit(self) -> usize {
+        match self {
+            Self::V4 => MAX_FILE,
+            Self::V5 => MAX_FILE_V5,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
@@ -45,12 +82,14 @@ pub enum Target {
 impl Target {
     fn valid(&self) -> bool {
         match self {
-            Self::Named(path) => {
-                path.is_absolute() && markdown_path(path) && encode_path(path).len() <= MAX_PATH
-            }
+            Self::Named(path) => named_path_valid(path) && encode_path(path).len() <= MAX_PATH,
             Self::Untitled(key) => key.valid(),
         }
     }
+}
+
+fn named_path_valid(path: &Path) -> bool {
+    path.is_absolute() && markdown_path(path)
 }
 
 /// Bounded reading metadata. Positions are quarter-points and fractional
@@ -144,35 +183,116 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Policy {
+    #[default]
+    Legacy,
+    ExplicitV5,
+    Managed,
+}
+impl Policy {
+    fn max_read_format(self) -> Format {
+        match self {
+            Self::Legacy => Format::V4,
+            Self::ExplicitV5 | Self::Managed => Format::V5,
+        }
+    }
+}
+
+const INVALID_PROFILE: &str =
+    "Existing tab session could not be read. Nomder will not overwrite it.";
+
 #[derive(Default)]
 pub struct Session {
     file: Option<PathBuf>,
     last: Snapshot,
     has_saved_snapshot: bool,
+    format: Format,
+    policy: Policy,
+    load_error: Option<&'static str>,
 }
 
 impl Session {
     pub fn load_user() -> Self {
         state_dir()
-            .map(|base| Self::load(base.join("open-tabs-v1")))
+            .map(|base| Self::load_managed(base.join("open-tabs-v1")))
             .unwrap_or_default()
     }
 
     pub fn load(file: PathBuf) -> Self {
-        let last = (|| {
+        Self::load_policy(file, Policy::Legacy)
+    }
+
+    /// Explicit opt-in to the larger metadata codec, e.g. isolated round-trip
+    /// tests. Earlier versions remain readable under their original limits.
+    pub fn load_v5(file: PathBuf) -> Self {
+        Self::load_policy(file, Policy::ExplicitV5)
+    }
+
+    /// One authoritative file, preserving user profiles from all prior
+    /// versions. Stay on V4 until it cannot encode the session, atomically
+    /// promote in place, and never fall back to an older snapshot.
+    pub fn load_managed(file: PathBuf) -> Self {
+        Self::load_policy(file, Policy::Managed)
+    }
+
+    fn load_policy(file: PathBuf, policy: Policy) -> Self {
+        let read = (|| -> Result<Option<(Snapshot, Format)>, &'static str> {
+            if policy == Policy::Managed {
+                match fs::symlink_metadata(&file) {
+                    Ok(meta) if meta.is_file() => {}
+                    Ok(_) => return Err(INVALID_PROFILE),
+                    Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(INVALID_PROFILE),
+                }
+            }
             let mut bytes = Vec::new();
-            fs::File::open(&file)
-                .ok()?
-                .take((MAX_FILE + 1) as u64)
+            let allowed = policy.max_read_format();
+            let mut reader = match fs::File::open(&file) {
+                Ok(file) => file.take((allowed.byte_limit() + 1) as u64),
+                Err(e) if e.kind() == ErrorKind::NotFound && policy != Policy::Managed => {
+                    return Ok(None);
+                }
+                Err(_) => return Err(INVALID_PROFILE),
+            };
+            reader
                 .read_to_end(&mut bytes)
-                .ok()?;
-            decode(&bytes)
+                .map_err(|_| INVALID_PROFILE)?;
+            let last = decode_format(&bytes, allowed).ok_or(INVALID_PROFILE)?;
+            let format = if bytes.starts_with(MAGIC_V5) {
+                Format::V5
+            } else {
+                Format::V4
+            };
+            Ok(Some((last, format)))
         })();
+        let load_error = if policy == Policy::Managed {
+            read.as_ref().err().copied()
+        } else {
+            None
+        };
+        let last = read.ok().flatten();
+        let has_saved_snapshot = last.is_some();
+        let (last, from_disk) = last.unwrap_or_default();
+        let format = if policy == Policy::ExplicitV5 {
+            Format::V5
+        } else {
+            from_disk
+        };
         Self {
             file: Some(file),
-            has_saved_snapshot: last.is_some(),
-            last: last.unwrap_or_default(),
+            has_saved_snapshot,
+            last,
+            format,
+            policy,
+            load_error,
         }
+    }
+
+    /// An unreadable managed profile is not a new profile. Refuse to overwrite
+    /// its bytes, but allow documents and recovery drafts to open normally.
+    pub fn load_error(&self) -> Option<&'static str> {
+        self.load_error
     }
 
     /// No session (first launch or unreadable state) differs from a saved empty workspace.
@@ -184,7 +304,16 @@ impl Session {
         &self.last
     }
 
+    /// Expanded sessions may contain large numbers of cold named tabs. The
+    /// application can restore their labels without touching their paths.
+    pub fn expanded(&self) -> bool {
+        self.format == Format::V5
+    }
+
     pub fn save(&mut self, snapshot: Snapshot) -> Result<(), String> {
+        if let Some(message) = self.load_error {
+            return Err(message.into());
+        }
         let Some(file) = &self.file else {
             return Ok(());
         };
@@ -192,51 +321,126 @@ impl Session {
             return Ok(());
         }
         let parent = file.parent().ok_or("Missing session directory")?;
-        if snapshot.tabs.len() > MAX_TABS {
-            return Err(format!(
-                "Close tabs to save the workspace (limit: {MAX_TABS} tabs)."
-            ));
-        }
-        let mut data = MAGIC.to_vec();
-        data.extend_from_slice(&(snapshot.tabs.len() as u32).to_le_bytes());
-        data.extend_from_slice(&snapshot.active.map_or(NONE, |i| i as u32).to_le_bytes());
-        for tab in &snapshot.tabs {
-            data.push(match tab.view {
-                View::Preview => 0,
-                View::Editor => 1,
-                View::Split => 2,
-            });
-            data.push(u8::from(tab.pinned));
-            data.extend_from_slice(&tab.caret.to_le_bytes());
-            match &tab.target {
-                Target::Named(path) => {
-                    data.push(0);
-                    let raw = encode_path(path);
-                    data.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-                    data.extend_from_slice(&raw);
-                }
-                Target::Untitled(key) => {
-                    data.push(1);
-                    data.extend_from_slice(&key.id.to_le_bytes());
-                    data.extend_from_slice(&key.number.to_le_bytes());
-                }
+        let data = match encode(&snapshot, self.format) {
+            Ok(data) => data,
+            Err(EncodeError::Count | EncodeError::Bytes)
+                if self.policy == Policy::Managed && self.format == Format::V4 =>
+            {
+                let data =
+                    encode(&snapshot, Format::V5).map_err(|error| error.message(Format::V5))?;
+                // A directory-sync error can follow a successful replacement.
+                // Once promotion has been attempted, a retry must not downgrade.
+                self.format = Format::V5;
+                data
             }
-            if let Some(reading) = tab.reading.filter(|reading| reading.valid()) {
-                data.push(1);
-                reading.encode(&mut data);
-            } else {
-                data.push(0);
-            }
-            if data.len() > MAX_FILE {
-                return Err("Close tabs to save the workspace (tab metadata is too large).".into());
-            }
-        }
+            Err(error) => return Err(error.message(self.format)),
+        };
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        replace(file, &data, false, || Ok(()))?;
+        replace(file, &data, false, || {
+            if self.policy == Policy::Managed {
+                match fs::symlink_metadata(file) {
+                    Ok(meta) if meta.is_file() => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    _ => return Err(INVALID_PROFILE.into()),
+                }
+            }
+            Ok(())
+        })?;
         self.last = snapshot;
         self.has_saved_snapshot = true;
         Ok(())
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum EncodeError {
+    Count,
+    Bytes,
+    Invalid,
+}
+impl EncodeError {
+    fn message(self, format: Format) -> String {
+        match self {
+            Self::Count => format!(
+                "Close tabs to save the workspace (limit: {} tabs).",
+                format.tab_limit()
+            ),
+            Self::Bytes => "Close tabs to save the workspace (tab metadata is too large).".into(),
+            Self::Invalid => "Open tabs contain invalid session metadata.".into(),
+        }
+    }
+}
+
+fn encode(snapshot: &Snapshot, format: Format) -> Result<Vec<u8>, EncodeError> {
+    let count = snapshot.tabs.len();
+    if count > format.tab_limit() {
+        return Err(EncodeError::Count);
+    }
+    if snapshot.active.is_some_and(|i| i >= count) || !unique_targets(&snapshot.tabs, format) {
+        return Err(EncodeError::Invalid);
+    }
+    let mut data = format.magic().to_vec();
+    data.extend_from_slice(&(count as u32).to_le_bytes());
+    data.extend_from_slice(&snapshot.active.map_or(NONE, |i| i as u32).to_le_bytes());
+    for tab in &snapshot.tabs {
+        let raw = match &tab.target {
+            Target::Named(path) => {
+                let raw = encode_path(path);
+                if raw.len() > MAX_PATH || !named_path_valid(path) {
+                    return Err(EncodeError::Invalid);
+                }
+                Some(raw)
+            }
+            Target::Untitled(key) if key.valid() => None,
+            Target::Untitled(_) => return Err(EncodeError::Invalid),
+        };
+        let reading = tab.reading.filter(|reading| reading.valid());
+        let record_bytes = raw.as_ref().map_or(32, |raw| 12 + raw.len())
+            + if reading.is_some() { READING_BYTES } else { 0 };
+        if record_bytes > format.byte_limit() - data.len() {
+            return Err(EncodeError::Bytes);
+        }
+
+        data.push(match tab.view {
+            View::Preview => 0,
+            View::Editor => 1,
+            View::Split => 2,
+        });
+        data.push(u8::from(tab.pinned));
+        data.extend_from_slice(&tab.caret.to_le_bytes());
+        match (&tab.target, raw) {
+            (Target::Named(_), Some(raw)) => {
+                data.push(0);
+                data.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+                data.extend_from_slice(&raw);
+            }
+            (Target::Untitled(key), None) => {
+                data.push(1);
+                data.extend_from_slice(&key.id.to_le_bytes());
+                data.extend_from_slice(&key.number.to_le_bytes());
+            }
+            _ => unreachable!("only named session targets have path bytes"),
+        }
+        if let Some(reading) = reading {
+            data.push(1);
+            reading.encode(&mut data);
+        } else {
+            data.push(0);
+        }
+    }
+    Ok(data)
+}
+
+fn unique_targets(tabs: &[Tab], format: Format) -> bool {
+    let mut seen = HashSet::with_capacity(tabs.len());
+    let mut draft_ids = HashSet::new();
+    tabs.iter().all(|tab| {
+        seen.insert(&tab.target)
+            && match tab.target {
+                Target::Untitled(key) if format == Format::V5 => draft_ids.insert(key.id),
+                _ => true,
+            }
+    })
 }
 
 fn read_array<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
@@ -248,26 +452,38 @@ fn read_u32(bytes: &mut &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(read_array(bytes)?))
 }
 
+#[cfg(test)]
 fn decode(bytes: &[u8]) -> Option<Snapshot> {
-    if bytes.len() > MAX_FILE {
-        return None;
-    }
-    let (mut bytes, version) = if let Some(body) = bytes.strip_prefix(MAGIC) {
+    decode_format(bytes, Format::V5)
+}
+
+fn decode_format(data: &[u8], allowed: Format) -> Option<Snapshot> {
+    let (mut bytes, version) = if allowed == Format::V5
+        && let Some(body) = data.strip_prefix(MAGIC_V5)
+    {
+        (body, 5)
+    } else if let Some(body) = data.strip_prefix(MAGIC) {
         (body, 4)
-    } else if let Some(body) = bytes.strip_prefix(MAGIC_V3) {
+    } else if let Some(body) = data.strip_prefix(MAGIC_V3) {
         (body, 3)
-    } else if let Some(body) = bytes.strip_prefix(MAGIC_V2) {
+    } else if let Some(body) = data.strip_prefix(MAGIC_V2) {
         (body, 2)
     } else {
-        (bytes.strip_prefix(MAGIC_V1)?, 1)
+        (data.strip_prefix(MAGIC_V1)?, 1)
     };
+    let format = if version == 5 { Format::V5 } else { Format::V4 };
+    if data.len() > format.byte_limit() {
+        return None;
+    }
     let count = read_u32(&mut bytes)? as usize;
     let active = read_u32(&mut bytes)?;
-    if count > MAX_TABS || (active != NONE && active as usize >= count) {
+    if count > format.tab_limit()
+        || count > bytes.len() / 9
+        || (active != NONE && active as usize >= count)
+    {
         return None;
     }
     let mut tabs = Vec::with_capacity(count);
-    let mut seen = HashSet::with_capacity(count);
     for _ in 0..count {
         let (&mode, rest) = bytes.split_first()?;
         bytes = rest;
@@ -317,8 +533,10 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
             }
             _ => return None,
         };
-        if !target.valid() || !seen.insert(target.clone()) {
-            return None;
+        match &target {
+            Target::Named(path) if named_path_valid(path) => {}
+            Target::Untitled(key) if key.valid() => {}
+            _ => return None,
         }
         let reading = if version >= 4 {
             let (&flag, rest) = bytes.split_first()?;
@@ -343,7 +561,10 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
             reading,
         });
     }
-    bytes.is_empty().then_some(Snapshot {
+    if !bytes.is_empty() || !unique_targets(&tabs, format) {
+        return None;
+    }
+    Some(Snapshot {
         tabs,
         active: (active != NONE).then_some(active as usize),
     })
@@ -599,3 +820,7 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+#[cfg(test)]
+#[path = "session_capacity_tests.rs"]
+mod capacity_tests;

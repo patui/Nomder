@@ -17,6 +17,9 @@ pub(crate) struct UnavailableTab {
 impl State {
     pub(crate) fn restore_session(&mut self) {
         self.reserve_untitled_numbers();
+        if let Some(message) = self.session.load_error() {
+            self.session_warning = Some(message.into());
+        }
         if !self.session.has_saved_snapshot() {
             return;
         }
@@ -31,6 +34,11 @@ impl State {
             return;
         }
         let prior_status = std::mem::take(&mut self.status);
+        if self.session.expanded() {
+            let active = self.restore_expanded(&snapshot);
+            self.finish_restoring(active, recovered, prior_status);
+            return;
+        }
         // Recover drafts first, then reuse those tabs when the disk path matches.
         // Resolve aliases once and only move entries that were opened successfully.
         let mut ordered = 0;
@@ -75,6 +83,10 @@ impl State {
                 ordered += 1;
             }
         }
+        self.finish_restoring(selected, recovered, prior_status);
+    }
+
+    fn finish_restoring(&mut self, selected: Option<u64>, recovered: Option<u64>, prior_status: String) {
         self.docs.sort_by_key(|d| !d.pinned);
         let selected = selected.or(recovered).or_else(|| self.docs.first().map(|d| d.id));
         self.select_existing(selected);
@@ -159,6 +171,9 @@ impl State {
     }
 
     pub(super) fn before_tab_closed(&mut self, index: usize) {
+        if self.unavailable_tabs.is_empty() {
+            return;
+        }
         let Some(target) = tab_target(&self.docs[index]) else {
             return;
         };
@@ -260,7 +275,13 @@ impl State {
             .session
             .save(snapshot)
             .err()
-            .map(|err| format!("Open tabs may not be restored: {err}"));
+            .map(|err| {
+                if self.session.load_error().is_some() {
+                    err
+                } else {
+                    format!("Open tabs may not be restored: {err}")
+                }
+            });
         if self.session_warning != warning {
             if let Some(err) = &warning {
                 eprintln!("nomder: {err}");
@@ -411,7 +432,7 @@ impl Document {
     }
 }
 
-fn apply_tab(d: &mut Document, tab: &Tab) {
+pub(super) fn apply_tab(d: &mut Document, tab: &Tab) {
     d.pinned = tab.pinned;
     d.reading_position.session = tab.reading;
     if d.large.is_none() {
