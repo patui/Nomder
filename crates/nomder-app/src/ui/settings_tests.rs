@@ -170,7 +170,7 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
         let [cx, cy, cw, ch] = rect(&rt, "settings-content");
         let back = rect(&rt, "settings-back");
         let [bx, by, bw, bh] = back;
-        let [_, first_y, _, _] = rect(&rt, "settings-appearance");
+        let [first_x, first_y, first_w, _] = rect(&rt, "settings-appearance");
         assert!(rt.find_by_role("button", "Back to app").is_ok());
         assert!(rt.find("settings-footer").is_none());
         assert!(bx >= nx && bx <= nx + 12. && bx + bw <= nx + nw);
@@ -185,8 +185,13 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
         );
         if width < 640. {
             assert!(cy >= ny + nh);
+            assert!((bx - nx - 9.).abs() < 1. && (bw - (nw - 18.)).abs() < 1.);
         } else {
             assert!(cx >= nx + nw);
+            assert!(
+                (bx - first_x).abs() < 1. && (bw - first_w).abs() < 1.,
+                "Back must have the same horizontal bounds as a sidebar row"
+            );
         }
         let [x, _, w, _] = rect(&rt, "settings-editor-family");
         assert!(w > 60. && x >= cx && x + w <= cx + cw + 1.);
@@ -215,7 +220,11 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
             assert!(rt.find("settings-section-title").is_some());
             assert_eq!(rect(&rt, "settings-back"), back, "Back must not move with sections");
         }
-        rt.click("settings-back");
+        // Click the empty space near the right edge, not the label.
+        let (x, y) = (bx + bw - 10., by + bh / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
         settle(&mut rt);
         assert!(!rt.state.settings.is_open());
     }

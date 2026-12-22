@@ -43,6 +43,7 @@ static BACK_ARROW: Icon = Icon {
 fn back_button(k: &Kit, back: fn(&mut State, &mut Tx)) -> El {
     row()
         .key("settings-back")
+        .w_full()
         .label("Back to app")
         .help("Back to app (Esc)")
         .role("button")
@@ -132,7 +133,7 @@ pub(super) fn navigation(
         );
     }
     let nav = col().key("settings-navigation").fill(p.sidebar);
-    let back = row().w_full().child(back_button(k, back));
+    let back = back_button(k, back);
     if compact {
         nav.w_full().px(9.).py(6.).gap(4.).child(back).child(list)
     } else {
