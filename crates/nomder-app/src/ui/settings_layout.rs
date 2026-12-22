@@ -113,7 +113,10 @@ pub(super) fn navigation(
             })
             .hover(k.c.hover)
             .press(k.c.pressed)
-            .on_press(move |s: &mut State| s.settings.select(sec));
+            .on_press(move |s: &mut State| {
+                s.font_picker.dismiss();
+                s.settings.select(sec);
+            });
         if !compact {
             item = item.w_full().child(icon(glyph, 16.).color(if active {
                 k.c.info.fg

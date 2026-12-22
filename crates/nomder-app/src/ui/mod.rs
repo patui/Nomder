@@ -13,6 +13,8 @@ pub(crate) mod reading_position;
 mod recent;
 mod scroll_sync;
 pub(crate) mod settings;
+pub(crate) mod settings_font_picker;
+mod settings_font_sample;
 mod settings_layout;
 pub(crate) mod settings_route;
 #[cfg(test)]

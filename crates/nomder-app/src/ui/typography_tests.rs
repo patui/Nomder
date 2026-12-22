@@ -32,6 +32,14 @@ fn style(rt: &Runtime<State>, id: &str) -> ResolvedTextStyle {
         .unwrap_or_else(|| panic!("No text style for {id}"))
 }
 
+fn preview_sample_style(rt: &Runtime<State>) -> ResolvedTextStyle {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref() == Some("Field notes"))
+        .and_then(|e| e.text_style)
+        .expect("the rendered font sample must contain an actual styled heading")
+}
+
 #[test]
 fn shortcuts_resize_the_focused_pane_only_and_preserve_shell_style() {
     let mut rt = rt();
@@ -74,14 +82,34 @@ fn settings_apply_named_faces_and_persist_both_choices() {
     rt.state.appearance = Store::load(path.clone());
     settle(&mut rt);
     command(&mut rt, ',');
-    let input = |rt: &mut Runtime<State>, pane: &str, name: &str| {
-        rt.click(&format!("settings-{pane}-family"));
+    let select = |rt: &mut Runtime<State>, pane: &str, name: &str| {
+        let trigger = format!("settings-{pane}-family-value-trigger");
+        rt.update(|_, tx| tx.scroll_into_view(trigger.clone()));
+        settle(rt);
+        rt.click(&trigger);
+        settle(rt);
+        assert!(
+            rt.find("search").is_some(),
+            "the chooser search must be visible"
+        );
         key(rt, Key::Text(name.into()));
-        key(rt, Key::Enter);
+        settle(rt);
+        rt.click(&format!("settings-{pane}-family-option-{name}"));
         settle(rt);
     };
-    input(&mut rt, "editor", "DejaVu Serif");
-    input(&mut rt, "preview", "DejaVu Sans Mono");
+    select(&mut rt, "editor", "DejaVu Serif");
+    assert_eq!(
+        style(&rt, "settings-editor-sample-text").family.as_deref(),
+        Some("DejaVu Serif")
+    );
+    assert!(rt.state.appearance.current().preview_family.is_empty());
+    select(&mut rt, "preview", "DejaVu Sans Mono");
+    assert_eq!(
+        preview_sample_style(&rt).family.as_deref(),
+        Some("DejaVu Sans Mono")
+    );
+    rt.update(|_, tx| tx.scroll_into_view("settings-preview-larger"));
+    settle(&mut rt);
     rt.click("settings-preview-larger");
     settle(&mut rt);
     let saved = Store::load(path);
@@ -98,6 +126,63 @@ fn settings_apply_named_faces_and_persist_both_choices() {
     settle(&mut rt);
     assert_eq!(style(&rt, "input").family.as_deref(), Some("DejaVu Serif"));
     assert!(rt.state.active_doc().unwrap().edit.text.contains("中文"));
+}
+
+#[test]
+fn font_picker_escape_and_default_selection_preserve_settings_navigation() {
+    let f = Fixture::new();
+    let mut rt = rt();
+    rt.state.appearance = Store::load(f.0.join("font-default"));
+    let mut prefs = rt.state.appearance.current().clone();
+    prefs.editor_family = "Missing Test Font".into();
+    rt.state.appearance.apply(prefs).unwrap();
+    settle(&mut rt);
+    command(&mut rt, ',');
+    let trigger = "settings-editor-family-value-trigger";
+    rt.click(trigger);
+    settle(&mut rt);
+    assert!(rt.find("settings-editor-family-option-:default").is_some());
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.state.settings.is_open());
+    assert!(rt.find("search").is_none());
+    assert_eq!(
+        rt.state.appearance.current().editor_family,
+        "Missing Test Font"
+    );
+    rt.click(trigger);
+    settle(&mut rt);
+    rt.click("settings-editor-family-option-:default");
+    settle(&mut rt);
+    assert!(rt.state.appearance.current().editor_family.is_empty());
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(!rt.state.settings.is_open());
+}
+
+#[test]
+fn live_samples_follow_each_pane_size_without_changing_the_other() {
+    let f = Fixture::new();
+    let mut rt = rt();
+    rt.state.appearance = Store::load(f.0.join("sample-appearance"));
+    settle(&mut rt);
+    command(&mut rt, ',');
+    let editor = "settings-editor-sample-text";
+    let editor_before = style(&rt, editor);
+    let preview_before = preview_sample_style(&rt);
+    assert_eq!(editor_before.size, f32::from(EDITOR_DEFAULT));
+    rt.click("settings-editor-larger");
+    settle(&mut rt);
+    assert_eq!(style(&rt, editor).size, editor_before.size + 1.);
+    assert_eq!(preview_sample_style(&rt), preview_before);
+
+    rt.update(|_, tx| tx.scroll_into_view("settings-preview-larger"));
+    settle(&mut rt);
+    rt.click("settings-preview-larger");
+    settle(&mut rt);
+    assert_eq!(style(&rt, editor).size, editor_before.size + 1.);
+    assert!((preview_sample_style(&rt).size - preview_before.size * 1.1).abs() < 0.01);
+    assert_eq!(rt.state.appearance.current().preview_percent, 110);
 }
 
 #[test]

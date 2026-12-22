@@ -193,9 +193,9 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
                 "Back must have the same horizontal bounds as a sidebar row"
             );
         }
-        let [x, _, w, _] = rect(&rt, "settings-editor-family");
+        let [x, _, w, _] = rect(&rt, "settings-editor-family-value-trigger");
         assert!(w > 60. && x >= cx && x + w <= cx + cw + 1.);
-        let [px, _, pw, _] = rect(&rt, "settings-preview-family");
+        let [px, _, pw, _] = rect(&rt, "settings-preview-family-value-trigger");
         assert!((px - x).abs() < 1. && (pw - w).abs() < 1.);
         if width < 640. {
             let (hx, hy) = rt.find("settings-content").unwrap();
@@ -203,6 +203,8 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
             settle(&mut rt);
             assert!(rt.scroll_offset_f64("settings-content").unwrap().1 > 1.);
             assert_eq!(rect(&rt, "settings-back"), back, "Back must not scroll");
+            rt.update(|_, tx| tx.scroll_into_view("settings-preview-larger"));
+            settle(&mut rt);
             let [_, btn_y, _, bh] = rect(&rt, "settings-preview-larger");
             assert!(
                 btn_y >= cy && btn_y + bh <= cy + ch + 1.,
@@ -218,7 +220,11 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
             rt.click(section);
             settle(&mut rt);
             assert!(rt.find("settings-section-title").is_some());
-            assert_eq!(rect(&rt, "settings-back"), back, "Back must not move with sections");
+            assert_eq!(
+                rect(&rt, "settings-back"),
+                back,
+                "Back must not move with sections"
+            );
         }
         // Click the empty space near the right edge, not the label.
         let (x, y) = (bx + bw - 10., by + bh / 2.);

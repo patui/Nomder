@@ -1,11 +1,13 @@
 //! Scoped typography. Document sizing never changes the window's UI/DPI scale.
-use super::{controls::button, reading_position, settings, settings_layout as form};
+use super::{
+    controls::button, reading_position, settings, settings_font_picker, settings_layout as form,
+};
 use crate::workspace::{EditorReflow, Mode, State};
 use nomder_core::appearance::{
     EDITOR_DEFAULT, EDITOR_MAX, EDITOR_MIN, PREVIEW_DEFAULT, PREVIEW_MAX, PREVIEW_MIN, Preferences,
     family_name,
 };
-use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, row, text, text_input, tok::Family};
+use rune::{El, KeyEvent, TextStyle, Tx, row, text, tok::Family};
 use rune_kit::Kit;
 
 pub(super) fn font(name: &str, fallback: Family) -> Family {
@@ -86,14 +88,9 @@ fn apply(s: &mut State, next: Preferences) {
     };
 }
 
-fn font_apply(s: &mut State, target: Target) {
+pub(super) fn set_family(s: &mut State, target: Target, name: &str) {
     let mut next = s.appearance.current().clone();
-    let value = if target == Target::Editor {
-        &s.editor_family_input.text
-    } else {
-        &s.preview_family_input.text
-    };
-    let value = match family_name(value) {
+    let value = match family_name(name) {
         Ok(value) => value.to_owned(),
         Err(error) => {
             s.status = error;
@@ -163,65 +160,33 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     true
 }
 
-pub(super) fn open_inputs(s: &mut State) {
+pub(super) fn options(
+    mut body: El,
+    s: &State,
+    k: &Kit,
+    stacked: bool,
+    overlays: &mut Vec<El>,
+) -> El {
     let p = s.appearance.current();
-    s.editor_family_input = TextEdit::new(&p.editor_family);
-    s.preview_family_input = TextEdit::new(&p.preview_family);
-}
-
-pub(super) fn options(mut body: El, s: &State, k: &Kit, stacked: bool) -> El {
-    let p = s.appearance.current();
-    for (id, target, title, default, value, field) in [
+    for (id, target, title, value) in [
         (
             "editor",
             Target::Editor,
             "Editor",
-            "Default monospace",
             format!("{} pt", p.editor_size),
-            &s.editor_family_input,
         ),
         (
             "preview",
             Target::Preview,
             "Markdown preview",
-            "Default preview font",
             format!("{}%", p.preview_percent),
-            &s.preview_family_input,
         ),
     ] {
         let label = if target == Target::Editor {
-            "Editor font family"
+            "Editor font size"
         } else {
-            "Preview font family"
+            "Preview zoom"
         };
-        let font_input = text_input(field, k.ty.ui)
-            .key(format!("settings-{id}-family"))
-            .label(label)
-            .single_line()
-            .grow(1.)
-            .min_w(0.)
-            .h(30.)
-            .px(8.)
-            .py(5.)
-            .placeholder(default, k.c.text_muted)
-            .color(k.c.text_base)
-            .fill(k.c.bg_base)
-            .border(1., k.c.border_strong)
-            .radius(4.)
-            .on_edit(move |s: &mut State| {
-                if target == Target::Editor {
-                    &mut s.editor_family_input
-                } else {
-                    &mut s.preview_family_input
-                }
-            })
-            .on_input_key(move |s: &mut State, ev, _| {
-                if ev.key != Key::Enter {
-                    return false;
-                }
-                font_apply(s, target);
-                true
-            });
         let action = |suffix: &str, title: &str, direction: Step| {
             button(
                 format!("settings-{id}-{suffix}"),
@@ -236,18 +201,7 @@ pub(super) fn options(mut body: El, s: &State, k: &Kit, stacked: bool) -> El {
             .min_w(0.)
             .max_w(375.)
             .items_center()
-            .gap(7.)
-            .child(font_input)
-            .child(
-                button(
-                    format!("settings-{id}-font-apply"),
-                    "Apply",
-                    s.dark,
-                    move |s, _| font_apply(s, target),
-                )
-                .py(5.)
-                .border(1., k.c.border_base),
-            );
+            .child(settings_font_picker::field(s, k, target, overlays));
         let stepper = row()
             .items_center()
             .border(1., k.c.border_base)
@@ -288,7 +242,11 @@ pub(super) fn options(mut body: El, s: &State, k: &Kit, stacked: bool) -> El {
                 },
                 sizes,
                 stacked,
-            ));
+            ))
+            .child(match target {
+                Target::Editor => super::settings_font_sample::editor(s, k),
+                Target::Preview => super::settings_font_sample::preview(s, k),
+            });
     }
     let modifier = if cfg!(target_os = "macos") {
         "Cmd"
@@ -297,7 +255,7 @@ pub(super) fn options(mut body: El, s: &State, k: &Kit, stacked: bool) -> El {
     };
     body.child(settings::hint(
         k,
-        "Use an installed font name, or leave the field blank to use the default.",
+        "Search installed fonts or choose the default for each pane.",
     ))
     .child(settings::hint(
         k,

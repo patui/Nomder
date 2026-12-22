@@ -36,7 +36,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     if !s.settings.open(origin) {
         return;
     }
-    super::typography::open_inputs(s);
+    s.font_picker.dismiss();
     s.menu = false;
     s.tab_context = None;
     s.recent_menu = false;
@@ -44,6 +44,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 }
 
 fn back(s: &mut State, tx: &mut Tx) {
+    s.font_picker.dismiss();
     let current = s.active_doc().map(|d| d.id);
     match s.settings.leave(current) {
         Some(Focus::Find) if s.find_open => tx.focus("find", false),
@@ -64,6 +65,7 @@ fn has_child(s: &State) -> bool {
 
 pub(crate) fn open_files(s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx) {
     if s.settings.is_open() {
+        s.font_picker.dismiss();
         s.settings.leave(None);
         #[cfg(any(target_os = "windows", test))]
         {
@@ -77,6 +79,9 @@ pub(crate) fn open_files(s: &mut State, files: &[std::path::PathBuf], tx: &mut T
 // None routes to workspace commands. Some(false) lets Rune handle a settings widget
 // (Tab/Space/Enter, etc.) without falling through to document commands.
 pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+    if s.settings.is_open() && super::settings_font_picker::dismiss_on_escape(s, ev, tx) {
+        return Some(true);
+    }
     let blocked =
         s.pending_close.is_some() || s.viewing_image.is_some() || s.viewing_diagram.is_some();
     match key_action(
@@ -169,9 +174,10 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
     let stacked = width < 520.;
     let section = s.settings.section;
     let nav = form::navigation(s, k, p, compact, back);
+    let mut overlays = Vec::new();
     let mut content = col().w_full().max_w(638.).min_w(0.).gap(7.);
     content = match section {
-        Section::Appearance => appearance(content, s, k, stacked),
+        Section::Appearance => appearance(content, s, k, stacked, &mut overlays),
         Section::Editing => editing(content, s, k),
         Section::Images => images(content, s, k),
         Section::System => system(content, s, k),
@@ -216,15 +222,13 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
         .child(window::titlebar(s, cx, p))
         .child(el().w_full().h(1.).fill(p.divider))
         .child(panes.w_full().grow(1.).min_h(0.));
-    #[allow(unused_mut)]
-    let mut overlays = Vec::new();
     #[cfg(any(target_os = "windows", test))]
     super::file_associations::dialog(s, k, &mut overlays);
     let root = root.on_drop_files(|s: &mut State, files, tx| open_files(s, files, tx));
     rune_kit::root(root, overlays)
 }
 
-fn appearance(body: El, s: &State, k: &Kit, stacked: bool) -> El {
+fn appearance(body: El, s: &State, k: &Kit, stacked: bool, overlays: &mut Vec<El>) -> El {
     let theme = form::segments(k)
         .child(choice("settings-light", "Light", !s.dark, s, k, |s, _| {
             s.dark = false
@@ -254,7 +258,7 @@ fn appearance(body: El, s: &State, k: &Kit, stacked: bool) -> El {
         .child(form::group(k, "Display"))
         .child(form::field(k, "Interface theme", theme, stacked))
         .child(form::field(k, "Preview style", previews, stacked));
-    super::typography::options(body, s, k, stacked)
+    super::typography::options(body, s, k, stacked, overlays)
 }
 fn editing(body: El, s: &State, k: &Kit) -> El {
     let saving = if s.autosave {
