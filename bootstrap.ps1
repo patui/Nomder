@@ -54,7 +54,7 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
         $upgrade = Join-Path $PSScriptRoot 'patches/rune-verified-preview-find-dialect-upgrade.patch'
     } elseif ($piece -ceq 'rune-adaptive-tables.patch' -and
               $path -ceq 'crates/rune-kit-core/src/markdown/cache.rs' -and
-              $blob -ceq +known+) {
+              $blob -ceq '36e39d41162f39444d9cfe21074cb83cb8313bdb') {
         $expected += " M $path"
         $pending += $piece
         $tableUpgrade = Join-Path $PSScriptRoot 'patches/rune-adaptive-tables-upgrade.patch'
