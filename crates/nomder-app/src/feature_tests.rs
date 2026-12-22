@@ -2167,20 +2167,29 @@ fn preview_image_click_opens_cached_pixels_without_a_new_request() {
 }
 
 fn wait_for_preview_images(rt: &mut rune::Runtime<State>, count: usize) {
-    for _ in 0..40 {
+    // Virtual frames do not schedule the real local image decode worker.
+    // Use the same bounded wall-clock deadline as the single SVG test.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
         settle(rt);
         let ready = rt
             .state
             .image_handles
             .borrow()
             .values()
-            .filter(|image| image.is_ready())
+            .filter(|image| {
+                if let Some(error) = image.error() {
+                    panic!("local fixture image decode failed: {error}");
+                }
+                image.is_ready() && image.size().is_some_and(|[w, h]| w > 0 && h > 0)
+            })
             .count();
         if ready >= count {
             return;
         }
+        assert!(std::time::Instant::now() < deadline, "preview images did not decode");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    panic!("preview images did not decode");
 }
 
 fn click_preview_image(rt: &mut rune::Runtime<State>, index: usize) {

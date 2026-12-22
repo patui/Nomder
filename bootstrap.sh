@@ -34,6 +34,7 @@ ready=""
 pending=""
 upgrade=""
 table_upgrade=""
+static_window_upgrade=""
 targets=()
 patched_blobs=()
 entries=0
@@ -58,6 +59,14 @@ entries=0
       expected="${expected} M $path"$'\n'
       pending="${pending}$piece"$'\n'
       table_upgrade="$PWD/patches/rune-adaptive-tables-upgrade.patch"
+    elif [[ "$piece" == rune-adaptive-tables.patch &&
+            "$path" == crates/rune-kit-core/src/markdown.rs &&
+            "$blob" == 702bedd671c2f104b6c6be111a585c3beac8bcb6 &&
+            "$patched" == 89469af1aa3a2b68c401f8568ea7da417df2c353 ]]; then
+      # Upgrade only the exact released V6 renderer. Keep other adaptive-table blobs unchanged.
+      expected="${expected} M $path"$'\n'
+      ready="${ready}$piece"$'\n'
+      static_window_upgrade="$PWD/patches/rune-adaptive-tables-phase-b-upgrade.patch"
     else
       case "$blob" in
         "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
@@ -92,6 +101,9 @@ if [[ -n "$pending" ]]; then
 fi
 if [[ -n "$upgrade" ]]; then
   patches+=("$upgrade")
+fi
+if [[ -n "$static_window_upgrade" ]]; then
+  patches+=("$static_window_upgrade")
 fi
 if [[ "${#patches[@]}" -gt 0 ]]; then
   rune apply --check --ignore-space-change --whitespace=error "${patches[@]}"

@@ -1,0 +1,568 @@
+diff --git a/crates/rune-kit-core/src/markdown/render.rs b/crates/rune-kit-core/src/markdown/render.rs
+--- a/crates/rune-kit-core/src/markdown/render.rs
++++ b/crates/rune-kit-core/src/markdown/render.rs
+@@ -10,6 +10,7 @@
+ mod source_copy;
+ 
+ pub(crate) use blocks::WINDOW_BLOCKS_MIN;
++pub(super) use blocks::StaticWindowShape;
+ #[cfg(test)]
+ pub(in crate::markdown) use blocks::{estimate_top_block_height, style_estimates_digest};
+ pub(super) use chunks::{ChunkIndex, GROUP_BLOCKS, LEAF_SIZE};
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks.rs b/crates/rune-kit-core/src/markdown/render/blocks.rs
+--- a/crates/rune-kit-core/src/markdown/render/blocks.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks.rs
+@@ -14,6 +14,7 @@
+ #[cfg(test)]
+ pub(in crate::markdown) use estimate::{estimate_top_block_height, style_estimates_digest};
+ pub(crate) use window::WINDOW_BLOCKS_MIN;
++pub(in crate::markdown) use window::StaticWindowShape;
+ 
+ impl Renderer<'_> {
+     /// `blocks` in a column, spaced by their collapsed margins. A heading's bottom margin alone
+@@ -30,7 +31,7 @@
+         top_level: bool,
+         dirs: &bidi::Dirs,
+     ) -> El {
+-        self.blocks_with_chunks(blocks, pre, None, maps, &[], keys, top_level, dirs, None)
++        self.blocks_with_chunks(blocks, pre, None, maps, &[], keys, top_level, dirs, None, None)
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+@@ -45,9 +46,10 @@
+         top_level: bool,
+         dirs: &bidi::Dirs,
+         copy_src: Option<Rc<CopySourceOwner>>,
++        shared_shape: Option<StaticWindowShape>,
+     ) -> El {
+         if top_level && self.windowed && blocks.len() > WINDOW_BLOCKS_MIN {
+-            return self.windowed_top_level_blocks(blocks, pre, chunks, maps, starts, keys, copy_src);
++            return self.windowed_top_level_blocks(blocks, pre, chunks, maps, starts, keys, copy_src, shared_shape);
+         }
+         if top_level
+             && keys.is_empty()
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks/window.rs b/crates/rune-kit-core/src/markdown/render/blocks/window.rs
+--- a/crates/rune-kit-core/src/markdown/render/blocks/window.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks/window.rs
+@@ -86,10 +86,51 @@
+     values: Vec<f32>,
+ }
+ 
+-/// Immutable per-block snapshot shared across commits inside [`MirroredBlocks`].
++/// The exact prepared immutable AST and source map, retained once per static window plan.
++pub(in crate::markdown) struct StaticWindowShape {
++    blocks: Rc<Vec<Block>>,
++    maps: Rc<Vec<BlockMap>>,
++}
++
++impl StaticWindowShape {
++    pub(in crate::markdown) fn new(blocks: &Rc<Vec<Block>>, maps: &Rc<Vec<BlockMap>>) -> Self {
++        Self { blocks: Rc::clone(blocks), maps: Rc::clone(maps) }
++    }
++
++    fn same_backing(&self, other: &Self) -> bool {
++        Rc::ptr_eq(&self.blocks, &other.blocks) && Rc::ptr_eq(&self.maps, &other.maps)
++    }
++
++    fn matches_render_input(&self, blocks: &[Block], maps: &[BlockMap]) -> bool {
++        std::ptr::eq(self.blocks.as_slice(), blocks) && std::ptr::eq(self.maps.as_slice(), maps)
++    }
++}
++
++struct OwnedMirroredBlock {
++    info: MirroredBlock,
++    block: Block,
++    map: BlockMap,
++}
++
++/// Each row still uses just one Rc allocation. Static rows do not carry even the inline
++/// storage space of a Block/BlockMap pair; streaming/unkeyed rows retain the old owned shape.
++#[derive(Clone)]
++enum WindowRow {
++    Shared(Rc<MirroredBlock>),
++    Owned(Rc<OwnedMirroredBlock>),
++}
++
++impl AsRef<MirroredBlock> for WindowRow {
++    fn as_ref(&self) -> &MirroredBlock {
++        match self {
++            Self::Shared(info) => info,
++            Self::Owned(row) => &row.info,
++        }
++    }
++}
++
++/// Immutable per-block layout/source metadata shared across commits.
+ pub(super) struct MirroredBlock {
+-    pub(super) block: Block,
+-    pub(super) map: BlockMap,
+     pre: Option<Rc<memo::PreBlock>>,
+     key: Rc<str>,
+     pub(super) start: usize,
+@@ -117,7 +158,7 @@
+         (src_at, src_n): (usize, usize), (diff_at, diff_n): (usize, usize), (task_at, task_n): (usize, usize),
+         all_sources: &[Source], all_tasks: &[Option<(TaskState, usize)>],
+         empty_sources: &Rc<Vec<Source>>, empty_tasks: &Rc<Vec<Option<(TaskState, usize)>>>,
+-        streaming: bool,
++        streaming: bool, share_shape: bool,
+     ) -> Self {
+         let local_sources = all_sources.get(src_at..src_at.saturating_add(src_n)).unwrap_or(&[]);
+         let local_tasks = all_tasks.get(task_at..task_at.saturating_add(task_n)).unwrap_or(&[]);
+@@ -131,7 +172,14 @@
+         let skipped_empty_code = streaming
+             && matches!(b, Block::Code(c) if c.is_empty())
+             && local_sources.first().is_some_and(|s| s.open && s.len == 0);
+-        let heap_bytes = size_of::<Self>()
++        // Charge the window plan for everything it can keep alive after the parser cache
++        // evicts. In static mode this is a conservative budget, not unique live process bytes.
++        let row_charge = if share_shape {
++            size_of::<Self>() + size_of::<Block>() + size_of::<BlockMap>()
++        } else {
++            size_of::<OwnedMirroredBlock>()
++        };
++        let heap_bytes = row_charge
+             + cache::block_heap_bytes(b)
+             + cache::block_map_heap_bytes(map)
+             + local_sources.iter().map(cache::source_heap_bytes).sum::<usize>()
+@@ -139,7 +187,7 @@
+             + size_of_val(local_tasks)
+             + key.len();
+         Self {
+-            block: b.clone(), map: map.clone(), pre: retain_pre.then(|| pre.cloned()).flatten(),
++            pre: retain_pre.then(|| pre.cloned()).flatten(),
+             key, start, inherited_dir, src_at, src_n, diff_at, diff_n, task_at, task_n,
+             sources, tasks, pre_digest, sources_digest, tasks_digest, skipped_empty_code, heap_bytes,
+         }
+@@ -168,7 +216,7 @@
+ 
+ #[derive(Clone)]
+ struct MirroredChunk {
+-    blocks: Rc<[Rc<MirroredBlock>]>,
++    blocks: Rc<[WindowRow]>,
+     leaf_digest: Option<(u64, u64)>,
+     /// Rolling 128-bit digest of `chunks[0..=c].leaf_digest` matching `ChunkIndex::leaf_prefix_hash`.
+     prefix_leaf_hash: Option<(u64, u64)>,
+@@ -184,8 +232,9 @@
+ /// `Parsed`'s strong counts stay `1` and streaming block appends mutate `Parsed` in place with
+ /// zero full-document clones.
+ pub(super) struct MirroredBlocks {
++    shared_shape: Option<StaticWindowShape>,
+     chunks: Vec<MirroredChunk>,
+-    tail: Vec<Rc<MirroredBlock>>,
++    tail: Vec<WindowRow>,
+     pub(super) len: usize,
+     settled_blocks: usize,
+     has_custom_keys: bool,
+@@ -205,12 +254,37 @@
+ 
+ impl MirroredBlocks {
+     #[inline]
+-    pub(super) fn block(&self, i: usize) -> Option<&MirroredBlock> {
++    fn row(&self, i: usize) -> Option<&WindowRow> {
+         let chunk_blocks = self.chunks.len() * MIRROR_CHUNK;
+         if i < chunk_blocks {
+-            Some(self.chunks[i / MIRROR_CHUNK].blocks[i % MIRROR_CHUNK].as_ref())
++            Some(&self.chunks[i / MIRROR_CHUNK].blocks[i % MIRROR_CHUNK])
+         } else {
+-            self.tail.get(i - chunk_blocks).map(Rc::as_ref)
++            self.tail.get(i - chunk_blocks)
++        }
++    }
++
++    #[inline]
++    pub(super) fn block(&self, i: usize) -> Option<&MirroredBlock> {
++        self.row(i).map(AsRef::as_ref)
++    }
++
++    #[inline]
++    pub(super) fn shape(&self, i: usize) -> (&Block, &BlockMap) {
++        match self.row(i).expect("window plan row index must exist") {
++            WindowRow::Shared(_) => {
++                let shape = self.shared_shape.as_ref().expect("static row belongs to an immutable shape");
++                (&shape.blocks[i], shape.maps.get(i).unwrap_or(&BlockMap::None))
++            }
++            WindowRow::Owned(row) => (&row.block, &row.map),
++        }
++    }
++
++    #[inline]
++    fn may_reuse_rows(&self, next: Option<&StaticWindowShape>) -> bool {
++        match (self.shared_shape.as_ref(), next) {
++            (None, None) => true,
++            (Some(old), Some(next)) => old.same_backing(next),
++            _ => false,
+         }
+     }
+ 
+@@ -219,18 +293,18 @@
+         while cur > 0 {
+             cur -= 1;
+             if let Some(blk) = self.block(cur) && !blk.skipped_empty_code {
+-                return Some((cur, &blk.block));
++                return Some((cur, self.shape(cur).0));
+             }
+         }
+         None
+     }
+ 
+     pub(super) fn first_selectable_block(&self, cfg: &Markdown) -> Option<usize> {
+-        (0..self.len).find(|&i| self.block(i).is_some_and(|b| block_has_selectable_text(b, cfg)))
++        (0..self.len).find(|&i| self.block(i).is_some_and(|b| block_has_selectable_text(b, self.shape(i).0, cfg)))
+     }
+ 
+     pub(super) fn last_selectable_block(&self, cfg: &Markdown) -> Option<usize> {
+-        (0..self.len).rev().find(|&i| self.block(i).is_some_and(|b| block_has_selectable_text(b, cfg)))
++        (0..self.len).rev().find(|&i| self.block(i).is_some_and(|b| block_has_selectable_text(b, self.shape(i).0, cfg)))
+     }
+ }
+ 
+@@ -284,7 +358,7 @@
+ 
+ fn freeze_tail_chunk(
+     out_chunks: &mut Vec<MirroredChunk>,
+-    tail: &mut Vec<Rc<MirroredBlock>>,
++    tail: &mut Vec<WindowRow>,
+     tail_bytes: &mut usize,
+     settled_blocks: usize,
+     leaves: &[super::super::chunks::ChunkSummary],
+@@ -294,8 +368,8 @@
+     }
+     let frozen = std::mem::replace(tail, Vec::with_capacity(MIRROR_CHUNK));
+     let chunk_idx = out_chunks.len();
+-    let first_start = frozen.first().map_or(0, |b| b.start);
+-    let last_start = frozen.last().map_or(0, |b| b.start);
++    let first_start = frozen.first().map_or(0, |b| b.as_ref().start);
++    let last_start = frozen.last().map_or(0, |b| b.as_ref().start);
+     let cbytes = *tail_bytes;
+     *tail_bytes = 0;
+     let prev_prefix_bytes = out_chunks.last().map_or(0, |c| c.prefix_bytes);
+@@ -329,7 +403,10 @@
+     slot_key: Option<(u64, u64)>, blocks: &[Block], pre: Option<&[Rc<memo::PreBlock>]>,
+     chunks: Option<&ChunkIndex>, sources: &[Source], tasks: &[Option<(TaskState, usize)>],
+     starts: &[usize], maps: &[BlockMap], keys: &[String], streaming: bool,
++    shared_shape: Option<StaticWindowShape>,
+ ) -> Rc<MirroredBlocks> {
++    // A stale/synthetic caller cannot swap in a different backing, even in release builds.
++    let shared_shape = shared_shape.filter(|shape| !streaming && shape.matches_render_input(blocks, maps));
+     const EMPTY_MAP: &BlockMap = &BlockMap::None;
+     let has_custom_keys = !keys.is_empty();
+     let custom_names = if has_custom_keys { rendered_keys(blocks.len(), keys) } else { Vec::new() };
+@@ -343,7 +420,10 @@
+ 
+     let mut reuse_count = 0usize;
+     let mut keys_unchanged = false;
+-    if let Some(p) = &prev {
++    // A new static backing (including a same-length revision with different source
++    // offsets) rebuilds all row metadata; only the owned streaming path reuses prefixes
++    // across generations. Reuse of the same backing still verifies keys/metadata below.
++    if let Some(p) = &prev && p.may_reuse_rows(shared_shape.as_ref()) {
+         let common = p.len.min(blocks.len());
+         let mut cursor_i = 0usize;
+ 
+@@ -439,7 +519,7 @@
+             } else {
+                 p.tail[..tail_keep.min(p.tail.len())].to_vec()
+             };
+-            let tbytes = kept_tail.iter().map(|b| size_of::<Rc<MirroredBlock>>() + b.heap_bytes).sum();
++            let tbytes = kept_tail.iter().map(|b| size_of::<WindowRow>() + b.as_ref().heap_bytes).sum();
+             let next_est = if full_prev_unchanged {
+                 Rc::clone(&p.est_cache)
+             } else {
+@@ -491,25 +571,35 @@
+         let retain_pre = i < settled_blocks
+             || !streaming
+             || matches!(b, Block::Table(t) if t.rows.len() > WINDOW_TABLE_MIN_ROWS);
+-        let blk = Rc::new(MirroredBlock::from_block(
++        let info = MirroredBlock::from_block(
+             b, m, pb, retain_pre, key, st, prev_dir,
+             (src_at, src_n), (diff_at, diff_n), (task_at, task_n),
+-            sources, tasks, &empty_sources, &empty_tasks, streaming,
+-        ));
++            sources, tasks, &empty_sources, &empty_tasks, streaming, shared_shape.is_some(),
++        );
+         src_at += src_n;
+         diff_at += diff_n;
+         task_at += task_n;
+-        prev_dir = blk.inherited_dir;
+-        tail_bytes += size_of::<Rc<MirroredBlock>>() + blk.heap_bytes;
+-        tail.push(blk);
++        prev_dir = info.inherited_dir;
++        tail_bytes += size_of::<WindowRow>() + info.heap_bytes;
++        tail.push(if shared_shape.is_some() {
++            WindowRow::Shared(Rc::new(info))
++        } else {
++            WindowRow::Owned(Rc::new(OwnedMirroredBlock { info, block: b.clone(), map: m.clone() }))
++        });
+         freeze_tail_chunk(&mut out_chunks, &mut tail, &mut tail_bytes, settled_blocks, leaves);
+     }
+ 
++    // Per-row accounting covers the populated values; charge retained spare vector capacity.
++    let backing_slack = shared_shape.as_ref().map_or(0, |shape| {
++        shape.blocks.capacity().saturating_sub(blocks.len()) * size_of::<Block>()
++            + shape.maps.capacity().saturating_sub(blocks.len()) * size_of::<BlockMap>()
++    });
+     let heap_bytes = size_of::<MirroredBlocks>()
+         + out_chunks.last().map_or(0, |c| c.prefix_bytes)
+-        + tail_bytes;
++        + tail_bytes + backing_slack;
+ 
+     let mirrored = Rc::new(MirroredBlocks {
++        shared_shape,
+         chunks: out_chunks, tail, len: blocks.len(), settled_blocks, has_custom_keys, streaming,
+         prefix_epoch, est_epoch, doc_edit_epoch, est_cache, heap_bytes,
+     });
+@@ -578,8 +668,9 @@
+             }
+         }
+         let prev = self.blocks.prev_non_skipped(i);
+-        let top = if blk.skipped_empty_code { 0.0 } else { top_level_margin_top(&blk.block, i, prev, &self.style) };
+-        let h = estimate_top_block_height(&blk.block, &blk.map, top, blk.skipped_empty_code, &self.cfg, &self.style);
++        let (block, map) = self.blocks.shape(i);
++        let top = if blk.skipped_empty_code { 0.0 } else { top_level_margin_top(block, i, prev, &self.style) };
++        let h = estimate_top_block_height(block, map, top, blk.skipped_empty_code, &self.cfg, &self.style);
+         let mut cache = self.blocks.est_cache.borrow_mut();
+         if cache.style_ver != self.style_est_ver {
+             cache.values.clear();
+@@ -598,11 +689,12 @@
+             return el().w_full().h(0.0);
+         }
+         let prev = self.blocks.prev_non_skipped(i);
+-        let top = top_level_margin_top(&blk.block, i, prev, &self.style);
++        let (block, map) = self.blocks.shape(i);
++        let top = top_level_margin_top(block, i, prev, &self.style);
+         let r = self.renderer_for(blk, i);
+         let dirs = bidi::Dirs::default();
+         memo::with_renderer(&r, || {
+-            let (b, map, pb) = (&blk.block, &blk.map, blk.pre.as_deref());
++            let (b, pb) = (block, blk.pre.as_deref());
+             let prose = !matches!(b, Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } | Block::Rule);
+             let cap_prose = is_prose_block(b) || (r.s.prose_center && !matches!(b, Block::Table(_)));
+             let dir = prose.then(|| blk.inherited_dir.or(r.tentative)).flatten();
+@@ -669,10 +761,11 @@
+     fn build_block_with_trailing(&self, i: usize, gap: f32, trailing_child: El) -> El {
+         let Some(blk) = self.blocks.block(i) else { return el() };
+         let prev = self.blocks.prev_non_skipped(i);
+-        let top = top_level_margin_top(&blk.block, i, prev, &self.style);
++        let (block, map) = self.blocks.shape(i);
++        let top = top_level_margin_top(block, i, prev, &self.style);
+         let r = self.renderer_for(blk, i);
+         memo::with_renderer(&r, || {
+-            let (b, map, pb) = (&blk.block, &blk.map, blk.pre.as_deref());
++            let (b, pb) = (block, blk.pre.as_deref());
+             let cap_prose = is_prose_block(b) || r.s.prose_center;
+             let dir = blk.inherited_dir.or(r.tentative);
+             let prose_width = r.s.prose_width.filter(|_| cap_prose);
+@@ -691,6 +784,7 @@
+     pub(super) fn windowed_top_level_blocks(
+         &self, blocks: &[Block], pre: Option<&[Rc<memo::PreBlock>]>, chunks: Option<&ChunkIndex>,
+         maps: &[BlockMap], starts: &[usize], keys: &[String], copy_src: Option<Rc<CopySourceOwner>>,
++        shared_shape: Option<StaticWindowShape>,
+     ) -> El {
+         let slot_key = (rune::current_runtime_id() != 0).then(|| {
+             let mut h = memo::PairHasher::new();
+@@ -698,7 +792,7 @@
+             h.finish128()
+         });
+         let mirrored = sync_mirrored_blocks(
+-            slot_key, blocks, pre, chunks, &self.sources, &self.tasks, starts, maps, keys, self.streaming,
++            slot_key, blocks, pre, chunks, &self.sources, &self.tasks, starts, maps, keys, self.streaming, shared_shape,
+         );
+         let trailing_para = if mirrored.len > 0
+             && !self.streaming
+@@ -779,4 +873,152 @@
+         }
+         self.append_unattached_trailing(wrapper, blocks)
+     }
+-}
+\ No newline at end of file
++}
++
++#[cfg(test)]
++mod shared_window_shape_tests {
++    use super::*;
++    use crate::markdown::parser::SpanMap;
++
++    fn fixture(content: &str, shift: usize) -> (Rc<Vec<Block>>, Rc<Vec<BlockMap>>) {
++        let ast = Rc::new(vec![Block::Para(crate::markdown::Inline { text: content.into(), ..Default::default() }); 65]);
++        let maps = Rc::new((0..ast.len()).map(|i| {
++            let mut map = SpanMap::default();
++            map.push(shift+i*16..shift+i*16+content.len(), 0..content.len());
++            BlockMap::Inline(map)
++        }).collect());
++        (ast, maps)
++    }
++
++    fn plan(
++        ast: &Rc<Vec<Block>>, maps: &Rc<Vec<BlockMap>>, streaming: bool, shape: Option<StaticWindowShape>,
++    ) -> Rc<MirroredBlocks> {
++        sync_mirrored_blocks(None, ast, None, None, &[], &[], &[], maps, &[], streaming, shape)
++    }
++
++    #[test]
++    fn static_window_points_to_exact_immutable_shape_in_frozen_chunks_and_tail() {
++        let (ast, maps) = fixture("abc边🙂", 7);
++        let p = plan(&ast, &maps, false, Some(StaticWindowShape::new(&ast, &maps)));
++        assert!(p.shared_shape.is_some());
++        assert_eq!(Rc::strong_count(&ast), 2);
++        assert_eq!(Rc::strong_count(&maps), 2);
++        for i in [0, 31, 32, 63, 64] {
++            assert!(matches!(p.row(i), Some(WindowRow::Shared(_))));
++            let (block, map) = p.shape(i);
++            assert!(std::ptr::eq(block, &ast[i]));
++            assert!(std::ptr::eq(map, &maps[i]));
++        }
++        assert!(p.row(65).is_none());
++        drop(p);
++        assert_eq!(Rc::strong_count(&ast), 1);
++        assert_eq!(Rc::strong_count(&maps), 1);
++    }
++
++    #[test]
++    fn same_visible_text_new_map_is_not_the_previous_static_backing() {
++        let (ast, old_maps) = fixture("abc🙂", 7);
++        let (_, new_maps) = fixture("abc🙂", 17);
++        let p = plan(&ast, &old_maps, false, Some(StaticWindowShape::new(&ast, &old_maps)));
++        let next = StaticWindowShape::new(&ast, &new_maps);
++        assert!(!p.may_reuse_rows(Some(&next)));
++        assert!(p.may_reuse_rows(Some(&StaticWindowShape::new(&ast, &old_maps))));
++        let fresh = plan(&ast, &new_maps, false, Some(next));
++        assert!(!std::ptr::eq(fresh.shape(32).1, p.shape(32).1));
++        assert_ne!(fresh.shape(32).1, p.shape(32).1);
++        assert!(std::ptr::eq(fresh.shape(32).1, &new_maps[32]));
++        assert_eq!(Rc::strong_count(&old_maps), 2); // no accidental new hold
++    }
++
++    #[test]
++    fn mismatched_shape_and_streaming_keep_the_owned_copy_path() {
++        let (actual, actual_maps) = fixture("one字", 0);
++        let (other, other_maps) = fixture("two字", 0);
++        let mismatch = plan(&actual, &actual_maps, false, Some(StaticWindowShape::new(&other, &other_maps)));
++        let streaming = plan(&actual, &actual_maps, true, Some(StaticWindowShape::new(&actual, &actual_maps)));
++        for p in [mismatch, streaming] {
++            assert!(matches!(p.row(32), Some(WindowRow::Owned(_))));
++            assert!(p.shared_shape.is_none());
++            assert_eq!(p.shape(32).0, &actual[32]);
++            assert_eq!(p.shape(32).1, &actual_maps[32]);
++            assert!(!std::ptr::eq(p.shape(32).0, &actual[32]));
++            assert_eq!(Rc::strong_count(&actual), 1);
++            assert_eq!(Rc::strong_count(&actual_maps), 1);
++        }
++    }
++
++    fn accept_rich_revision_fixture() -> String {
++        let mut doc = String::from("# Shared preview fixture\n\n");
++        for i in 0..68 {
++            if i == 34 {
++                doc.push_str("| Name | Metric |\n| --- | --- |\n");
++                for j in 0..48 { doc.push_str(&format!("| nested-{j:02} | 表格🙂 {j:02} |\n")); }
++                doc.push('\n');
++            } else if i==60 {
++                doc.push_str("REVISION-A [visible token](https://example.invalid/one) and **中文🙂**.\n\n");
++            } else {
++                doc.push_str(&format!("Paragraph {i:02} with **styled** content and `code`.\n\n"));
++            }
++        }
++        doc
++    }
++
++    #[test]
++    fn keyed_static_shared_copy_and_same_size_remount_match_unkeyed_rich_window() {
++        use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, ScrollSpec};
++        struct View {
++            source: String, epoch: u64, keyed: bool, raw: bool,
++        }
++        fn render(view: &View, _: &mut Cx<View>) -> El {
++            let mut md = Markdown::new(view.source.as_str())
++                .key("same-static-pane").selectable(true).copy_source(view.raw).windowed(true);
++            if view.keyed {
++                md = md.stream_key(crate::markdown::StreamSourceKey::new(197, view.epoch, view.source.len()));
++            }
++            col().key("test-scroll").size(400.0, 180.0)
++                .scroll(ScrollSpec { stick_bottom: false })
++                .child(md.render(&MarkdownStyle::neutral(false).text_width(400.0)))
++        }
++        fn settle(rt: &mut Runtime<View>) {
++            rt.frame(0.0);
++            for _ in 0..120 {
++                if !rt.frame(1.0 / 60.0) { break; }
++            }
++        }
++        fn read_copy(rt: &mut Runtime<View>) -> String {
++            let clipboard = rune::clipboard::memory();
++            rt.use_clipboard(&clipboard);
++            rt.update(|_, tx| tx.select_all_text("same-static-pane"));
++            rt.frame(1.0 / 60.0);
++            rt.key(KeyEvent { key: Key::Command('c'), mods: Mods::CMD });
++            rt.frame(1.0 / 60.0);
++            clipboard.text().expect("virtual selection copy").to_string()
++        }
++
++        let initial = accept_rich_revision_fixture();
++        let fresh = initial.replace("REVISION-A", "REVISION-B").replace("/one)", "/two)");
++        assert_eq!(initial.len(), fresh.len());
++        // Both existing clipboard modes resolve the same keys and source byte offsets.
++        for raw in [false,true] {
++            let mut shared = Runtime::new(View { source: initial.clone(), epoch: 1, keyed:true, raw },
++                render, (400.0,180.0), Env::new(false,1.0));
++            settle(&mut shared);
++            let first = read_copy(&mut shared);
++            assert!(first.contains("REVISION-A") && first.contains("nested-47"));
++            shared.update(|state,_| { state.source = fresh.clone(); state.epoch += 1; });
++            settle(&mut shared);
++            let second = read_copy(&mut shared);
++            assert!(second.contains("REVISION-B") && second.contains("nested-47"));
++            assert!(!second.contains("REVISION-A"));
++            if raw {
++                assert!(first.contains("example.invalid/one") && second.contains("example.invalid/two"));
++            } else {
++                assert!(!second.contains("example.invalid/two") && second.contains("visible token"));
++            }
++            let mut owned = Runtime::new(View { source: fresh.clone(), epoch: 2, keyed:false, raw },
++                render, (400.0,180.0), Env::new(false,1.0));
++            settle(&mut owned);
++            assert_eq!(second, read_copy(&mut owned));
++        }
++    }
++}
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks/copy.rs b/crates/rune-kit-core/src/markdown/render/blocks/copy.rs
+--- a/crates/rune-kit-core/src/markdown/render/blocks/copy.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks/copy.rs
+@@ -13,8 +13,8 @@
+ 
+ const MAX_ENDPOINT_DEPTH: usize = 64;
+ 
+-pub(super) fn block_has_selectable_text(blk: &MirroredBlock, cfg: &Markdown) -> bool {
+-    !blk.skipped_empty_code && ast_has_selectable_text(&blk.block, cfg)
++pub(super) fn block_has_selectable_text(blk: &MirroredBlock, block: &Block, cfg: &Markdown) -> bool {
++    !blk.skipped_empty_code && ast_has_selectable_text(block, cfg)
+ }
+ 
+ fn ast_has_selectable_text(root: &Block, cfg: &Markdown) -> bool {
+@@ -93,21 +93,24 @@
+     let start_blk = blocks.block(s_idx)?;
+     if !start_blk.skipped_empty_code {
+         let ctx = EndpointCtx { tasks: &start_blk.tasks, cfg, style };
++        let (block, map) = blocks.shape(s_idx);
+         ctx.append_start(
+-            &start_blk.block, &start_blk.map, 0, 0, 0, None, s.child_path(), s.byte_offset(), 0, &mut pieces,
++            block, map, 0, 0, 0, None, s.child_path(), s.byte_offset(), 0, &mut pieces,
+         )?;
+     }
+     for i in (s_idx + 1)..e_idx {
+         let blk = blocks.block(i)?;
+         if !blk.skipped_empty_code {
+-            plain::append_block_pieces(&blk.block, &blk.map, &blk.tasks, cfg, &mut pieces);
++            let (block, map) = blocks.shape(i);
++            plain::append_block_pieces(block, map, &blk.tasks, cfg, &mut pieces);
+         }
+     }
+     let end_blk = blocks.block(e_idx)?;
+     if !end_blk.skipped_empty_code {
+         let ctx = EndpointCtx { tasks: &end_blk.tasks, cfg, style };
++        let (block, map) = blocks.shape(e_idx);
+         ctx.append_end(
+-            &end_blk.block, &end_blk.map, 0, 0, 0, None, e.child_path(), e.byte_offset(), 0, &mut pieces,
++            block, map, 0, 0, 0, None, e.child_path(), e.byte_offset(), 0, &mut pieces,
+         )?;
+     }
+     let out = plain::join_pieces(&pieces);

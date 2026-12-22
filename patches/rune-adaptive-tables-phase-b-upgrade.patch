@@ -1,0 +1,22 @@
+diff --git a/crates/rune-kit-core/src/markdown.rs b/crates/rune-kit-core/src/markdown.rs
+--- a/crates/rune-kit-core/src/markdown.rs
++++ b/crates/rune-kit-core/src/markdown.rs
+@@ -474,6 +474,10 @@
+         } else {
+             None
+         };
++        // Share exactly the immutable blocks and source maps returned by prepare_document,
++        // including its transforms and text links. Do not retain these vectors for streaming.
++        let shared_shape = (windowed_blocks && !self.streaming && self.stream_key.is_some())
++            .then(|| render::StaticWindowShape::new(&blocks, &maps));
+         // The document reads the way its first words do; until any arrive, the way it was asked.
+         let root = memo::with_renderer(&r, || {
+             bidi::directed(
+@@ -487,6 +491,7 @@
+                     true,
+                     &dirs,
+                     copy_src.clone(),
++                    shared_shape,
+                 ),
+                 root_dir,
+             )

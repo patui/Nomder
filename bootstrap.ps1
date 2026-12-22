@@ -35,6 +35,7 @@ $ready = @()
 $pending = @()
 $upgrade = $null
 $tableUpgrade = $null
+$staticWindowUpgrade = $null
 $pieces = @()
 foreach ($line in $lock[1..($lock.Count - 1)]) {
     $fields = @($line -split "`t")
@@ -58,6 +59,13 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
         $expected += " M $path"
         $pending += $piece
         $tableUpgrade = Join-Path $PSScriptRoot 'patches/rune-adaptive-tables-upgrade.patch'
+    } elseif ($piece -ceq 'rune-adaptive-tables.patch' -and
+              $path -ceq 'crates/rune-kit-core/src/markdown.rs' -and
+              $blob -ceq '702bedd671c2f104b6c6be111a585c3beac8bcb6' -and
+              $patched -ceq '89469af1aa3a2b68c401f8568ea7da417df2c353') {
+        $expected += " M $path"
+        $ready += $piece
+        $staticWindowUpgrade = Join-Path $PSScriptRoot 'patches/rune-adaptive-tables-phase-b-upgrade.patch'
     } elseif ($blob -ceq $base) {
         $pending += $piece
     } else {
@@ -81,6 +89,7 @@ foreach ($piece in ($pending | Sort-Object -Unique)) {
     }
 }
 if ($null -ne $upgrade) { $patches += $upgrade }
+if ($null -ne $staticWindowUpgrade) { $patches += $staticWindowUpgrade }
 if ($patches.Count -gt 0) {
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @patches
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @patches

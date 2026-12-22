@@ -1,8 +1,7 @@
 diff --git a/crates/rune-kit-core/src/markdown.rs b/crates/rune-kit-core/src/markdown.rs
-index 0b049291..702bedd6 100644
 --- a/crates/rune-kit-core/src/markdown.rs
 +++ b/crates/rune-kit-core/src/markdown.rs
-@@ -122,6 +122,8 @@ pub use cache::{
+@@ -122,6 +122,8 @@
      AppendableSource, MarkdownSource, StreamSourceKey, parse_cached, parse_cached_with, parse_cached_with_transform,
      trim_unused,
  };
@@ -11,7 +10,7 @@ index 0b049291..702bedd6 100644
  pub use highlight::{Highlight, HighlightItem};
  use links::{CodeLink, LinkHelp, LinkLook, LinkRing, LinkTargets, LinkWire};
  #[cfg(test)]
-@@ -135,7 +137,6 @@ use cache::{
+@@ -135,7 +137,6 @@
  };
  use cache::{
      CopySourceOwner, copy_src_string, doc_cached_verified, doc_cached_with_transform, stream_cached_verified,
@@ -19,7 +18,7 @@ index 0b049291..702bedd6 100644
  };
  pub(super) use frames::CodeWire;
  use frames::FrameWire;
-@@ -296,7 +297,16 @@ impl Markdown {
+@@ -296,7 +297,16 @@
          self.render_inner(style, None)
      }
  
@@ -37,7 +36,7 @@ index 0b049291..702bedd6 100644
          let reveal_caret = self.reveal_caret.take();
          let root_key = self.key.take();
          let src_ref = borrowed_src.unwrap_or_else(|| self.src.as_str());
-@@ -311,7 +321,9 @@ impl Markdown {
+@@ -311,7 +321,9 @@
              self.input_transform.as_ref(),
          );
          let fence_doc = doc_id.or_else(render::view_doc_id);
@@ -48,7 +47,7 @@ index 0b049291..702bedd6 100644
              && self.stream_key.is_none()
              && self.on_link.is_none()
              && self.on_link_secondary.is_none()
-@@ -390,9 +402,9 @@ impl Markdown {
+@@ -390,9 +402,9 @@
                      self.heading_level_offset,
                  ),
              ));
@@ -60,7 +59,7 @@ index 0b049291..702bedd6 100644
          };
          let root = if let Some(k) = root_key { root.key(k) } else { root };
          if let Some(live) = reveal_caret { root.reveal_caret_into(&live) } else { root }
-@@ -405,12 +417,18 @@ impl Markdown {
+@@ -405,12 +417,18 @@
          doc_id: Option<u64>,
          fence_doc: Option<u64>,
          settled_greedy_tail: bool,
@@ -80,6 +79,25 @@ index 0b049291..702bedd6 100644
          let dirs = bidi::Dirs::default();
          let root_dir =
              chunks.as_deref().map_or_else(|| meta.iter().find_map(|p| p.dir), |c| c.root_dir(&meta)).or(self.tentative);
+@@ -456,6 +474,10 @@
+         } else {
+             None
+         };
++        // Share exactly the immutable blocks and source maps returned by prepare_document,
++        // including its transforms and text links. Do not retain these vectors for streaming.
++        let shared_shape = (windowed_blocks && !self.streaming && self.stream_key.is_some())
++            .then(|| render::StaticWindowShape::new(&blocks, &maps));
+         // The document reads the way its first words do; until any arrive, the way it was asked.
+         let root = memo::with_renderer(&r, || {
+             bidi::directed(
+@@ -469,6 +491,7 @@
+                     true,
+                     &dirs,
+                     copy_src.clone(),
++                    shared_shape,
+                 ),
+                 root_dir,
+             )
 diff --git a/crates/rune-kit-core/src/markdown/cache.rs b/crates/rune-kit-core/src/markdown/cache.rs
 index 3c9a9857..93a06be7 100644
 --- a/crates/rune-kit-core/src/markdown/cache.rs
