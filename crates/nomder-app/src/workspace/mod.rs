@@ -1,4 +1,5 @@
 mod autosave;
+mod local_history;
 mod batch_open;
 pub(crate) mod commands;
 pub(crate) mod conflict;
@@ -79,6 +80,7 @@ pub(crate) struct State {
     pub(crate) session_warning: Option<String>,
     pub(crate) window_geometry: nomder_core::window_geometry::Store,
     pub(crate) autosave: bool,
+    pub(crate) history: local_history::Bridge,
     pub(crate) drafts: Option<nomder_core::drafts::Drafts>,
     pub(crate) tab_picker: rune_kit::ComboboxState,
     pub(crate) hovered_tab: Option<u64>,
@@ -138,6 +140,7 @@ impl Default for State {
             session_warning: None,
             window_geometry: Default::default(),
             autosave: false,
+            history: Default::default(),
             drafts: None,
             tab_picker: Default::default(),
             hovered_tab: None,
@@ -343,6 +346,7 @@ impl State {
         self.tab_drag.forget(self.docs[i].id);
         let closed = self.docs.remove(i);
         self.forget_residency(closed.id);
+        self.history.forget(closed.id);
         if self.tab_rename.as_ref().is_some_and(|pending| pending.id() == closed.id) {
             self.tab_rename = None;
         }
@@ -519,6 +523,7 @@ impl State {
                         }
                         large_tabs = large_tabs + usize::from(is_large) - usize::from(was_large);
                         d.continuous_requested = self.continuous_preview && active == Some(d.id);
+                        self.history.external(d, &disk);
                         if manual {
                             d.replace_disk(disk);
                         } else {

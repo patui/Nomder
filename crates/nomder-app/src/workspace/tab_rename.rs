@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Pending {
     id: u64,
     source: fs::Source,
+    history_ticket: Option<u64>,
 }
 impl Pending {
     pub(super) fn id(&self) -> u64 {
@@ -65,7 +66,7 @@ impl State {
             .ok_or("Rename requires a filename that can be displayed as UTF-8.")?;
         let source = fs::Source::begin(path).map_err(|e| e.to_string())?;
         self.rename_name = TextEdit::new(name.to_owned());
-        self.tab_rename = Some(Pending { id, source });
+        self.tab_rename = Some(Pending { id, source, history_ticket:None });
         self.status.clear();
         Ok(())
     }
@@ -89,7 +90,14 @@ impl State {
         }
     }
 
-    fn commit_tab_rename(&mut self) -> Result<(), String> {
+    pub(super) fn history_rename_failed(&mut self,ticket:u64){if let Some(p)=self.tab_rename.as_mut().filter(|p|p.history_ticket==Some(ticket)){p.history_ticket=None;}}
+    pub(super) fn resume_history_rename(&mut self,id:u64,name:&str,ticket:u64){
+        if !self.tab_rename.as_ref().is_some_and(|p|p.id==id&&p.history_ticket==Some(ticket)){return}
+        if self.rename_name.text!=name{self.history_rename_failed(ticket);return}
+        if let Err(e)=self.commit_history_prepared_rename(Some(ticket)){self.history_rename_failed(ticket);self.status=e;}
+    }
+    fn commit_tab_rename(&mut self)->Result<(),String>{self.commit_history_prepared_rename(None)}
+    fn commit_history_prepared_rename(&mut self,approved:Option<u64>) -> Result<(), String> {
         let pending = self.tab_rename.as_mut().ok_or("Rename was dismissed.")?;
         let id = pending.id;
         let index = self
@@ -119,6 +127,11 @@ impl State {
         {
             return Err("That file is already open in another tab.".into());
         }
+        if self.history.enabled() && dest!=*old && approved.is_none() {
+            if pending.history_ticket.is_some(){return Ok(())}
+            let t=self.history.stage(id,old,&dest,pending.source.physical_id(),d.disk_source(),d.bom,name)?;
+            pending.history_ticket=Some(t);self.status="Preparing local history for rename…".into();return Ok(())
+        }
         let old = old.clone();
         let new = pending
             .source
@@ -132,6 +145,7 @@ impl State {
 
         // Do not replace/reinsert the Document: selection, dirty bytes,
         // pinned state, stable ID, undo and reading position must survive.
+        self.history.retarget(id,&new);
         self.docs[index].path = Some(new.clone());
         if let Some(key) = self.docs[index].draft_key {
             let d = &self.docs[index];
@@ -160,3 +174,8 @@ impl State {
         Ok(())
     }
 }
+
+pub(super) fn observe_for_history(path:&Path,id:(u64,u64),baseline:&[u8])->std::io::Result<bool>{fs::observed(path,id,baseline)}
+
+mod history_source;
+pub(crate) use history_source::HistorySource;

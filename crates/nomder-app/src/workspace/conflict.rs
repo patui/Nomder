@@ -254,6 +254,7 @@ impl State {
         d.draft_key = None;
         d.autosave_due = None;
         d.autosave_note = None;
+        self.history.external(d, &latest);
         d.replace_disk_preserving_position(latest);
         self.search_index = None;
         self.preview_search.clear();

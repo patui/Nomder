@@ -28,6 +28,7 @@ fn regular(p: &Path) -> io::Result<()> {
     Ok(())
 }
 impl Source {
+    pub(super) fn physical_id(&self)->(u64,u64){self.id}
     pub(super) fn begin(path: &Path) -> io::Result<Self> {
         regular(path)?;
         let file = File::open(path)?;
@@ -116,6 +117,17 @@ impl Source {
     }
 }
 
+/// Observe the current path using the same platform file identity as the verified no-overwrite operation.
+pub(super) fn observed(path:&Path,expected:(u64,u64),baseline:&[u8])->io::Result<bool>{
+    let meta=match fs::symlink_metadata(path){Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(false),Err(e)=>return Err(e)};
+    if !meta.is_file() || meta.len()!=baseline.len() as u64{return Ok(false)}
+    let mut f=File::open(path)?;
+    if identity(&f)?!=expected{return Ok(false)}
+    let mut buf=[0u8;16384];let mut pos=0;
+    loop{let n=f.read(&mut buf)?;if n==0{break}let Some(expected)=baseline.get(pos..pos+n)else{return Ok(false)};if expected!=&buf[..n]{return Ok(false)}pos+=n;}
+    // Check the name still refers to the same regular object after reading.
+    if pos!=baseline.len(){return Ok(false)}regular(path)?;Ok(identity(&File::open(path)?)?==expected)
+}
 #[cfg(unix)]
 fn identity(f: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;

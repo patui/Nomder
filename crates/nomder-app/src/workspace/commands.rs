@@ -187,6 +187,8 @@ impl State {
                 return Err(error.to_string());
             }
         };
+        // Observe the successful write; a full, failed or disabled history store cannot change this outcome.
+        self.history.commit(d.id, &path, same_file.then(|| (d.disk_source(),d.bom)), &d.editor().text,d.bom);
         d.mark_editor_saved();
         d.modified = modified;
         d.len = len;

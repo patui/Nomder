@@ -13,7 +13,7 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
                 }
             }
             if restore_editor_font(s, id, Some(pos), tx) { return; }
-            if let Some(offset) = s.settings.editor_mounted(id, pos.max[1]) {
+            if let Some(offset) = s.history.workbench.editor_mounted(id, pos.max[1]).or_else(||s.settings.editor_mounted(id, pos.max[1])) {
                 tx.scroll_to_instant(format!("editor-scroll-{id}"), offset[0], offset[1]);
                 return;
             }

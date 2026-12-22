@@ -159,6 +159,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after((s.last_check + poll_interval).saturating_duration_since(Instant::now()));
     s.reveal_session_caret(tx);
     changed |= s.poll_autosave(tx);
+    changed |= s.poll_local_history(tx);
     changed | s.poll_residency()
 }
 fn init() -> State {
@@ -174,6 +175,7 @@ fn init() -> State {
         remote_images_enabled: !std::env::var("NOMDER_REMOTE_IMAGES").is_ok_and(|v| v == "0"),
         ..State::default()
     };
+    if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
     s.load_drafts();
     s.restore_session();
     let paths: Vec<_> = std::env::args_os()
@@ -187,6 +189,7 @@ fn init() -> State {
     s
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
         return true;
     }
@@ -354,6 +357,7 @@ fn desktop_presentation(app: App<State>) -> App<State> {
 
 fn finish_window(s: &mut State, tx: &mut Tx) {
     s.persist_session();
+    s.history.shutdown();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);
 }

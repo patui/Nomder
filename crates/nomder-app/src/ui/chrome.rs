@@ -29,6 +29,7 @@ static OUTLINE_ICON: Icon = Icon {
     view: 24.,
     body: r#"<path d="M8 5h12M8 12h12M8 19h12M4 5h.01M4 12h.01M4 19h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
+static HISTORY_ICON: Icon = Icon { name:"nomder-history",view:24.,body:r#"<path d="M4 5v5h5 M4.4 10a8 8 0 1 1-.1 4 M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"# };
 static MORE_ICON: Icon = Icon {
     name: "nomder-more",
     view: 24.,
@@ -220,6 +221,8 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
                     2 => s.close_group(i, true),
                     5 => toggle_pin(s, id, tx),
                     6 => s.begin_tab_rename(id, tx),
+                    7 => s.begin_named_snapshot(id, tx),
+                    8 => s.open_local_history(id, tx),
                     3 => {
                         if let Some(path) = &s.docs[i].path {
                             tx.copy(path.to_string_lossy().into_owned());
@@ -253,6 +256,10 @@ fn tab_context_menu(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
             "Rename… (large file is read-only)"
         } else { "Rename…" }, 6).disabled(s.docs[i].large.is_some()))
         .separator()
+        .item(action("tab-local-history","Local history…",8)
+            .disabled(!s.history.enabled()||s.docs[i].path.is_none()))
+        .item(action("tab-create-snapshot","Create snapshot…",7)
+            .disabled(!s.history.enabled()||s.docs[i].path.is_none()||s.docs[i].large.is_some()||s.docs[i].has_disk_conflict()))
         .item(action("tab-close", "Close Tab", 0))
         .item(
             action("tab-close-others", "Close Other Tabs", 1)
@@ -549,6 +556,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
         toolbar
     };
     let toolbar = toolbar
+        .child(icon_button("mode-history","Local history",&HISTORY_ICON,chrome,s.history.workbench.open(),s.dark,|s,tx|{if s.history.workbench.open(){s.back_from_history(tx);}else if let Some(id)=s.active_id(){s.open_local_history(id,tx);}}).disabled(!s.history.enabled()||d.is_none_or(|d|d.path.is_none())))
         .child(more_menu(s, k, chrome, overlays))
         .child(recent::popup(s, k, overlays));
     let bar = row()

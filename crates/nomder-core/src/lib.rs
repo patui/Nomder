@@ -6,6 +6,7 @@ pub mod drafts;
 pub mod disk_pages;
 pub mod files;
 pub mod html;
+pub mod history;
 pub mod images;
 pub mod outline;
 pub mod paging;
