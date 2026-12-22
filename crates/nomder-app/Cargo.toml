@@ -5,6 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 description = "A native Markdown workspace"
 
+[features]
+continuous-replay = []
+
+[[example]]
+name = "continuous-replay"
+path = "src/continuous_replay_main.rs"
+required-features = ["continuous-replay"]
+test = false
+bench = false
+
 [dependencies]
 nomder-core = { path = "../nomder-core" }
 rune = { path = "../../deps/rune/crates/rune", features = ["native-file-dialog", "svg-text"] }
@@ -26,4 +36,5 @@ rustix = { version = "1", features = ["process", "fs"] }
 nomder-platform = { path = "../nomder-platform" }
 
 [dev-dependencies]
+rune-json = { path = "../../deps/rune/crates/rune-json" }
 nomder-platform = { path = "../nomder-platform", features = ["test-model"] }

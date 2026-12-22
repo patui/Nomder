@@ -33,6 +33,7 @@ pub(crate) struct LargeReader {
     pub(crate) find: Option<DiskFind>,
     pub(crate) hit: Option<(String, u64)>,
     pub(crate) reveal_hit: bool,
+    pub(crate) continuous: Option<super::continuous::Reading>,
 }
 
 pub(crate) enum IndexUpdate {
@@ -178,6 +179,7 @@ pub(crate) struct Document {
     pub(crate) split: f32,
     pub(crate) bom: bool,
     pub(crate) disk_changed: bool,
+    pub(super) continuous_requested: bool,
     pub(crate) draft_key: Option<nomder_core::drafts::Key>,
     pub(crate) recovered_title: Option<String>,
     pub(crate) untitled: Option<nomder_core::session::Untitled>,
@@ -252,6 +254,7 @@ impl Document {
             split: 0.5,
             bom: false,
             disk_changed: false,
+            continuous_requested: false,
             draft_key: None,
             recovered_title: None,
             untitled: None,
@@ -405,9 +408,14 @@ impl Document {
     }
 
     pub(crate) fn from_disk(id: u64, path: PathBuf, disk: Disk) -> Self {
+        Self::from_disk_with_continuous(id, path, disk, false)
+    }
+
+    pub(super) fn from_disk_with_continuous(id: u64, path: PathBuf, disk: Disk, enabled: bool) -> Self {
         #[cfg(test)]
         DISK_HYDRATIONS.with(|count| count.set(count.get() + 1));
         let mut d = Self::new(id, Some(path), String::new(), disk.modified, disk.len);
+        d.continuous_requested = enabled;
         d.replace_disk(disk);
         d
     }
@@ -424,6 +432,12 @@ impl Document {
             use std::sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc};
             let source = Arc::new(source);
             let background = Arc::clone(&source);
+            let (continuous, mut semantic) = if self.continuous_requested {
+                let (reading, collector) = super::continuous::Reading::for_source(&source);
+                (Some(reading), Some(collector))
+            } else {
+                (None, None)
+            };
             let (send, worker) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let stop = Arc::clone(&cancel);
@@ -432,17 +446,24 @@ impl Document {
                 let result = (|| {
                     let mut scan = background.scan()?;
                     // The first page is already available on the UI thread.
-                    let Some(_) = scan.next_page()? else { return Ok(()) };
+                    let Some((first, text)) = scan.next_page()? else { return Ok(()) };
+                    if let Some(plan) = &mut semantic {
+                        plan.feed(first, &text);
+                    }
+                    drop(text);
                     let mut count = 1;
                     let mut pages = Vec::with_capacity(INDEX_BATCH);
                     while !stop.load(Ordering::Relaxed) {
-                        let Some((page, _)) = scan.next_page()? else {
+                        let Some((page, text)) = scan.next_page()? else {
                             if !pages.is_empty() { let _ = send.send(IndexUpdate::Pages(pages)); }
                             return Ok(());
                         };
                         count += 1;
                         if count >= MAX_INDEXED_PAGES {
                             return Err("Large-file page index exceeded its limit.".into());
+                        }
+                        if let Some(plan) = &mut semantic {
+                            plan.feed(page, &text);
                         }
                         pages.push(page);
                         if pages.len() == INDEX_BATCH {
@@ -453,11 +474,18 @@ impl Document {
                     Ok(())
                 })();
                 if !stop.load(Ordering::Relaxed) {
+                    let complete = result.is_ok();
                     let update = match result {
                         Ok(()) => IndexUpdate::Finished,
                         Err(error) => IndexUpdate::Failed(error),
                     };
-                    let _ = send.send(update);
+                    // Notify the existing paging lane first. Optional semantics
+                    // cannot hold the page counter or source Find hostage.
+                    if send.send(update).is_ok()
+                        && let Some(plan) = semantic.take()
+                    {
+                        plan.finish(complete);
+                    }
                 }
             });
             let (worker, index_error) = match queued {
@@ -468,6 +496,7 @@ impl Document {
                 pages: vec![first], source, text: disk.text,
                 index_error, worker, cancel,
                 current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
+                continuous,
             });
             self.saved = String::new();
             self.replace_editor(TextEdit::new(""));
@@ -489,6 +518,9 @@ impl Document {
         let reader = self.large.as_mut().ok_or("Not a paged document")?;
         let range = *reader.pages.get(page).ok_or("Page does not exist")?;
         reader.text = reader.source.read_page(range)?;
+        if let Some(continuous) = &mut reader.continuous {
+            continuous.engine.clear();
+        }
         reader.hit = None;
         reader.reveal_hit = false;
         reader.find = None;
@@ -650,6 +682,7 @@ mod tests {
             pages: vec![first.0], source, text: first.1, index_error: None,
             worker: Some(index_rx), cancel: Arc::new(AtomicBool::new(false)),
             current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
+            continuous: None,
         };
         let request = |reader: &mut LargeReader, position| {
             let (tx, inbox) = mpsc::channel();

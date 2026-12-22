@@ -2,6 +2,8 @@ mod autosave;
 mod batch_open;
 pub(crate) mod commands;
 pub(crate) mod conflict;
+pub(crate) mod continuous;
+pub(crate) mod continuous_viewport;
 mod document;
 mod large_jobs;
 mod file_watch;
@@ -105,6 +107,8 @@ pub(crate) struct State {
     pub(crate) images_ready: usize,
     pub(crate) remote_images: std::rc::Rc<std::cell::RefCell<crate::remote_images::RemoteImages>>,
     pub(crate) remote_images_enabled: bool,
+    pub(crate) continuous_preview: bool,
+    pub(crate) continuous_wake: Option<rune::Waker>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -161,6 +165,8 @@ impl Default for State {
             images_ready: 0,
             remote_images: Default::default(),
             remote_images_enabled: true,
+            continuous_preview: false,
+            continuous_wake: None,
         }
     }
 }
@@ -208,7 +214,9 @@ impl State {
         {
             return Err(LARGE_TAB_LIMIT.to_owned());
         }
+        let wants_continuous = self.continuous_preview && self.active_id() == Some(d.id);
         let doc = &mut self.docs[i];
+        doc.continuous_requested = wants_continuous;
         if let Some(resolved) = resolved {
             doc.path = Some(resolved);
             doc.resolve_on_activate = false;
@@ -276,7 +284,8 @@ impl State {
                     recent_changed |= remember && self.recent.remember(&path);
                     self.tab_drag.cancel();
                     let id = self.next_id;
-                    self.docs.push(Document::from_disk(id, path, disk));
+                    let continuous = self.continuous_preview && paths.len() == 1;
+                    self.docs.push(Document::from_disk_with_continuous(id, path, disk, continuous));
                     self.next_id += 1;
                     self.select_existing(Some(id));
                     if remember {
@@ -446,6 +455,7 @@ impl State {
         let verify_contents = manual || matches!(reason, Refresh::Notice(_));
         let mut changed = false;
         let mut large_tabs = self.docs.iter().filter(|d| d.large.is_some()).count();
+        let active = self.active_id();
         for d in self.docs.iter_mut().filter(|d| d.resident()) {
             let Some(p) = &d.path else { continue };
             match reason {
@@ -480,7 +490,9 @@ impl State {
                 Ok(disk) => {
                     let differs = match (&disk.source, &d.large) {
                         (Some(source), Some(reader)) =>
-                            !source.same_snapshot(&reader.source) || (manual && reader.index_error.is_some()),
+                            !source.same_snapshot(&reader.source)
+                                || (manual && (reader.index_error.is_some()
+                                    || (self.continuous_preview && active == Some(d.id)))),
                         (None, None) => disk.text != d.disk_source() || disk.bom != d.bom,
                         _ => true,
                     };
@@ -506,6 +518,7 @@ impl State {
                             continue;
                         }
                         large_tabs = large_tabs + usize::from(is_large) - usize::from(was_large);
+                        d.continuous_requested = self.continuous_preview && active == Some(d.id);
                         if manual {
                             d.replace_disk(disk);
                         } else {

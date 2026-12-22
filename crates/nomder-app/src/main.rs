@@ -3,6 +3,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod app;
 mod cjk_font;
+mod continuous_harness;
 mod diagnostics;
 mod local_images;
 mod remote_images;

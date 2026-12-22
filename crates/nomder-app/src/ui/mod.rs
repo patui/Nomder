@@ -2,6 +2,7 @@ mod chrome;
 pub(crate) mod code_copy;
 mod controls;
 mod conflict;
+mod continuous;
 mod editor;
 pub(crate) mod outline;
 #[cfg(any(target_os = "windows", test))]
@@ -84,8 +85,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
     if let Some(d) = d {
         let editor = || editor::pane(s, &k, p.reading);
-        let reading = || preview::pane(s, &k, p.reading, hits.as_deref());
-        if outline::shown(s) {
+        let reading = || continuous::pane(s, &k, p.reading)
+            .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
+        if outline::shown(s) && !continuous::active(s) {
             body = body
                 .child(outline::pane(s, &p, cx.window_size().0))
                 .child(el().w(1.).h_full().fill(divider));
@@ -159,7 +161,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
     if d.is_some_and(|d| d.large.is_some()) {
-        root = root.child(panels::large_reader(s));
+        if !continuous::active(s) {
+            root = root.child(panels::large_reader(s));
+        }
+        if let Some(status) = continuous::status(s) {
+            root = root.child(status);
+        }
     }
     if show_find {
         root = root.child(panels::find_panel(s, count).key("find-panel"));

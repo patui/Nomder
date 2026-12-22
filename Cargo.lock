@@ -549,6 +549,7 @@ dependencies = [
  "notify",
  "reqwest",
  "rune",
+ "rune-json",
  "rune-kit",
  "rune-log",
  "rune-sha",

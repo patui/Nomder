@@ -11,5 +11,7 @@ pub mod outline;
 pub mod paging;
 pub mod preview_style;
 pub mod recent;
+pub mod semantic_windows;
 pub mod session;
+pub mod source_windows;
 pub mod window_geometry;

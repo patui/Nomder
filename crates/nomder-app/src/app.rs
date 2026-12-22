@@ -19,6 +19,9 @@ fn setup(s: &mut State, wake: rune::Waker) {
     crate::cjk_font::preload();
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
+    if s.continuous_preview {
+        s.continuous_wake = Some(wake.clone());
+    }
     #[cfg(not(test))]
     s.start_file_watch(wake.clone());
     s.images = Some(std::rc::Rc::new(rune::ImageCache::new(wake)));
@@ -42,6 +45,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         if r.worker.is_some() {
             tx.wake_after(Duration::from_millis(30));
         }
+    }
+    if s.continuous_preview {
+        changed |= crate::workspace::continuous_viewport::poll(s, tx);
     }
     changed |= s.restore_session_reading(tx);
     for d in &mut s.docs {
@@ -163,6 +169,8 @@ fn init() -> State {
         preview_style: nomder_core::preview_style::Store::load_user(),
         appearance: nomder_core::appearance::Store::load_user(),
         autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
+        continuous_preview: std::env::var("NOMDER_CONTINUOUS_PREVIEW").is_ok_and(|v| v == "1")
+            || crate::continuous_harness::enabled(),
         remote_images_enabled: !std::env::var("NOMDER_REMOTE_IMAGES").is_ok_and(|v| v == "0"),
         ..State::default()
     };

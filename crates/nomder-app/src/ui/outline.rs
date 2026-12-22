@@ -58,6 +58,10 @@ fn no_headings(id: u64) -> String {
 }
 
 pub(crate) fn focus(s: &mut State, tx: &mut Tx) {
+    if super::continuous::active(s) {
+        s.status = "Switch to paged preview to use the page outline.".into();
+        return;
+    }
     if blocked(s) || !available(s) {
         return;
     }

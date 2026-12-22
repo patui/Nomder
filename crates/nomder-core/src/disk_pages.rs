@@ -97,8 +97,23 @@ impl Source {
             || page.end - page.start > PAGE_BYTES as u64 {
             return Err("Invalid page range".into());
         }
-        let mut reader = self.reader(page.start)?;
-        let mut bytes = vec![0; (page.end - page.start) as usize];
+        self.read_text(page.start, page.end)
+    }
+
+    /// Fetch one complete planned semantic unit, which may cross physical
+    /// page boundaries. Ordinary pages retain their own smaller size limit.
+    pub fn read_semantic_unit(&self, unit: &crate::semantic_windows::Unit) -> Result<String> {
+        let range = &unit.range;
+        if range.start < self.start || range.end > self.len() || range.end <= range.start
+            || range.end - range.start > crate::semantic_windows::MAX_UNIT_BYTES as u64 {
+            return Err("Invalid semantic unit range".into());
+        }
+        self.read_text(range.start, range.end)
+    }
+
+    fn read_text(&self, start: u64, end: u64) -> Result<String> {
+        let mut reader = self.reader(start)?;
+        let mut bytes = vec![0; (end - start) as usize];
         reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
         self.validate(reader.get_ref())?;
         if bytes.contains(&0) { return Err(INVALID_TEXT.into()); }
@@ -171,6 +186,44 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn semantic_unit_reads_cross_page_utf8_bytes_and_rejects_stale_or_invalid_ranges() {
+        use crate::semantic_windows::{Kind, MAX_UNIT_BYTES, Unit};
+        let path = std::env::temp_dir().join(format!(
+            "nomder-semantic-unit-test-{}",
+            std::process::id()
+        ));
+        let mut raw = format!("\u{feff}中\n\n```text\n{}```\n", "line body\r\n".repeat(7_000));
+        let end = raw.len() as u64;
+        raw.push_str(&"Tail beyond the unit.\n\n".repeat(6_000));
+        // The leading Unicode scalar is useful for deliberately asking for
+        // an invalid UTF-8 boundary; the fence itself spans several pages.
+        std::fs::write(&path, &raw).unwrap();
+        let src = Source::open(&path).unwrap();
+        let start = raw.find("```text").unwrap() as u64;
+        let unit = Unit { range: start..end, kind: Kind::FencedCode };
+        assert!(unit.range.end - unit.range.start > PAGE_BYTES as u64);
+        assert_eq!(src.read_semantic_unit(&unit).unwrap(), &raw[start as usize..end as usize]);
+        assert!(src.read_page(Page { start, end, literal: true }).is_err());
+        assert!(start + MAX_UNIT_BYTES as u64 + 1 < src.len());
+        for range in [0..3, 3..3, 4..6, start..src.len() + 1, start..start + MAX_UNIT_BYTES as u64 + 1] {
+            assert!(src.read_semantic_unit(&Unit { range, kind: Kind::FencedCode }).is_err());
+        }
+
+        // Replace the source object while retaining the exact file length.
+        let replacement = path.with_extension("replacement");
+        std::fs::write(&replacement, raw.replace("line body", "next body")).unwrap();
+        if let Some(modified) = src.modified() {
+            std::fs::OpenOptions::new().write(true).open(&replacement).unwrap().set_times(std::fs::FileTimes::new()
+                .set_modified(modified + std::time::Duration::from_secs(30))).unwrap();
+        }
+        #[cfg(windows)]
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        assert!(src.read_semantic_unit(&unit).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn oversized_sparse_file_fails_without_reading_contents() {
         let path = std::env::temp_dir().join(format!("nomder-disk-cap-{}", std::process::id()));

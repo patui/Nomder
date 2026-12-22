@@ -1,0 +1,15 @@
+#![forbid(unsafe_code)]
+// An explicitly enabled Cargo example, not linked or packaged by --bin nomder.
+mod app;
+mod cjk_font;
+#[path = "../examples/continuous_replay/continuous_harness.rs"]
+mod continuous_harness;
+mod diagnostics;
+mod local_images;
+mod remote_images;
+mod ui;
+mod workspace;
+
+fn main() {
+    app::run();
+}

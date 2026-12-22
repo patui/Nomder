@@ -38,6 +38,13 @@ pub(super) fn enqueue_find(job: impl FnOnce() + Send + 'static) -> Result<(), St
     submit(sender, Box::new(job))
 }
 
+pub(super) fn enqueue_viewport(job: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    // Viewport reads cannot stall original source Find or the physical scan.
+    static SENDER: OnceLock<Result<Sender, String>> = OnceLock::new();
+    let sender = SENDER.get_or_init(|| queue("nomder-continuous-read", 3)).as_ref().map_err(Clone::clone)?;
+    submit(sender, Box::new(job))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
