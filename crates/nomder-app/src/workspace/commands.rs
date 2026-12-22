@@ -1,10 +1,25 @@
 use super::{Close, Document, Mode, State};
-use nomder_core::files::{canonical_destination, save_disk};
+use nomder_core::files::{MARKDOWN_EXTENSIONS, canonical_destination, markdown_path, save_disk};
 use rune::{FileDialogOptions, Tx};
 use std::path::PathBuf;
 
 const READ_ONLY: &str =
     "This large file is open read-only. Editing and saving are limited to 16 MiB.";
+
+const SAVE_TYPE_ERROR: &str =
+    "Choose a Markdown or text extension: .md, .markdown, .mdown, or .txt.";
+
+pub(super) fn markdown_dialog_options(title: &str, file_name: Option<String>) -> FileDialogOptions {
+    FileDialogOptions {
+        title: title.into(),
+        filters: vec![(
+            "Markdown and text".into(),
+            MARKDOWN_EXTENSIONS.into_iter().map(str::to_owned).collect(),
+        )],
+        file_name,
+        ..Default::default()
+    }
+}
 
 impl State {
     pub(crate) fn go_to_page(&mut self, requested: Option<usize>, tx: &mut Tx) {
@@ -107,7 +122,13 @@ impl State {
         if self.docs[i].large.is_some() {
             return Err(READ_ONLY.into());
         }
+        if !markdown_path(&path) {
+            return Err(SAVE_TYPE_ERROR.into());
+        }
         let path = canonical_destination(&path)?;
+        if !markdown_path(&path) {
+            return Err(SAVE_TYPE_ERROR.into());
+        }
         if self
             .docs
             .iter()
@@ -144,6 +165,13 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn save_dialog_at(&mut self, i: usize, mut path: PathBuf) -> Result<(), String> {
+        if path.extension().is_none() {
+            path.set_extension("md");
+        }
+        self.save_at(i, path)
+    }
+
     pub(crate) fn save(&mut self, tx: &mut Tx, copy: bool) {
         self.menu = false;
         let Some(d) = self.active_doc() else { return };
@@ -167,19 +195,12 @@ impl State {
             d.title()
         };
         tx.save_file(
-            FileDialogOptions {
-                title: "Save Markdown".into(),
-                file_name: Some(file_name),
-                ..Default::default()
-            },
+            markdown_dialog_options("Save Markdown", Some(file_name)),
             move |s: &mut State, result, _| {
                 if let Some(i) = s.docs.iter().position(|d| d.id == id) {
                     match result {
-                        Ok(Some(mut path)) => {
-                            if path.extension().is_none() {
-                                path.set_extension("md");
-                            }
-                            s.status = s.save_at(i, path).err().unwrap_or_default();
+                        Ok(Some(path)) => {
+                            s.status = s.save_dialog_at(i, path).err().unwrap_or_default();
                         }
                         Err(e) => s.status = e.to_string(),
                         _ => {}
@@ -252,14 +273,7 @@ impl State {
 }
 pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
     s.menu = false;
-    let opts = FileDialogOptions {
-        title: "Open Markdown".into(),
-        filters: vec![(
-            "Markdown".into(),
-            vec!["md".into(), "markdown".into(), "mdown".into(), "txt".into()],
-        )],
-        ..Default::default()
-    };
+    let opts = markdown_dialog_options("Open Markdown", None);
     tx.open_files(opts, |s: &mut State, result, tx| match result {
         Ok(Some(paths)) => {
             s.open(&paths);

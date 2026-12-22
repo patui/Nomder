@@ -192,6 +192,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(body);
     let warning = if let Some(hint) = s.tab_drag.boundary_hint() {
         Some(hint)
+    } else if let Some(warning) = &s.session_warning {
+        Some(warning.as_str())
     } else if !s.status.is_empty() {
         Some(s.status.as_str())
     } else if let Some(note) = d.and_then(|d| d.autosave_note.as_deref()) {
@@ -204,20 +206,22 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None
     };
     if let Some(message) = warning {
-        root = root.child(
-            row()
-                .key("workspace-status")
-                .w_full()
-                .h(30.)
-                .px(12.)
-                .items_center()
-                .fill(t.bg)
-                .child(text(message).font(type_::LABEL).color(t.text))
-                .child(el().grow(1.))
-                .child(button("clear-status", "×", s.dark, |s, _| {
-                    s.status.clear()
-                })),
-        );
+        let status = row()
+            .key("workspace-status")
+            .w_full()
+            .h(30.)
+            .px(12.)
+            .items_center()
+            .fill(t.bg)
+            .child(text(message).font(type_::LABEL).color(t.text))
+            .child(el().grow(1.));
+        root = root.child(if s.session_warning.as_deref() == Some(message) {
+            status
+        } else {
+            status.child(button("clear-status", "×", s.dark, |s, _| {
+                s.status.clear()
+            }))
+        });
     }
     let root = root.on_drop_files(|s: &mut State, files, tx| {
         settings::open_files(s, files, tx);

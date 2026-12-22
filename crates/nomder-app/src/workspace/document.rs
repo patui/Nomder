@@ -26,7 +26,7 @@ pub(crate) struct LargeReader {
     pub(crate) source: std::sync::Arc<Source>,
     pub(crate) text: String,
     pub(crate) index_error: Option<String>,
-    pub(crate) worker: Option<std::sync::mpsc::Receiver<Result<Vec<Page>, String>>>,
+    pub(crate) worker: Option<std::sync::mpsc::Receiver<IndexUpdate>>,
     pub(crate) cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) current: usize,
     pub(crate) jump: TextEdit,
@@ -35,10 +35,20 @@ pub(crate) struct LargeReader {
     pub(crate) reveal_hit: bool,
 }
 
+pub(crate) enum IndexUpdate {
+    Pages(Vec<Page>),
+    Finished,
+    Failed(String),
+}
+
+const INDEX_BATCH: usize = 64;
+const MAX_INDEXED_PAGES: usize = 70_000;
+
 type FindResponse = Result<Option<(usize, u64)>, String>;
 pub(crate) struct DiskFind {
     pub(crate) query: String,
-    pub(crate) inbox: std::sync::mpsc::Receiver<FindResponse>,
+    inbox: std::sync::mpsc::Receiver<FindResponse>,
+    waiting_for_page: Option<(usize, u64)>,
     pub(crate) stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl Drop for DiskFind {
@@ -58,13 +68,72 @@ impl LargeReader {
         let token = Arc::clone(&stop);
         let source = Arc::clone(&self.source);
         let input = query.to_owned();
-        super::large_jobs::enqueue(move || {
+        super::large_jobs::enqueue_find(move || {
             if !token.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = sender.send(source.find(&input, anchor, forward, &token));
             }
         })?;
-        self.find = Some(DiskFind { query: query.to_owned(), inbox, stop });
+        self.find = Some(DiskFind { query: query.to_owned(), inbox, stop, waiting_for_page: None });
         Ok(())
+    }
+
+    /// Extend the known page prefix without waiting for the entire file.
+    pub(crate) fn poll_index(&mut self) -> Result<bool, String> {
+        use std::sync::mpsc::TryRecvError;
+        let Some(inbox) = &self.worker else { return Ok(false) };
+        let old_count = self.pages.len();
+        let completion = loop {
+            match inbox.try_recv() {
+                Ok(IndexUpdate::Pages(batch)) => self.pages.extend(batch),
+                Ok(IndexUpdate::Finished) => break Ok(()),
+                Ok(IndexUpdate::Failed(error)) => break Err(error),
+                Err(TryRecvError::Disconnected) => break Err("Page indexing interrupted".into()),
+                // Only the navigation controls at the end of the known prefix
+                // change while the counter still reads "Indexing…".
+                Err(TryRecvError::Empty) => {
+                    return Ok(old_count < self.pages.len() && self.current + 1 == old_count);
+                }
+            }
+        };
+        self.worker = None;
+        self.index_error = completion.as_ref().err().cloned();
+        completion.map(|()| true)
+    }
+
+    /// Page reads verify the file’s snapshot; also check the actual visible
+    /// portion before highlighting it. Matches may span a page boundary.
+    pub(crate) fn page_has_hit_prefix(&self, offset: u64, query: &str) -> bool {
+        let Some(start) = self.pages.get(self.current)
+            .and_then(|page| offset.checked_sub(page.start))
+            .and_then(|relative| usize::try_from(relative).ok()) else { return false };
+        let Some(tail) = self.text.get(start..) else { return false };
+        let visible = tail.len().min(query.len());
+        visible > 0 && tail.as_bytes()[..visible].eq_ignore_ascii_case(&query.as_bytes()[..visible])
+    }
+
+    /// An uncovered hit waits for its page metadata, not for the whole index.
+    /// Confirm independently derived coordinates before navigation.
+    pub(crate) fn poll_find(&mut self) -> Option<FindResponse> {
+        use std::sync::mpsc::TryRecvError;
+        let f = self.find.as_mut()?;
+        let hit = if let Some(hit) = f.waiting_for_page.take() {
+            hit
+        } else {
+            match f.inbox.try_recv() {
+                Ok(Ok(Some(hit))) => hit,
+                Ok(result) => return Some(result),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => return Some(Err("Search interrupted".into())),
+            }
+        };
+        match self.pages.get(hit.0) {
+            Some(page) if page.start <= hit.1 && hit.1 < page.end => Some(Ok(Some(hit))),
+            None if self.worker.is_some() => {
+                f.waiting_for_page = Some(hit);
+                None
+            }
+            _ => Some(Err(self.index_error.clone().unwrap_or_else(|| "Search result no longer matches this file. Reload and retry.".into()))),
+        }
     }
 }
 impl Drop for LargeReader {
@@ -244,24 +313,38 @@ impl Document {
             let (send, worker) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let stop = Arc::clone(&cancel);
-            let queued = super::large_jobs::enqueue(move || {
+            let queued = super::large_jobs::enqueue_index(move || {
                 if stop.load(Ordering::Relaxed) { return; }
                 let result = (|| {
                     let mut scan = background.scan()?;
-                    let mut index = Vec::new();
+                    // The first page is already available on the UI thread.
+                    let Some(_) = scan.next_page()? else { return Ok(()) };
+                    let mut count = 1;
+                    let mut pages = Vec::with_capacity(INDEX_BATCH);
                     while !stop.load(Ordering::Relaxed) {
                         let Some((page, _)) = scan.next_page()? else {
-                            index.shrink_to_fit();
-                            return Ok(index);
+                            if !pages.is_empty() { let _ = send.send(IndexUpdate::Pages(pages)); }
+                            return Ok(());
                         };
-                        index.push(page);
-                        if index.len() >= 70_000 {
+                        count += 1;
+                        if count >= MAX_INDEXED_PAGES {
                             return Err("Large-file page index exceeded its limit.".into());
                         }
+                        pages.push(page);
+                        if pages.len() == INDEX_BATCH {
+                            let batch = std::mem::replace(&mut pages, Vec::with_capacity(INDEX_BATCH));
+                            if send.send(IndexUpdate::Pages(batch)).is_err() { return Ok(()); }
+                        }
                     }
-                    Err("Index cancelled".into())
+                    Ok(())
                 })();
-                let _ = send.send(result);
+                if !stop.load(Ordering::Relaxed) {
+                    let update = match result {
+                        Ok(()) => IndexUpdate::Finished,
+                        Err(error) => IndexUpdate::Failed(error),
+                    };
+                    let _ = send.send(update);
+                }
             });
             let (worker, index_error) = match queued {
                 Ok(()) => (Some(worker), None),
@@ -431,6 +514,43 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_find_defers_uncovered_hit_then_validates_exact_page_range() {
+        use std::sync::{Arc, atomic::AtomicBool, mpsc};
+        let fixture = crate::menu_tests::Fixture::new();
+        let prefix = "# Section\n\nParagraph.\n\n".repeat(4096);
+        let path = fixture.file("indexed-prefix.md", &prefix);
+        let source = Arc::new(Source::open(&path).unwrap());
+        let first = source.first().unwrap();
+        let mut scan = source.scan().unwrap();
+        scan.next_page().unwrap();
+        let (second, _) = scan.next_page().unwrap().unwrap();
+        drop(scan);
+        let (index_tx, index_rx) = mpsc::channel();
+        let mut reader = LargeReader {
+            pages: vec![first.0], source, text: first.1, index_error: None,
+            worker: Some(index_rx), cancel: Arc::new(AtomicBool::new(false)),
+            current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
+        };
+        let request = |reader: &mut LargeReader, position| {
+            let (tx, inbox) = mpsc::channel();
+            tx.send(Ok(Some((1, position)))).unwrap();
+            reader.find = Some(DiskFind {
+                query: "marker".into(), inbox, waiting_for_page: None,
+                stop: Arc::new(AtomicBool::new(false)),
+            });
+        };
+        request(&mut reader, second.start);
+        assert!(reader.poll_find().is_none(), "uncovered hit must not navigate");
+        index_tx.send(IndexUpdate::Pages(vec![second])).unwrap_or_else(|_| panic!("index receiver went away"));
+        reader.poll_index().unwrap();
+        assert_eq!(reader.poll_find().unwrap().unwrap(), Some((1, second.start)));
+        assert!(reader.worker.is_some(), "matching an indexed page must not wait for EOF");
+
+        request(&mut reader, second.end);
+        assert!(reader.poll_find().unwrap().unwrap_err().contains("no longer matches"));
+    }
 
     #[test]
     fn long_split_preview_coalesces_while_live_editor_and_saved_text_are_independent() {

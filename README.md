@@ -12,7 +12,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 - **长文预览**：多块长文按可见区域构建渲染块，离屏内容不同时铺进窗口；支持全文查找和大纲跳转。这不等同于 16 MiB 以上文件的只读分页。
 - **文件操作**：可用菜单打开，也可拖入窗口。支持 UTF-8 Markdown 和纯文本。单文件不超过 16 MiB 可编辑；超过 16 MiB 自动用磁盘分页只读（单文件 1 GiB 保护上限，已实测 256 MiB）。外部修改不会静默覆盖未保存的编辑。
 - **自动保存**：已有文件在编辑后自动写回。无路径或原文件已变更、只读时，将编辑保存为本地草稿，重启时可恢复未关闭的标签，不覆盖原文件。
-- **会话恢复**：重启自动恢复上次打开的文件标签和无名标签（包括空白标签），保留顺序、固定状态、选中项和编辑光标，不再从欢迎页重新开始；已删除的文件自动跳过。
+- **会话恢复**：重启自动恢复上次打开的文件标签和未关闭的无名标签（包括空白标签），保留顺序、固定状态、选中项和编辑光标。外接盘未连接或文件暂时无法打开时，保留对应的标签记录；可用「⋮ → Retry Unavailable Tabs」重试，或选择「Forget Unavailable Tabs」只移除会话记录。单份会话最多保存 256 个标签；超出时提示并保留上次成功保存的会话，不静默截断。
 - **最近文件**：右上角「⋮ → Recent Files」或 Ctrl/Cmd+E。最近 20 个文件的路径仅保存在本机，重启后可再打开；清空历史不影响文件或当前标签。
 - **窗口和主题**：自绘标题栏随浅色／深色主题切换。重启恢复上次的窗口大小、位置和最大化状态；最小化退出，下次仍正常显示。若原屏幕已经断开，窗口会在可见屏幕重新放置。目前 Wayland 不保存窗口状态，窗口位置由系统决定。右上角关闭与菜单退出都会检查未保存的标签。
 - **菜单**：右上角「⋮」提供打开、新建标签、保存、另存、查找、复制（Markdown 源码或富文本）、大纲、从磁盘重新加载、主题切换和退出。鼠标中键可关闭所点标签。标签右键可关闭当前、其他或右侧标签，也可复制路径或在文件管理器中定位；关闭／退出前会保存原文件或草稿；无法安全写入时保留确认提示。
@@ -59,7 +59,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 ## 大文件阅读
 
-超过 16 MiB 自动进入只读阅读模式，不需要更改设置。用箭头翻页，或输入页码按 Enter 跳转。页索引在后台串行生成，首屏无需等全文扫描。每个窗口最多八个大文件标签。大纲针对当前页；全文查找匹配源文本（英文 ASCII 忽略大小写），可跨页命中，并显示原文位置。渲染以页为单位，跨页引用不做全局解析；遇到超长行或被分开的代码块时明确显示原文。
+超过 16 MiB 自动进入只读阅读模式，不需要更改设置。用箭头翻页，或输入页码按 Enter 跳转。页索引在后台分批生成，首屏无需等全文扫描。打开多份大文件时，全文查找不会排在其他文档的索引任务后面；命中页一旦可用就可跳转，不必等整份文档索引完。每个窗口最多八个大文件标签。大纲针对当前页；全文查找匹配源文本（英文 ASCII 忽略大小写），可跨页命中，并显示原文位置。渲染以页为单位，跨页引用不做全局解析；遇到超长行或被分开的代码块时明确显示原文。
 
 ## 快捷键
 
@@ -129,16 +129,16 @@ Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 IC
 核心库 `nomder-core` 负责文件与 Markdown 解析规则；`nomder-platform` 封装系统集成；桌面端 `nomder-app` 将窗口生命周期、工作区状态和界面组件分开。详见[架构说明](docs/ARCHITECTURE.md)、[验证报告](TEST_REPORT.md)和[全功能验收矩阵](docs/QA_MATRIX.md)。
 
 ```sh
-cargo test --workspace --locked -- --test-threads=1
-cargo build --locked
-python tests/verify-ui.py
-python tests/verify-session.py
-python tests/verify-tab-order.py
-python tests/verify-untitled-tabs.py
-python tests/verify-images.py
+bash bootstrap.sh --prepare-only
+cargo test --workspace --locked --features rune/tooling -- --test-threads=1
+cargo build --locked --features rune/tooling --bin nomder
+export NOMDER_REMOTE_IMAGES=0 CARGO_NET_OFFLINE=true
+python3 tests/verify-ui.py target/debug/nomder
+python3 tests/verify-untitled-close.py target/debug/nomder
+python3 tests/verify-disk-large.py target/debug/nomder --mib 32
 ```
 
-Windows 可给回放脚本传入 `target/debug/nomder.exe`。回放不等于 Windows 实机验收。
+上面是 [Linux CI](.github/workflows/linux-ci.yml) 的本地复跑命令。CI 在指向 `master` 的拉取请求和推送到 `master` 时执行。回放用真实可执行文件和本地夹具，检查文件打开、编辑与保存、关闭草稿再重启，以及 32 MiB 文档的首屏、末页查找和不写回原文。实际系统对话框、IME、窗口缩放和物理 GPU 不在无头回放的验收范围。Windows 可给通用回放脚本传入 `target/debug/nomder.exe`，原生功能仍需按矩阵实机验收。
 
 `assets/` 内含 Nomder 图标的 SVG、PNG 和 Windows ICO。Rune 及第三方组件保留各自许可证。
 

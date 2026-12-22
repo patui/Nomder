@@ -528,6 +528,124 @@ fn large_document_pages_are_read_only_and_page_jump_works() {
 }
 
 #[test]
+fn large_find_mounts_first_page_hit_without_waiting_for_index_completion() {
+    use std::time::{Duration, Instant};
+    let f = Fixture::new();
+    let prefix = format!("# Early marker\n\n{}", "Body text.\n\n".repeat(4096));
+    let file = f.file("Fast-find.md", &prefix);
+    // Deliberately hold the index receiver open. This tests the UI path without
+    // relying on a large file being indexed slowly on a given machine.
+    fs::OpenOptions::new().write(true).open(&file).unwrap()
+        .set_len(256 << 20).unwrap();
+    let mut rt = runtime(std::slice::from_ref(&file));
+    let (hold_index, index) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        let r = s.docs[1].large.as_mut().unwrap();
+        r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        r.index_error = None;
+        r.worker = Some(index);
+    });
+    chord(&mut rt, 'f', false);
+    key(&mut rt, Key::Text("Early marker".into()));
+    key(&mut rt, Key::Function(3));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        rt.frame(1. / 60.);
+        if rt.find("disk-hit-1").is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "early hit hidden by held index: {:?}", rt.state.status);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let r = rt.state.docs[1].large.as_ref().unwrap();
+    assert!(r.worker.is_some());
+    assert_eq!(r.current, 0);
+    assert_eq!(r.hit.as_ref().unwrap().1, 2);
+    drop(hold_index);
+}
+
+#[test]
+#[ignore = "writes three 256 MiB fixtures; run explicitly for large-file acceptance"]
+fn large_find_three_256_mib_documents_early_late_and_switch() {
+    use std::{io::Write, time::{Duration, Instant}};
+    let f = Fixture::new();
+    let size = 256 * 1024 * 1024;
+    let mut files = Vec::new();
+    let block = format!("## Body\n\n{}\n\n", "中文 text. ".repeat(75)).repeat(2048);
+    for id in 1..=3 {
+        let path = f.0.join(format!("test-{id}.md"));
+        let mut file = fs::File::create(&path).unwrap();
+        let first = format!("# EARLY_MARK_{id}\n\n");
+        let last = format!("\n\n# LATE_MARK_{id}\n");
+        file.write_all(first.as_bytes()).unwrap();
+        let mut remaining = size - first.len() - last.len();
+        while remaining > 0 {
+            let n = remaining.min(block.len());
+            // Preserve UTF-8 if the final chunk is partial.
+            let boundary = block.floor_char_boundary(n);
+            if boundary == 0 {
+                file.write_all(&b"   "[..remaining]).unwrap();
+                break;
+            }
+            file.write_all(&block.as_bytes()[..boundary]).unwrap();
+            remaining -= boundary;
+        }
+        file.write_all(last.as_bytes()).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), size as u64);
+        files.push(path);
+    }
+    let mut rt = runtime(&files);
+    assert_eq!(rt.state.active, 3);
+    let set_query = |rt: &mut Runtime<State>, query: &str| {
+        chord(rt, 'f', false);
+        chord(rt, 'a', false);
+        key(rt, Key::Text(query.into()));
+        assert_eq!(rt.state.query.text, query);
+    };
+    let locate = |rt: &mut Runtime<State>, id: usize, query: &str, offset: u64| {
+        let started = Instant::now();
+        key(rt, Key::Function(3));
+        let marker = format!("disk-hit-{id}");
+        loop {
+            rt.frame(1. / 60.);
+            if let Some((_, y)) = rt.find(&marker) && (0.0..522.0).contains(&y) {
+                let reader = rt.state.docs[id].large.as_ref().unwrap();
+                let (found, position) = reader.hit.as_ref().unwrap();
+                assert_eq!(found, query);
+                assert_eq!(*position, offset);
+                break;
+            }
+            // With the first hit available early, the tail search can overlap
+            // multiple full indexes still in progress on a slow Debug runner.
+            assert!(started.elapsed() < Duration::from_secs(180), "{:?}", rt.state.status);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("{query} exact visible source hit after {:?}", started.elapsed());
+    };
+    set_query(&mut rt, "EARLY_MARK_3");
+    locate(&mut rt, 3, "EARLY_MARK_3", 2);
+    set_query(&mut rt, "LATE_MARK_3");
+    locate(&mut rt, 3, "LATE_MARK_3", size as u64 - "LATE_MARK_3\n".len() as u64);
+
+    rt.click("select-2");
+    set_query(&mut rt, "no matching token in this fixture");
+    key(&mut rt, Key::Function(3));
+    let cancelled = rt.state.docs[2].large.as_ref().unwrap().find.as_ref().unwrap().stop.clone();
+    rt.click("select-1");
+    set_query(&mut rt, "EARLY_MARK_1");
+    locate(&mut rt, 1, "EARLY_MARK_1", 2);
+    assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(rt.state.docs[2].large.as_ref().unwrap().hit.is_none());
+    assert!(rt.find("disk-hit-2").is_none());
+    assert!(rt.find("disk-hit-3").is_none());
+    if let Ok(status) = fs::read_to_string("/proc/self/status")
+        && let Some(peak) = status.lines().find(|line| line.starts_with("VmHWM:"))
+    {
+        println!("Test process peak RSS: {peak}");
+    }
+}
+
+#[test]
 fn large_file_reload_preserves_read_only_then_restores_editing_if_file_shrinks() {
     let f = Fixture::new();
     let p = f.file("Large.md", "");
@@ -541,8 +659,13 @@ fn large_file_reload_preserves_read_only_then_restores_editing_if_file_shrinks()
     fs::write(&p, &body).unwrap();
     assert!(state.refresh(true));
     let r = state.docs[1].large.as_mut().unwrap();
-    let pages = r.worker.take().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
-    assert!(r.source.read_page(*pages.last().unwrap()).unwrap().ends_with("# Updated tail\n"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while r.worker.is_some() {
+        r.poll_index().unwrap();
+        assert!(std::time::Instant::now() < deadline, "page index should finish");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(r.source.read_page(*r.pages.last().unwrap()).unwrap().ends_with("# Updated tail\n"));
     fs::write(&p, "# Small again\n").unwrap();
     assert!(state.refresh(true));
     assert!(state.docs[1].large.is_none());

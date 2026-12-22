@@ -1,7 +1,17 @@
 use super::{Document, Mode, PreviewLayout, State};
 use nomder_core::session::{Reading, Snapshot, Tab, Target, View};
 use rune::Tx;
-use std::time::{Duration, UNIX_EPOCH};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
+};
+
+/// A named file that could not be reopened, not a document or an editable buffer.
+pub(crate) struct UnavailableTab {
+    /// Number of stored, live tabs before this entry.
+    before: usize,
+    tab: Tab,
+}
 
 impl State {
     pub(crate) fn restore_session(&mut self) {
@@ -10,6 +20,7 @@ impl State {
             return;
         }
         let snapshot = self.session.snapshot().clone();
+        self.unavailable_tabs.clear();
         let recovered = self.active_doc().map(|d| d.id).filter(|&id| id != 0);
         // The built-in Welcome tab is a first-run document, not a session entry.
         self.docs.retain(|d| d.id != 0);
@@ -24,13 +35,16 @@ impl State {
         // Resolve aliases once and only move entries that were opened successfully.
         let mut ordered = 0;
         let mut selected = None;
-        let mut missed = 0;
+
         for (slot, tab) in snapshot.tabs().iter().enumerate() {
             match &tab.target {
                 Target::Named(path) => {
                     self.open_batch(std::slice::from_ref(path), false);
                     if !self.status.is_empty() {
-                        missed += 1;
+                        self.unavailable_tabs.push(UnavailableTab {
+                            before: ordered,
+                            tab: tab.clone(),
+                        });
                         continue;
                     }
                 }
@@ -41,30 +55,18 @@ impl State {
                         .position(|d| d.untitled.is_some_and(|t| t.id == key.id))
                     {
                         self.active = index;
-                    } else if self.drafts.as_ref().is_some_and(|store| store.was_closed(key.id)) {
+                    } else if self
+                        .drafts
+                        .as_ref()
+                        .is_some_and(|store| store.was_closed(key.id))
+                    {
                         continue;
                     } else {
                         self.add_untitled(Some(*key));
                     }
                 }
             }
-            let d = &mut self.docs[self.active];
-            d.pinned = tab.pinned;
-            d.reading_position.session = tab.reading;
-            if d.large.is_none() {
-                d.mode = match tab.view {
-                    View::Preview if d.draft_key.is_some() => Mode::Editor,
-                    View::Preview => Mode::Preview,
-                    View::Editor => Mode::Editor,
-                    View::Split => Mode::Split,
-                };
-                if d.draft_key.is_none() {
-                    // Prefer the position written alongside the recovered draft text.
-                    // Rune clamps both out-of-bounds and mid-character offsets.
-                    d.edit.set_caret(tab.caret as usize);
-                    d.session_caret = (d.edit.focus > 0).then_some(d.edit.focus);
-                }
-            }
+            apply_tab(&mut self.docs[self.active], tab);
             if snapshot.active() == Some(slot) {
                 selected = Some(self.docs[self.active].id);
             }
@@ -80,24 +82,134 @@ impl State {
             .unwrap_or(0);
         self.status = if !prior_status.is_empty() {
             prior_status
-        } else if missed != 0 {
-            format!("{missed} previous tab(s) could not be reopened.")
+        } else if !self.unavailable_tabs.is_empty() {
+            self.unavailable_tab_message()
         } else {
             String::new()
         };
     }
 
-    pub(crate) fn persist_session(&mut self) {
+    pub(crate) fn has_unavailable_tabs(&self) -> bool {
+        !self.unavailable_tabs.is_empty()
+    }
+
+    fn unavailable_tab_message(&self) -> String {
+        format!(
+            "{} previous tab(s) unavailable. Use ⋮ → Retry Unavailable Tabs.",
+            self.unavailable_tabs.len()
+        )
+    }
+
+    /// A normal Open also consumes the deferred entry, so closing that document
+    /// later does not restore it again. Do not replace a live document's view
+    /// state merely because an alias resolves to a file that is already open.
+    pub(super) fn claim_unavailable(&mut self, requested: &Path, new: bool) {
+        let i = self.active;
+        let Some(d) = self.docs.get(i) else { return };
+        let Some(slot) = self.unavailable_tabs.iter().position(|entry| {
+            matches!(&entry.tab.target, Target::Named(path)
+                if path == requested || d.path.as_ref() == Some(path))
+        }) else {
+            return;
+        };
+        let UnavailableTab { before, tab } = self.unavailable_tabs.remove(slot);
+        if new {
+            let mut d = self.docs.remove(i);
+            let id = d.id;
+            apply_tab(&mut d, &tab);
+            let index = self
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| tab_target(d).is_some())
+                .nth(before)
+                .map_or(self.docs.len(), |(i, _)| i);
+            self.docs.insert(index, d);
+            self.docs.sort_by_key(|d| !d.pinned);
+            self.active = self.docs.iter().position(|d| d.id == id).unwrap_or(0);
+            let rank = self.docs[..self.active]
+                .iter()
+                .filter(|d| tab_target(d).is_some())
+                .count();
+            for (n, entry) in self.unavailable_tabs.iter_mut().enumerate() {
+                if rank < entry.before || (rank == entry.before && n >= slot) {
+                    entry.before += 1;
+                }
+            }
+        }
+    }
+
+    pub(super) fn before_tab_closed(&mut self, index: usize) {
+        let Some(target) = tab_target(&self.docs[index]) else {
+            return;
+        };
+        self.unavailable_tabs
+            .retain(|entry| entry.tab.target != target);
+        let rank = self.docs[..index]
+            .iter()
+            .filter(|d| tab_target(d).is_some())
+            .count();
+        for entry in &mut self.unavailable_tabs {
+            if rank < entry.before {
+                entry.before -= 1;
+            }
+        }
+    }
+
+    pub(crate) fn retry_unavailable_tabs(&mut self, tx: &mut Tx) {
+        let active = self.active_doc().map(|d| d.id);
+        let paths = self
+            .unavailable_tabs
+            .iter()
+            .filter_map(|entry| match &entry.tab.target {
+                Target::Named(path) => Some(path.clone()),
+                Target::Untitled(_) => None,
+            })
+            .collect::<Vec<PathBuf>>();
+        let mut first_reopened = None;
+        for path in &paths {
+            let prior = self.next_id;
+            self.open_batch(std::slice::from_ref(path), false);
+            if self.status.is_empty() {
+                self.claim_unavailable(path, self.next_id != prior);
+                first_reopened = first_reopened.or_else(|| self.active_doc().map(|d| d.id));
+            }
+        }
+        self.active = active
+            .or(first_reopened)
+            .and_then(|id| self.docs.iter().position(|d| d.id == id))
+            .unwrap_or(0);
+        let reopened = paths.len() - self.unavailable_tabs.len();
+        self.status = if self.has_unavailable_tabs() {
+            self.unavailable_tab_message()
+        } else {
+            format!("Reopened {reopened} previous tab(s).")
+        };
+        self.persist_session();
+        self.reveal_active_tab(tx);
+    }
+
+    pub(crate) fn forget_unavailable_tabs(&mut self) {
+        let count = self.unavailable_tabs.len();
+        self.unavailable_tabs.clear();
+        self.status = format!("Forgot {count} unavailable tab(s). No files were removed.");
+        self.persist_session();
+    }
+
+    /// Whether a visible save warning changed; callers may use this to redraw.
+    pub(crate) fn persist_session(&mut self) -> bool {
         if !self.session.has_saved_snapshot()
             && self.docs.len() == 1
             && self.docs[0].id == 0
             && tab_target(&self.docs[0]).is_none()
         {
             // Do not mark an unclosed first-run Welcome tab as dismissed.
-            return;
+            return false;
         }
-        let snapshot = Snapshot::new(
-            self.docs.iter().filter_map(|d| {
+        let mut tabs: Vec<_> = self
+            .docs
+            .iter()
+            .filter_map(|d| {
                 Some(Tab {
                     target: tab_target(d)?,
                     view: match d.mode {
@@ -109,12 +221,37 @@ impl State {
                     pinned: d.pinned,
                     reading: saved_reading(d),
                 })
-            }),
+            })
+            .collect();
+        if !self.unavailable_tabs.is_empty() {
+            let live: std::collections::HashSet<_> =
+                tabs.iter().map(|tab| tab.target.clone()).collect();
+            let mut inserted = 0;
+            for entry in &self.unavailable_tabs {
+                if !live.contains(&entry.tab.target) {
+                    let slot = (entry.before + inserted).min(tabs.len());
+                    tabs.insert(slot, entry.tab.clone());
+                    inserted += 1;
+                }
+            }
+        }
+        let snapshot = Snapshot::new(
+            tabs.into_iter(),
             self.active_doc().and_then(tab_target).as_ref(),
         );
-        if let Err(err) = self.session.save(snapshot) {
-            eprintln!("nomder: could not save open tabs: {err}");
+        let warning = self
+            .session
+            .save(snapshot)
+            .err()
+            .map(|err| format!("Open tabs may not be restored: {err}"));
+        if self.session_warning != warning {
+            if let Some(err) = &warning {
+                eprintln!("nomder: {err}");
+            }
+            self.session_warning = warning;
+            return true;
         }
+        false
     }
 
     /// Restore only the visible document. Keep the provisional first screen
@@ -254,6 +391,25 @@ impl Document {
             0.,
             target.clamp(0., pos.max[1]),
         );
+    }
+}
+
+fn apply_tab(d: &mut Document, tab: &Tab) {
+    d.pinned = tab.pinned;
+    d.reading_position.session = tab.reading;
+    if d.large.is_none() {
+        d.mode = match tab.view {
+            View::Preview if d.draft_key.is_some() => Mode::Editor,
+            View::Preview => Mode::Preview,
+            View::Editor => Mode::Editor,
+            View::Split => Mode::Split,
+        };
+        if d.draft_key.is_none() {
+            // Prefer the position written alongside the recovered draft text.
+            // Rune clamps both out-of-bounds and mid-character offsets.
+            d.edit.set_caret(tab.caret as usize);
+            d.session_caret = (d.edit.focus > 0).then_some(d.edit.focus);
+        }
     }
 }
 

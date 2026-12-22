@@ -78,12 +78,14 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     }
     tx.focus("find", true);
 }
+pub(crate) const SEARCHING_DISK: &str = "Searching file source…";
+
 pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     let q = s.query.text.clone();
     if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut()) {
         if q.is_empty() { return; }
         s.status = match r.start_find(&q, forward) {
-            Ok(()) => "Searching file source…".into(),
+            Ok(()) => SEARCHING_DISK.into(),
             Err(error) => error,
         };
         tx.wake_after(std::time::Duration::from_millis(30));

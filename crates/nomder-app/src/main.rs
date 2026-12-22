@@ -24,3 +24,6 @@ mod feature_tests;
 
 #[cfg(test)]
 mod preview_style_tests;
+
+#[cfg(test)]
+mod session_tests;

@@ -1,14 +1,14 @@
-//! One bounded background lane for long read-only document scans.
+//! Separate bounded lanes for bulk indexing and interactive read-only Find.
 use std::sync::{OnceLock, mpsc};
 
 type Job = Box<dyn FnOnce() + Send>;
 const WAITING: usize = 16;
 type Sender = mpsc::SyncSender<Job>;
 
-fn queue(capacity: usize) -> Result<Sender, String> {
+fn queue(name: &'static str, capacity: usize) -> Result<Sender, String> {
     let (sender, receiver) = mpsc::sync_channel::<Job>(capacity);
     std::thread::Builder::new()
-        .name("nomder-disk-scan".into())
+        .name(name.into())
         .spawn(move || {
             while let Ok(job) = receiver.recv() {
                 job();
@@ -25,9 +25,16 @@ fn submit(sender: &Sender, job: Job) -> Result<(), String> {
     })
 }
 
-pub(super) fn enqueue(job: impl FnOnce() + Send + 'static) -> Result<(), String> {
+pub(super) fn enqueue_index(job: impl FnOnce() + Send + 'static) -> Result<(), String> {
     static SENDER: OnceLock<Result<Sender, String>> = OnceLock::new();
-    let sender = SENDER.get_or_init(|| queue(WAITING)).as_ref().map_err(Clone::clone)?;
+    let sender = SENDER.get_or_init(|| queue("nomder-disk-index", WAITING)).as_ref().map_err(Clone::clone)?;
+    submit(sender, Box::new(job))
+}
+
+pub(super) fn enqueue_find(job: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    // Indexing multiple tabs must never block Find in the active document.
+    static SENDER: OnceLock<Result<Sender, String>> = OnceLock::new();
+    let sender = SENDER.get_or_init(|| queue("nomder-disk-find", WAITING)).as_ref().map_err(Clone::clone)?;
     submit(sender, Box::new(job))
 }
 
@@ -40,7 +47,7 @@ mod tests {
 
     #[test]
     fn bounded_queue_skips_cancelled_waiter_and_does_not_block_first_page() {
-        let pool = queue(1).unwrap();
+        let pool = queue("nomder-test-index", 1).unwrap();
         let (started, wait) = mpsc::channel();
         let (release, hold) = mpsc::channel();
         let (first_done, running) = mpsc::channel();

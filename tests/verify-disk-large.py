@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
-"""Exercise the actual Nomder process with 128/256 MiB Markdown, no desktop GPU required."""
-import hashlib, json, os, pathlib, subprocess, sys, tempfile, time
+"""Exercise the actual Nomder process with large Markdown, no desktop GPU required."""
+import argparse
+import hashlib, json, os, pathlib, subprocess, tempfile, time
 
-binary = pathlib.Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=pathlib.Path)
+parser.add_argument("--mib", type=int, metavar="17–256",
+                    help="run one fixture size instead of the 128/256 MiB pair")
+args = parser.parse_args()
+if args.mib is not None and not 17 <= args.mib <= 256:
+    parser.error("--mib must be between 17 and 256")
+binary = args.binary.resolve()
+sizes = (args.mib,) if args.mib is not None else (128, 256)
 with tempfile.TemporaryDirectory(prefix="nomder-disk-e2e-") as temp:
-    root = pathlib.Path(temp)
-    for mib in (128, 256):
+    for mib in sizes:
+        root = pathlib.Path(temp) / str(mib)
+        root.mkdir()
         file = root / f"large-{mib}.md"
         section = ("# First screen\r\n\r\n" + "普通 content. " * 450 + "\r\n\r\n").encode()
         with file.open("wb") as out:
@@ -37,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-disk-e2e-") as temp:
                 if pid:
                     process.returncode = os.waitstatus_to_exitcode(status)
                     break
-                if time.monotonic() - clock > 90:
+                if time.monotonic() - clock > 120:
                     process.kill()
                     process.wait()
                     raise TimeoutError(name)
@@ -60,9 +70,13 @@ with tempfile.TemporaryDirectory(prefix="nomder-disk-e2e-") as temp:
         found = run("find", [
             {"t":.2,"type":"key","name":"f","cmd":True},
             {"t":.4,"type":"type","text":"unique_marker_nomder","every":.04},
-            {"t":1.6,"type":"tap","key":"next"}], at=6)
+            {"t":1.6,"type":"tap","key":"next"},
+            # Scanning runs on a background worker. Wait for the result itself,
+            # not a wall-clock guess that fails on a loaded Debug runner.
+            {"t":1.9,"type":"pointer-leave","key":"disk-hit-1","wait_s":75}], at=2.5)
         hit = next((el for el in found if el.get("key","").startswith("disk-hit-") and el.get("text")=="unique_marker_nomder"), None)
         assert hit, [(e.get("key"),str(e.get("text"))[:100]) for e in found if e.get("text") is not None][-25:]
         assert 0 <= hit["rect"][1] < 620, hit
         assert next(el["text"] for el in found if el.get("key")=="page-jump") == count.split()[-1]
         assert digest() == original
+        print(f"PASS: {mib} MiB first page, last page, Find, and original bytes", flush=True)

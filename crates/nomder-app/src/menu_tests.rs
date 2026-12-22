@@ -151,6 +151,36 @@ fn more_save_as_creates_copy_without_clobbering_existing_file() {
     assert!(!rt.state.docs[1].dirty());
 }
 #[test]
+fn save_as_only_accepts_paths_that_nomder_can_reopen() {
+    let f = Fixture::new();
+    let source = f.file("Original.md", "# Original");
+    let bad = f.0.join("report.log");
+    let accepted = f.0.join("报告.TXT");
+    let mut rt = runtime(std::slice::from_ref(&source));
+    rt.update(|s, _| s.autosave = false);
+    edit(&mut rt, "Z");
+    let edited = rt.state.active_doc().unwrap().edit.text.clone();
+
+    more(&mut rt, "save-as");
+    rt.resolve_file_dialog(Some(bad.clone())).unwrap();
+    settle(&mut rt);
+    assert!(!bad.exists(), "unsupported Save As target was written");
+    assert!(rt.state.status.contains(".md"));
+    assert_eq!(active_path(&rt), Some(source.as_path()));
+    assert!(rt.state.active_doc().unwrap().dirty());
+    assert_eq!(fs::read_to_string(&source).unwrap(), "# Original");
+
+    more(&mut rt, "save-as");
+    rt.resolve_file_dialog(Some(accepted.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(active_path(&rt), Some(accepted.as_path()));
+    assert_eq!(fs::read_to_string(&accepted).unwrap(), edited);
+    let reopened = runtime(&[accepted.clone()]);
+    assert_eq!(active_path(&reopened), Some(accepted.as_path()));
+    assert_eq!(reopened.state.active_doc().unwrap().edit.text, edited);
+}
+
+#[test]
 fn more_find_shows_and_focuses_rendered_search_from_editor() {
     let f = Fixture::new();
     let a = f.file("A.md", "# Title\n\nNeedle and another Needle");

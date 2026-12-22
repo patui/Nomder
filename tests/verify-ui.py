@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
             args.extend(("--tree-at", times))
         if realtime:
             args.append("--realtime")
-        run = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+        run = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True, timeout=180)
         assert run.returncode == 0 and path.is_file(), run.stderr
         return elements(path)
 
@@ -101,10 +101,10 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert "标题、正文" in [e.get("text") for e in render]
     assert any(e.get("role") == "columnheader" for e in render)
 
-    editor = replay("editor", "Welcome.md", 0.8)
+    editor = replay("editor", "tests/reading.md", 0.8)
     assert node(editor, "gutter-numbers") and node(editor, "input")
     assert node(editor, "heading-1-0") is None
-    assert "println!" in text(editor, "input")
+    assert "```mermaid\nflowchart LR" in text(editor, "input")
     assert any(e.get("role") == "listitem" for e in preview)
 
 
@@ -163,7 +163,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
         run = subprocess.run(
             [str(app), str(edited), "--size", "957x522", "--script", f"tests/{script}.json",
              "--at", "2", "--snap", str(tmp / f"{script}.png"), "--tree", str(path)],
-            cwd=root, env=env, capture_output=True, text=True, timeout=30,
+            cwd=root, env=env, capture_output=True, text=True, timeout=120,
         )
         assert run.returncode == 0 and not path.exists(), (script, run.stderr)
         assert edited.read_text(encoding="utf-8") == original
@@ -180,9 +180,18 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
 
     search = replay("interaction", None, 1.9)
     assert text(search, "find") == "Markdown"
-    outline = replay("outline", None, 1.5)
-    assert node(outline, "heading-0-0")["rect"][1] < 0
-    assert 0 < node(outline, "heading-0-5")["rect"][1] < 522
+    # Keep the far-away outline target independent of changes to Welcome.md.
+    outline_file = tmp / "Long outline.md"
+    outline_file.write_text(
+        "".join(f"## Section {i}\n\n" + "Paragraph between headings.\n\n" * 22
+                for i in range(1, 7)), encoding="utf-8"
+    )
+    replay("outline", outline_file, 1.5, "0.55,1.5")
+    before, after = (elements(tmp / f"outline.{i}.json") for i in range(2))
+    target = "heading-1-5"
+    assert node(before, target)["rect"][1] > 522
+    assert node(after, "heading-1-0")["rect"][1] < 0
+    assert 0 < node(after, target)["rect"][1] < 522
 
 print("PASS: preview, file picker, split drag, tab hover, large-file paging, recent files, both menus, quit guard, editing & save, search, outline")
 

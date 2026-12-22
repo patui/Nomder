@@ -61,6 +61,8 @@ pub(crate) struct State {
     pub(crate) recent_menu: bool,
     pub(crate) recent: nomder_core::recent::Recent,
     pub(crate) session: nomder_core::session::Session,
+    pub(crate) unavailable_tabs: Vec<session::UnavailableTab>,
+    pub(crate) session_warning: Option<String>,
     pub(crate) window_geometry: nomder_core::window_geometry::Store,
     pub(crate) autosave: bool,
     pub(crate) drafts: Option<nomder_core::drafts::Drafts>,
@@ -110,6 +112,8 @@ impl Default for State {
             recent_menu: false,
             recent: Default::default(),
             session: Default::default(),
+            unavailable_tabs: Vec::new(),
+            session_warning: None,
             window_geometry: Default::default(),
             autosave: false,
             drafts: None,
@@ -184,6 +188,9 @@ impl State {
             {
                 self.active = i;
                 recent_changed |= remember && self.recent.remember(&path);
+                if remember {
+                    self.claim_unavailable(p, false);
+                }
                 continue;
             }
             match read_document(&path) {
@@ -198,6 +205,9 @@ impl State {
                         .push(Document::from_disk(self.next_id, path, disk));
                     self.next_id += 1;
                     self.active = self.docs.len() - 1;
+                    if remember {
+                        self.claim_unavailable(p, true);
+                    }
                 }
                 Err(e) => {
                     errors += 1;
@@ -232,9 +242,16 @@ impl State {
     }
 
     pub(crate) fn close(&mut self, i: usize) {
-        if i >= self.docs.len() {
-            return;
+        if self.close_inner(i) {
+            self.persist_session();
         }
+    }
+
+    fn close_inner(&mut self, i: usize) -> bool {
+        if i >= self.docs.len() {
+            return false;
+        }
+        self.before_tab_closed(i);
         if self.hovered_tab == Some(self.docs[i].id) {
             self.hovered_tab = None;
         }
@@ -257,9 +274,7 @@ impl State {
             self.query = rune::TextEdit::new("");
         }
         self.sync_file_watch();
-        if self.docs.is_empty() || closed.id == 0 {
-            self.persist_session();
-        }
+        true
     }
     // A pin guards against bulk actions, not an explicit close or window exit.
     // Filter before attempting autosave: preserving the tab must not write it.
@@ -272,7 +287,7 @@ impl State {
     pub(crate) fn close_group(&mut self, selected: usize, right_only: bool) {
         let mut skipped = 0;
         let mut backup = None;
-        let mut closed_untitled = false;
+        let mut closed = false;
         let mut error = None;
         for i in (0..self.docs.len()).rev() {
             if !self.group_close_candidate(selected, right_only, i) {
@@ -285,8 +300,7 @@ impl State {
             match self.prepare_untitled_close(i, true) {
                 Ok(path) => {
                     backup = path.or(backup);
-                    closed_untitled |= self.docs[i].untitled.is_some();
-                    self.close(i);
+                    closed |= self.close_inner(i);
                 }
                 Err(err) => {
                     skipped += 1;
@@ -294,7 +308,7 @@ impl State {
                 }
             }
         }
-        if closed_untitled {
+        if closed {
             self.persist_session();
         }
         self.status = if let Some(error) = error {

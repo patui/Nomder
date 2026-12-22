@@ -114,6 +114,15 @@ mod replay {
             .path
             .is_none());
         choose(&mut rt, id);
+        let invalid = f.0.join("Draft.log");
+        rt.resolve_file_dialog(Some(invalid.clone())).unwrap();
+        settle(&mut rt);
+        assert!(!invalid.exists());
+        assert!(rt.state.status.contains(".md"));
+        assert!(rt.state.docs.iter().find(|d| d.id == id).unwrap().path.is_none());
+        assert_eq!(active_path(&rt), Some(other.as_path()));
+
+        choose(&mut rt, id);
         rt.resolve_file_dialog(Some(f.0.join("Draft"))).unwrap();
         settle(&mut rt);
         let saved = f.0.join("Draft.md");

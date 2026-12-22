@@ -10,9 +10,10 @@ const MAGIC_V2: &[u8] = b"Nomder open tabs v2";
 const MAGIC_V3: &[u8] = b"Nomder open tabs v3";
 const MAGIC: &[u8] = b"Nomder open tabs v4";
 const READING_BYTES: usize = 45;
-const MAX_TABS: usize = 64;
+const MAX_TABS: usize = 256;
 const MAX_PATH: usize = 64 * 1024;
-const MAX_FILE: usize = MAGIC.len() + 8 + MAX_TABS * (12 + MAX_PATH + READING_BYTES);
+// Keep the pre-existing byte budget even though normal sessions may have more tabs.
+const MAX_FILE: usize = MAGIC.len() + 8 + 64 * (12 + MAX_PATH + READING_BYTES);
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,7 +130,6 @@ impl Snapshot {
         let mut seen = HashSet::new();
         let tabs: Vec<_> = tabs
             .filter(|tab| tab.target.valid() && seen.insert(tab.target.clone()))
-            .take(MAX_TABS)
             .collect();
         let active = active.and_then(|p| tabs.iter().position(|tab| &tab.target == p));
         Self { tabs, active }
@@ -192,7 +192,11 @@ impl Session {
             return Ok(());
         }
         let parent = file.parent().ok_or("Missing session directory")?;
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if snapshot.tabs.len() > MAX_TABS {
+            return Err(format!(
+                "Close tabs to save the workspace (limit: {MAX_TABS} tabs)."
+            ));
+        }
         let mut data = MAGIC.to_vec();
         data.extend_from_slice(&(snapshot.tabs.len() as u32).to_le_bytes());
         data.extend_from_slice(&snapshot.active.map_or(NONE, |i| i as u32).to_le_bytes());
@@ -223,7 +227,11 @@ impl Session {
             } else {
                 data.push(0);
             }
+            if data.len() > MAX_FILE {
+                return Err("Close tabs to save the workspace (tab metadata is too large).".into());
+            }
         }
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         replace(file, &data, false, || Ok(()))?;
         self.last = snapshot;
         self.has_saved_snapshot = true;
@@ -421,6 +429,37 @@ mod tests {
     }
 
     #[test]
+    fn session_roundtrips_beyond_old_64_tab_limit() {
+        let dir =
+            std::env::temp_dir().join(format!("nomder-session-old-limit-{}", std::process::id()));
+        let file = dir.join("open-tabs");
+        for count in [63, 64, 65] {
+            let paths: Vec<_> = (0..count).map(|i| dir.join(format!("{i}.md"))).collect();
+            let snapshot = Snapshot::new(
+                paths.iter().cloned().enumerate().map(|(i, path)| Tab {
+                    pinned: i == 0,
+                    target: Target::Named(path),
+                    view: View::Split,
+                    caret: i as u32,
+                    reading: None,
+                }),
+                paths.last().cloned().map(Target::Named).as_ref(),
+            );
+            let mut store = Session::load(file.clone());
+            store.save(snapshot).unwrap();
+            let restored = Session::load(file.clone());
+            assert_eq!(restored.snapshot().tabs().len(), count);
+            assert_eq!(restored.snapshot().active(), Some(count - 1));
+            assert!(restored.snapshot().tabs()[0].pinned);
+            assert_eq!(
+                restored.snapshot().tabs()[count - 1].caret,
+                (count - 1) as u32
+            );
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn invalid_or_oversize_session_cannot_restore_paths() {
         assert!(decode(MAGIC).is_none());
         let mut data = MAGIC.to_vec();
@@ -441,8 +480,16 @@ mod tests {
             }),
             paths.last().cloned().map(Target::Named).as_ref(),
         );
-        assert_eq!(snapshot.tabs.len(), MAX_TABS);
-        assert_eq!(snapshot.active, None);
+        assert_eq!(snapshot.tabs.len(), MAX_TABS + 2);
+        assert_eq!(snapshot.active, Some(MAX_TABS + 1));
+        let folder = dir.join(format!("nomder-oversize-session-{}", std::process::id()));
+        let file = folder.join("open-tabs");
+        let mut store = Session::load(file.clone());
+        store.save(Snapshot::default()).unwrap();
+        let previous = fs::read(&file).unwrap();
+        assert!(store.save(snapshot).unwrap_err().contains("limit"));
+        assert_eq!(fs::read(&file).unwrap(), previous);
+        let _ = fs::remove_dir_all(folder);
     }
 
     #[test]

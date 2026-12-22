@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "baseline_commit": "437781fd2051892bda110532fe54060af60be1ea",
+  "pairs": 8,
+  "conditions": {
+    "host": "REPLACE: pseudonymous same Linux x64 host and CPU/RAM",
+    "target": "x86_64-unknown-linux-gnu",
+    "rustc": "REPLACE: rustc -Vv identification",
+    "profile": "release",
+    "features": [],
+    "rustflags": "",
+    "build_recipe": "REPLACE: pinned versions and exact common build recipe",
+    "backend": "REPLACE: per-app hardware GPU adapter and driver identifier",
+    "display": "REPLACE: display server, refresh rate, DPI, window geometry, theme",
+    "fonts": "REPLACE: fontconfig/font fingerprint and document font settings",
+    "cache_mode": "process_cold_os_warm",
+    "harness": "REPLACE: benchmark runner and fixture generator digest"
+  },
+  "workloads": [
+    {
+      "id": "rich_8mib",
+      "fixture_sha256": "2194754b49551619eafcc4c7eb1902b3c4eb1bd8683b0b749cc5f52d80993321",
+      "mode": "rich_preview",
+      "metrics": {
+        "first_render_ms": { "min_gain_pct": 10, "max_outlier_pct": 20 },
+        "wheel_to_paint_ms": { "max_regression_pct": 5, "max_outlier_pct": 20 },
+        "peak_pss_mib": { "max_regression_pct": 5, "max_outlier_pct": 20 }
+      }
+    },
+    {
+      "id": "rich_256kib",
+      "fixture_sha256": "bac344815e9de81081b64e4428961f52a9adde8c544bc1c154994de4add04d48",
+      "mode": "rich_preview",
+      "metrics": {
+        "first_render_ms": { "max_regression_pct": 5, "max_outlier_pct": 20 },
+        "peak_pss_mib": { "max_regression_pct": 5, "max_outlier_pct": 20 }
+      }
+    }
+  ]
+}

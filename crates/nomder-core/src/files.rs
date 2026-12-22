@@ -135,15 +135,17 @@ pub fn canonical_destination(path: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(path.file_name().ok_or("Missing file name")?))
 }
 
+pub const MARKDOWN_EXTENSIONS: [&str; 4] = ["md", "markdown", "mdown", "txt"];
+
 /// Only accept known Markdown and plain-text extensions.
 pub fn markdown_path(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|x| x.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("md" | "markdown" | "mdown" | "txt")
-    )
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            MARKDOWN_EXTENSIONS
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
+        })
 }
 
 /// Check the file against the loaded revision before atomically replacing it.

@@ -143,6 +143,20 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 .disabled(d.is_none_or(|d| d.large.is_some()))
                 .shortcut(format!("{modifier}Shift+S")),
         );
+    let menu = if s.has_unavailable_tabs() {
+        menu.item(action(
+            "retry-unavailable-tabs",
+            "Retry Unavailable Tabs",
+            State::retry_unavailable_tabs,
+        ))
+        .item(action(
+            "forget-unavailable-tabs",
+            "Forget Unavailable Tabs",
+            |s, _| s.forget_unavailable_tabs(),
+        ))
+    } else {
+        menu
+    };
     menu.separator()
         .item(
             action("show-find", "Find…", reveal_find)

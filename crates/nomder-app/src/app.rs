@@ -1,6 +1,6 @@
 use crate::{
     ui::{
-        panels::{find_step, reveal_find},
+        panels::{SEARCHING_DISK, find_step, reveal_find},
         view,
     },
     workspace::{State, commands::open_dialog},
@@ -28,23 +28,19 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut changed = crate::cjk_font::register(tx);
     changed |= s.math.changed();
     let mut match_ready = None;
+    let mut cancelled_find = false;
     let active = s.active;
     for d in &mut s.docs {
-        if let Some(r) = &mut d.large && let Some(inbox) = &r.worker {
-            use std::sync::mpsc::TryRecvError;
-            match inbox.try_recv() {
-                Ok(result) => {
-                    r.worker = None;
-                    match result {
-                        Ok(pages) if !pages.is_empty() => r.pages = pages,
-                        Ok(_) => {}
-                        Err(error) => { r.index_error = Some(error.clone()); s.status = error; },
-                    }
-                    changed = true;
-                }
-                Err(TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
-                Err(TryRecvError::Disconnected) => { r.worker = None; r.index_error = Some("Page indexing interrupted".into()); changed = true; }
+        let Some(r) = &mut d.large else { continue };
+        match r.poll_index() {
+            Ok(update) => changed |= update,
+            Err(error) => {
+                s.status = error;
+                changed = true;
             }
+        }
+        if r.worker.is_some() {
+            tx.wake_after(Duration::from_millis(30));
         }
     }
     changed |= s.restore_session_reading(tx);
@@ -52,6 +48,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         let Some(r) = &mut d.large else { continue };
         if r.find.as_ref().is_some_and(|f| i != active || !s.find_open || f.query != s.query.text) {
             r.find = None;
+            cancelled_find = true;
         }
         if r.hit.as_ref().is_some_and(|(q,_)| !s.find_open || q != &s.query.text) {
             r.hit = None;
@@ -60,31 +57,40 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         if i == active && std::mem::take(&mut r.reveal_hit) && r.hit.is_some() {
             tx.scroll_center_in_instant(format!("scroll-{}", d.id), format!("disk-hit-{}", d.id));
         }
-        if let Some(f) = &r.find && r.worker.is_none() {
-            use std::sync::mpsc::TryRecvError;
-            match f.inbox.try_recv() {
-                Ok(result) => {
-                    match_ready = Some((f.query.clone(), result));
-                    r.find = None;
-                    changed = true;
-                }
-                Err(TryRecvError::Empty) => tx.wake_after(Duration::from_millis(30)),
-                Err(TryRecvError::Disconnected) => { r.find = None; changed = true; }
+        if i == active && r.find.is_some() {
+            if let Some(result) = r.poll_find() {
+                let find = r.find.take().expect("completed Find has a request");
+                match_ready = Some((d.id, find.query.clone(), result));
+                changed = true;
+            } else {
+                tx.wake_after(Duration::from_millis(30));
             }
         }
     }
-    if let Some((query,result)) = match_ready {
+    if cancelled_find && match_ready.is_none() && s.status == SEARCHING_DISK
+        && s.active_doc().and_then(|d| d.large.as_ref()).is_none_or(|r| r.find.is_none())
+    {
+        s.status.clear();
+        changed = true;
+    }
+    if let Some((doc_id, query, result)) = match_ready
+        && s.find_open && s.query.text == query
+        && s.active_doc().is_some_and(|d| d.id == doc_id)
+    {
         match result {
             Ok(Some((page, pos))) => {
                 s.go_to_page(Some(page + 1), tx);
                 if s.status.is_empty() && let Some(d) = s.active_doc_mut()
                     && let Some(r) = &mut d.large && r.current == page {
-                    r.hit = Some((query, pos));
-                    // Navigation resets the old page's offset. Wait for the
-                    // new page to mount before revealing its exact source hit.
-                    r.reveal_hit = true;
-                    tx.wake_after(Duration::from_millis(32));
-                    s.status = format!("Match on page {}; file byte {}", page + 1, pos + 1);
+                    if r.page_has_hit_prefix(pos, &query) {
+                        r.hit = Some((query, pos));
+                        // Wait for the new page to mount before revealing its source hit.
+                        r.reveal_hit = true;
+                        tx.wake_after(Duration::from_millis(32));
+                        s.status = format!("Match on page {}; file byte {}", page + 1, pos + 1);
+                    } else {
+                        s.status = "Search result no longer matches this file. Reload and retry.".into();
+                    }
                 }
             }
             Ok(None) => s.status = "No match in file.".into(),
@@ -134,7 +140,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if polling_due {
         s.last_check = now;
-        s.persist_session();
+        changed |= s.persist_session();
         flush_window_geometry(s, tx);
         changed |= if let Some(batch) = &batch {
             // Let debounced writes settle even if the fallback tick lands in a

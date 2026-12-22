@@ -2,9 +2,9 @@
 mod fs;
 #[cfg(test)]
 mod tests;
-use super::State;
+use super::{State, commands::markdown_dialog_options};
 use nomder_core::files::markdown_path;
-use rune::{FileDialogOptions, TextEdit, Tx};
+use rune::{TextEdit, Tx};
 use std::path::{Path, PathBuf};
 
 pub(crate) struct Pending {
@@ -30,11 +30,7 @@ impl State {
             // Reuse Save As's save_at operation. Capture the clicked ID, not
             // the active tab index (the list may change while the picker is open).
             tx.save_file(
-                FileDialogOptions {
-                    title: "Save Markdown".into(),
-                    file_name: Some(d.title()),
-                    ..Default::default()
-                },
+                markdown_dialog_options("Save Markdown", Some(d.title())),
                 move |s: &mut State, result, _| match result {
                     Ok(Some(path)) => {
                         if let Err(e) = s.save_rename_pick(id, path) {
@@ -76,7 +72,7 @@ impl State {
         Ok(())
     }
 
-    fn save_rename_pick(&mut self, id: u64, mut path: PathBuf) -> Result<(), String> {
+    fn save_rename_pick(&mut self, id: u64, path: PathBuf) -> Result<(), String> {
         let Some(i) = self
             .docs
             .iter()
@@ -84,10 +80,7 @@ impl State {
         else {
             return Ok(());
         };
-        if path.extension().is_none() {
-            path.set_extension("md");
-        }
-        self.save_at(i, path)?;
+        self.save_dialog_at(i, path)?;
         self.persist_session();
         Ok(())
     }
