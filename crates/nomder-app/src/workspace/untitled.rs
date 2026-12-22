@@ -86,8 +86,9 @@ impl State {
         self.next_untitled = self.next_untitled.max(tab.number + 1);
         let mut doc = Document::new(self.next_id, None, String::new(), None, 0);
         doc.untitled = Some(tab);
+        let id = doc.id;
         self.docs.push(doc);
-        self.active = self.docs.len() - 1;
+        self.select_existing(Some(id));
         self.next_id += 1;
     }
 }

@@ -24,8 +24,8 @@ fn from_more_settings_is_not_a_document_and_cannot_edit_or_close_the_source() {
     key(&mut rt, Key::Text("sentinel".into()));
     let docs = rt.state.docs.len();
     let doc = rt.state.active_doc().unwrap();
-    let (id, source, caret) = (doc.id, doc.edit.text.clone(), doc.edit.focus);
-    let active = rt.state.active;
+    let (id, source, caret) = (doc.id, doc.editor().text.clone(), doc.editor().focus);
+    let active = rt.state.active_index().unwrap();
     more(&mut rt, "settings");
     assert!(rt.find("settings-view").is_some());
     assert!(rt.find(&format!("source-{id}")).is_none());
@@ -34,17 +34,17 @@ fn from_more_settings_is_not_a_document_and_cannot_edit_or_close_the_source() {
     rt.key(command(','));
     settle(&mut rt);
     assert_eq!(rt.state.docs.len(), docs);
-    assert_eq!(rt.state.active, active);
+    assert_eq!(rt.state.active_index().unwrap(), active);
     rt.key(command('w'));
     settle(&mut rt);
     assert!(!rt.state.settings.is_open());
     assert_eq!(rt.state.active_doc().unwrap().id, id);
-    assert_eq!(rt.state.active_doc().unwrap().edit.text, source);
-    assert_eq!(rt.state.active_doc().unwrap().edit.focus, caret);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, source);
+    assert_eq!(rt.state.active_doc().unwrap().editor().focus, caret);
     assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
     assert!(rt.find(&format!("source-{id}")).is_some());
     assert!(rt.state.pending_close.is_none());
-    assert!(rt.state.active_doc().unwrap().edit.focused);
+    assert!(rt.state.active_doc().unwrap().editor().focused);
 
     // The visible return button reuses the same route as the existing shortcut.
     more(&mut rt, "settings");
@@ -54,16 +54,16 @@ fn from_more_settings_is_not_a_document_and_cannot_edit_or_close_the_source() {
     settle(&mut rt);
     assert!(!rt.state.settings.is_open());
     assert_eq!(rt.state.docs.len(), docs);
-    assert_eq!(rt.state.active, active);
+    assert_eq!(rt.state.active_index().unwrap(), active);
     let doc = rt.state.active_doc().unwrap();
-    assert_eq!(doc.edit.text, source);
-    assert_eq!(doc.edit.focus, caret);
+    assert_eq!(doc.editor().text, source);
+    assert_eq!(doc.editor().focus, caret);
     assert_eq!(doc.mode, Mode::Editor);
-    assert!(doc.edit.focused);
+    assert!(doc.editor().focused);
     let mut expected = source;
     expected.insert(caret, '!');
     key(&mut rt, Key::Text("!".into()));
-    assert_eq!(rt.state.active_doc().unwrap().edit.text, expected);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, expected);
 }
 #[test]
 fn shortcut_settings_uses_existing_preferences_and_nested_back_stays_on_settings() {

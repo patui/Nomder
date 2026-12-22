@@ -287,14 +287,14 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     .w_full()
                     .h(44.)
                     .items_center()
-                    .children(s.docs.iter().enumerate().map(|(i, d)| {
-                        let selected = s.active == i;
+                    .children(s.tab_headers().enumerate().map(|(i, d)| {
+                        let selected = d.selected;
                         let file_accent = if selected {
                             rgb(53, 112, 238)
                         } else {
                             rgb(96, 144, 246)
                         };
-                        let title = d.title();
+                        let title = d.title;
                         let label = if title.chars().count() > 29 {
                             format!("{}…", title.chars().take(28).collect::<String>())
                         } else {
@@ -302,8 +302,8 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                         };
                         let id = d.id;
                         let hovered = s.hovered_tab == Some(id);
-                        let dirty = d.dirty();
-                        let path = d.path.as_deref().map(display_path).unwrap_or_default();
+                        let dirty = d.dirty;
+                        let path = d.path.map(display_path).unwrap_or_default();
                         let lifted = s.tab_drag.lifted(id);
                         let base = col()
                             .key(format!("tab-{id}"))
@@ -376,13 +376,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                                                     tab_drag::gesture(s, id, drag, tx)
                                                 })
                                                 .on_press(move |s: &mut State| {
-                                                    if let Some(i) =
-                                                        s.docs.iter().position(|d| d.id == id)
-                                                    {
-                                                        s.active = i;
-                                                        s.search_index = None;
-                                                        s.status.clear();
-                                                    }
+                                                    s.activate_tab(id);
                                                 }),
                                         )
                                         .child(if d.pinned || selected || hovered {

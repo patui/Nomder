@@ -8,7 +8,7 @@ use rune_kit::Markdown;
 
 pub(super) fn find_panel(s: &State, count: usize) -> El {
     let t = tok::theme(s.dark);
-    let label = if s.docs[s.active].large.is_some() {
+    let label = if s.active_doc().expect("pane requires an active tab").large.is_some() {
         "Find in file source"
     } else {
         "Find in preview"
@@ -47,7 +47,7 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                 }),
         )
         .child(
-            text(if let Some(r) = s.docs[s.active].large.as_ref() {
+            text(if let Some(r) = s.active_doc().expect("pane requires an active tab").large.as_ref() {
                 if r.find.is_some() { "Searching…".to_owned() } else { String::new() }
             } else { count.to_string() })
                 .key("find-count")
@@ -122,7 +122,7 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
 }
 
 pub(super) fn large_reader(s: &State) -> El {
-    let d = &s.docs[s.active];
+    let d = s.active_doc().expect("pane requires an active tab");
     let r = d
         .large
         .as_ref()

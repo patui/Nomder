@@ -70,9 +70,7 @@ impl State {
             .iter()
             .position(|d| d.path.as_deref() == Some(&path))
         {
-            self.active = i;
-            self.search_index = None;
-            self.status.clear();
+            self.activate_tab(self.docs[i].id);
             if self.recent.remember(&path) {
                 self.persist_recent();
             }
@@ -122,6 +120,9 @@ impl State {
         if self.docs[i].large.is_some() {
             return Err(READ_ONLY.into());
         }
+        if !self.docs[i].resident() {
+            return Err("Cannot save a document that has not been opened.".into());
+        }
         if !markdown_path(&path) {
             return Err(SAVE_TYPE_ERROR.into());
         }
@@ -140,8 +141,8 @@ impl State {
         let d = &mut self.docs[i];
         let same_file = d.path.as_ref() == Some(&path);
         let baseline = same_file.then_some((d.saved.as_str(), d.bom));
-        let (modified, len) = save_disk(&path, &d.edit.text, d.bom, baseline)?;
-        d.saved.clone_from(&d.edit.text);
+        let (modified, len) = save_disk(&path, &d.editor().text, d.bom, baseline)?;
+        d.mark_editor_saved();
         d.modified = modified;
         d.len = len;
         d.path = Some(path.clone());
@@ -184,7 +185,7 @@ impl State {
             if !d.dirty() {
                 return;
             }
-            self.status = self.save_at(self.active, path).err().unwrap_or_default();
+            self.status = self.save_at(self.active_index().expect("active document"), path).err().unwrap_or_default();
             return;
         }
         let file_name = if let Some(tab) = d.untitled {
@@ -194,9 +195,11 @@ impl State {
         } else {
             d.title()
         };
+        self.hold_save_dialog(id);
         tx.save_file(
             markdown_dialog_options("Save Markdown", Some(file_name)),
             move |s: &mut State, result, _| {
+                s.release_save_dialog(id);
                 if let Some(i) = s.docs.iter().position(|d| d.id == id) {
                     match result {
                         Ok(Some(path)) => {
@@ -290,9 +293,9 @@ impl State {
         if count < 2 {
             return;
         }
-        self.active = (self.active + if back { count - 1 } else { 1 }) % count;
-        self.search_index = None;
-        self.status.clear();
+        let current = self.active_index().unwrap_or(0);
+        let next = (current + if back { count - 1 } else { 1 }) % count;
+        self.activate_tab(self.docs[next].id);
         self.reveal_active_tab(tx);
     }
 }

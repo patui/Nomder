@@ -64,7 +64,7 @@ fn apply(s: &mut State, next: Preferences) {
             if d.mode.editor() && d.scroll_sync.editor_reflow.is_none() {
                 let pos = d.scroll_sync.positions[0];
                 if pos.offset[1] > 0.5 {
-                    let anchor = if d.mode == Mode::Split || d.edit.text.len() <= 256 * 1024 {
+                    let anchor = if d.mode == Mode::Split || d.editor().text.len() <= 256 * 1024 {
                         d.scroll_sync.source.read_anchor_at(pos.offset[1])
                     } else {
                         None
@@ -142,7 +142,7 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
     let Some(d) = s.active_doc() else {
         return false;
     };
-    let target = if d.mode.editor() && (d.edit.focused || !d.mode.preview()) {
+    let target = if d.mode.editor() && (d.editor().focused || !d.mode.preview()) {
         Target::Editor
     } else {
         Target::Preview

@@ -114,7 +114,7 @@ fn top_modes_keep_one_buffer_and_independent_tab_modes() {
     key(&mut rt, Key::End);
     key(&mut rt, Key::Text("X".into()));
     settle(&mut rt);
-    let edited = rt.state.docs[2].edit.text.clone();
+    let edited = rt.state.docs[2].editor().text.clone();
     rt.click("mode-split");
     settle(&mut rt);
     assert!(rt.find("gutter-numbers").is_some());
@@ -125,12 +125,12 @@ fn top_modes_keep_one_buffer_and_independent_tab_modes() {
     rt.click("select-2");
     settle(&mut rt);
     assert_eq!(rt.state.docs[2].mode, Mode::Split);
-    assert_eq!(rt.state.docs[2].edit.text, edited);
+    assert_eq!(rt.state.docs[2].editor().text, edited);
     rt.click("mode-preview");
     settle(&mut rt);
     assert!(rt.find("gutter-numbers").is_none());
     assert!(rt.find("heading-2-0").is_some());
-    assert_eq!(rt.state.docs[2].edit.text, edited);
+    assert_eq!(rt.state.docs[2].editor().text, edited);
 }
 
 #[test]
@@ -140,12 +140,12 @@ fn edit_undo_redo_and_return_insertions() {
     key(&mut rt, Key::Text("中文".into()));
     key(&mut rt, Key::Enter);
     key(&mut rt, Key::Text("Second".into()));
-    assert_eq!(rt.state.docs[1].edit.text, "中文\nSecond");
-    let after = rt.state.docs[1].edit.text.clone();
+    assert_eq!(rt.state.docs[1].editor().text, "中文\nSecond");
+    let after = rt.state.docs[1].editor().text.clone();
     chord(&mut rt, 'z', false);
-    assert_ne!(rt.state.docs[1].edit.text, after);
+    assert_ne!(rt.state.docs[1].editor().text, after);
     chord(&mut rt, 'z', true);
-    assert_eq!(rt.state.docs[1].edit.text, after);
+    assert_eq!(rt.state.docs[1].editor().text, after);
 }
 
 #[test]
@@ -160,13 +160,13 @@ fn keyboard_tab_cycle_in_editor_and_close_prompt_keep_or_discard() {
         mods: Mods::CTRL,
     });
     settle(&mut rt);
-    assert_eq!(rt.state.active, 0);
+    assert_eq!(rt.state.active_index().unwrap(), 0);
     rt.key(KeyEvent {
         key: Key::Tab,
         mods: Mods::CTRL | Mods::SHIFT,
     });
     settle(&mut rt);
-    assert_eq!(rt.state.active, 2);
+    assert_eq!(rt.state.active_index().unwrap(), 2);
     chord(&mut rt, 'w', false);
     assert!(matches!(rt.state.pending_close, Some(Close::Tab(2))));
     rt.click("keep-editing");
@@ -186,11 +186,11 @@ fn keyboard_save_as_reload_and_stale_disk_guard() {
     let copy = f.0.join("Copy.md");
     let mut rt = runtime(std::slice::from_ref(&a));
     edit(&mut rt, "X");
-    let draft = rt.state.docs[1].edit.text.clone();
+    let draft = rt.state.docs[1].editor().text.clone();
     fs::write(&a, "# External").unwrap();
     chord(&mut rt, 's', false);
     assert_eq!(fs::read_to_string(&a).unwrap(), "# External");
-    assert_eq!(rt.state.docs[1].edit.text, draft);
+    assert_eq!(rt.state.docs[1].editor().text, draft);
     assert!(rt.state.status.contains("changed on disk"));
     chord(&mut rt, 's', true);
     assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Save);
@@ -200,7 +200,7 @@ fn keyboard_save_as_reload_and_stale_disk_guard() {
     assert_eq!(active_path(&rt), Some(copy.as_path()));
     fs::write(&copy, "# Reloaded").unwrap();
     chord(&mut rt, 'r', false);
-    assert_eq!(rt.state.docs[1].edit.text, "# Reloaded");
+    assert_eq!(rt.state.docs[1].editor().text, "# Reloaded");
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn long_tab_bar_can_navigate_to_last_and_back_at_minimum_width() {
     rt.drop_files(paths, Some((400., 220.)));
     settle(&mut rt);
     assert_eq!(open_ids(&rt).len(), 21);
-    assert_eq!(rt.state.active, 20);
+    assert_eq!(rt.state.active_index().unwrap(), 20);
     assert!(
         rt.elements()
             .iter()
@@ -267,7 +267,7 @@ fn long_tab_bar_can_navigate_to_last_and_back_at_minimum_width() {
         mods: Mods::CTRL,
     });
     settle(&mut rt);
-    assert_eq!(rt.state.active, 0);
+    assert_eq!(rt.state.active_index().unwrap(), 0);
     assert!(
         rt.elements()
             .iter()
@@ -463,7 +463,7 @@ fn large_document_pages_are_read_only_and_page_jump_works() {
     }
     let d = &rt.state.docs[1];
     assert!(
-        d.edit.text.is_empty(),
+        d.editor().text.is_empty(),
         "do not duplicate the large body in the editor"
     );
     assert!(!d.dirty());
@@ -595,7 +595,7 @@ fn large_find_three_256_mib_documents_early_late_and_switch() {
         files.push(path);
     }
     let mut rt = runtime(&files);
-    assert_eq!(rt.state.active, 3);
+    assert_eq!(rt.state.active_index().unwrap(), 3);
     let set_query = |rt: &mut Runtime<State>, query: &str| {
         chord(rt, 'f', false);
         chord(rt, 'a', false);
@@ -669,7 +669,7 @@ fn large_file_reload_preserves_read_only_then_restores_editing_if_file_shrinks()
     fs::write(&p, "# Small again\n").unwrap();
     assert!(state.refresh(true));
     assert!(state.docs[1].large.is_none());
-    assert_eq!(state.docs[1].edit.text, "# Small again\n");
+    assert_eq!(state.docs[1].editor().text, "# Small again\n");
     assert!(!state.docs[1].dirty());
 }
 
@@ -765,7 +765,7 @@ fn autosave_writes_a_named_file_without_save_key_or_exit() {
     let mut rt = runtime(std::slice::from_ref(&path));
     enable_autosave(&mut rt, &f.0);
     edit(&mut rt, "X");
-    let expected = rt.state.docs[1].edit.text.clone();
+    let expected = rt.state.docs[1].editor().text.clone();
     assert!(rt.state.docs[1].autosave_due.is_some());
     assert_eq!(fs::read_to_string(&path).unwrap(), "# Before");
     rt.update(|s, tx| {
@@ -785,11 +785,11 @@ fn exit_flushes_named_files_and_restores_untitled_without_prompt() {
     let mut rt = runtime(std::slice::from_ref(&path));
     enable_autosave(&mut rt, &f.0);
     edit(&mut rt, "X");
-    let expected = rt.state.docs[1].edit.text.clone();
+    let expected = rt.state.docs[1].editor().text.clone();
     rt.update(|s, tx| s.new_tab(tx));
     settle(&mut rt);
     key(&mut rt, Key::Text("新草稿".into()));
-    let draft = rt.state.docs[2].edit.text.clone();
+    let draft = rt.state.docs[2].editor().text.clone();
     assert_eq!(draft, "新草稿");
     rt.update(|s, tx| s.request_exit(tx));
     settle(&mut rt);
@@ -803,7 +803,7 @@ fn exit_flushes_named_files_and_restores_untitled_without_prompt() {
     assert_eq!(reopened.state.docs.len(), 2);
     let d = &reopened.state.docs[1];
     assert!(d.path.is_none() && d.dirty());
-    assert_eq!(d.edit.text, draft);
+    assert_eq!(d.editor().text, draft);
     assert_eq!(d.title(), "Untitled-1.md");
 }
 
@@ -814,7 +814,7 @@ fn autosave_preserves_external_version_and_recovers_local_edit_separately() {
     let mut rt = runtime(std::slice::from_ref(&path));
     enable_autosave(&mut rt, &f.0);
     edit(&mut rt, "Local ");
-    let draft = rt.state.docs[1].edit.text.clone();
+    let draft = rt.state.docs[1].editor().text.clone();
     fs::write(&path, "# External version").unwrap();
     rt.update(|s, _| {
         assert!(s.auto_commit(1)); // local checkpoint succeeded; original save did not
@@ -832,9 +832,9 @@ fn autosave_preserves_external_version_and_recovers_local_edit_separately() {
     let mut reopened = runtime(std::slice::from_ref(&path));
     enable_autosave(&mut reopened, &f.0);
     assert_eq!(reopened.state.docs.len(), 3);
-    assert_eq!(reopened.state.docs[1].edit.text, "# External version");
+    assert_eq!(reopened.state.docs[1].editor().text, "# External version");
     assert!(reopened.state.docs[2].path.is_none());
-    assert_eq!(reopened.state.docs[2].edit.text, draft);
+    assert_eq!(reopened.state.docs[2].editor().text, draft);
 }
 
 #[test]
@@ -906,8 +906,8 @@ fn named_checkpoint_recovers_when_interrupted_between_journal_and_original_write
     enable_autosave(&mut rt, &f.0);
     let d = &rt.state.docs[1];
     assert_eq!(d.path.as_ref(), Some(&file));
-    assert_eq!(d.edit.text, "# Recovered");
-    assert_eq!(d.edit.focus, 2);
+    assert_eq!(d.editor().text, "# Recovered");
+    assert_eq!(d.editor().focus, 2);
     assert!(d.dirty());
     rt.update(|s, _| assert!(s.flush_autosave()));
     assert_eq!(fs::read_to_string(file).unwrap(), "# Recovered");
@@ -1004,7 +1004,7 @@ fn pin_buttons_and_menu_keep_tabs_in_two_reorder_groups() {
     rt.click("tab-pin");
     settle(&mut rt);
     assert_eq!(open_ids(&rt), [1, 0, 2, 3]);
-    assert_eq!(rt.state.docs[rt.state.active].id, 3);
+    assert_eq!(rt.state.docs[rt.state.active_index().unwrap()].id, 3);
     assert!(
         rt.find("pin-1").is_some(),
         "inactive pinned tab keeps its solid pin"
@@ -1258,7 +1258,7 @@ fn fifteen_mib_find_reveals_eight_matches_using_f3_and_wraps() {
     let mut rt = runtime(&[fixture.file("fifteen.md", &markdown)]);
     settle(&mut rt);
     drop(markdown);
-    assert!(rt.state.docs[rt.state.active].large.is_none());
+    assert!(rt.state.docs[rt.state.active_index().unwrap()].large.is_none());
     assert!(rt.find("vblocks").is_some());
     chord(&mut rt, 'f', false);
     key(&mut rt, Key::Text("verifyfind".into()));
@@ -1311,7 +1311,7 @@ fn external_preview_reload_preserves_the_existing_viewport_offset() {
     fs::write(&path, &edited).unwrap();
     rt.update(|s, _| assert!(s.refresh_watched(&HashSet::from([path]))));
     settle(&mut rt);
-    assert_eq!(rt.state.docs[1].edit.text, edited);
+    assert_eq!(rt.state.docs[1].editor().text, edited);
     let after = rt.scroll_offset_f64("scroll-1").unwrap().1;
     assert!(
         (after - before).abs() < 2.0,
@@ -1857,8 +1857,8 @@ fn restart_restores_reading_in_a_recovered_untitled_split_draft() {
     crate::menu_tests::more(&mut rt, "new");
     rt.update(|s, tx| {
         let d = s.active_doc_mut().unwrap();
-        d.edit.text = text.clone();
-        d.edit.set_caret(25);
+        d.editor_mut().text = text.clone();
+        d.editor_mut().set_caret(25);
         d.sync_mode(Mode::Split);
         d.autosave_due = Some(std::time::Instant::now());
         assert!(s.poll_autosave(tx));
@@ -1870,7 +1870,7 @@ fn restart_restores_reading_in_a_recovered_untitled_split_draft() {
         settle(&mut rt);
     }
     let read_at = rt.scroll_offset_f64("scroll-1").unwrap().1;
-    let caret = rt.state.active_doc().unwrap().edit.focus;
+    let caret = rt.state.active_doc().unwrap().editor().focus;
     assert!(read_at > 400.);
     rt.state.persist_session();
     let stored = Session::load(session.clone());
@@ -1890,8 +1890,8 @@ fn restart_restores_reading_in_a_recovered_untitled_split_draft() {
         settle(&mut recovered);
     }
     let d = recovered.state.active_doc().unwrap();
-    assert_eq!(d.edit.text, text);
-    assert_eq!(d.edit.focus, caret);
+    assert_eq!(d.editor().text, text);
+    assert_eq!(d.editor().focus, caret);
     assert!(d.mode == Mode::Split && d.path.is_none());
     let got = recovered
         .scroll_offset_f64(&format!("scroll-{}", d.id))
@@ -1944,10 +1944,10 @@ fn editable_preview_task_toggle_writes_source_and_undo_restores_it() {
     rt.pointer_down(box_.rect[0] + 4., box_.rect[1] + 4.);
     rt.pointer_up(box_.rect[0] + 4., box_.rect[1] + 4.);
     settle(&mut rt);
-    assert_eq!(rt.state.docs[1].edit.text, "- [x] Ship it\n- [x] Done\n");
+    assert_eq!(rt.state.docs[1].editor().text, "- [x] Ship it\n- [x] Done\n");
     chord(&mut rt, 'z', false);
     settle(&mut rt);
-    assert_eq!(rt.state.docs[1].edit.text, "- [ ] Ship it\n- [x] Done\n");
+    assert_eq!(rt.state.docs[1].editor().text, "- [ ] Ship it\n- [x] Done\n");
 }
 
 #[test]
@@ -2271,7 +2271,7 @@ fn explicit_untitled_close_keeps_an_open_draft_without_stale_session_duplicates(
     });
     assert_eq!(restarted.state.docs.len(), 1);
     assert_eq!(
-        restarted.state.active_doc().unwrap().edit.text,
+        restarted.state.active_doc().unwrap().editor().text,
         "leave this draft open"
     );
 }
@@ -2289,7 +2289,7 @@ fn failed_untitled_backup_keeps_text_and_explicit_discard_does_not_archive_it() 
     let obstruction = f.file("closed-drafts", "not a directory");
     chord(&mut rt, 'w', false);
     assert_eq!(
-        rt.state.active_doc().unwrap().edit.text,
+        rt.state.active_doc().unwrap().editor().text,
         "clear me only on explicit discard"
     );
     assert!(rt.state.active_doc().unwrap().draft_key.is_some());
@@ -2316,4 +2316,76 @@ fn failed_untitled_backup_keeps_text_and_explicit_discard_does_not_archive_it() 
                 .is_some_and(|x| x == "closed"))
     );
     drop(drafts);
+}
+
+#[test]
+fn runtime_lru_frees_an_old_pinned_reader_but_protects_redo_and_media() {
+    let f = Fixture::new();
+    let source: String = (0..110)
+        .map(|i| format!("## Section {i:03}\n\nA short visible paragraph.\n\n"))
+        .collect();
+    let reader = f.file("sleepable.md", &source);
+    let history = f.file("saved.md", "# Original saved text");
+    let media = f.file("media.md", "# Keep media\n\n![image](https://fixtures.example.invalid/image.png)");
+    let fillers: Vec<_> = (0..7)
+        .map(|i| f.file(&format!("recent-{i}.md"), &format!("# Recent {i}")))
+        .collect();
+    let mut rt = runtime(&[]);
+    rt.update(|s, _| {
+        s.remote_images_enabled = false;
+        s.open(&[reader.clone(), history.clone(), media.clone()]);
+        assert!(s.set_tab_pinned(1, true));
+        assert!(s.activate_tab(1));
+    });
+    settle(&mut rt);
+    let (x, y) = rt.find("scroll-1").expect("reader is visible");
+    rt.wheel(x, y, -830.);
+    for _ in 0..3 {
+        settle(&mut rt);
+    }
+    let original_scroll = rt.scroll_offset_f64("scroll-1").unwrap().1;
+    assert!(original_scroll > 600.);
+
+    rt.update(|s, _| {
+        assert!(s.activate_tab(2));
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().insert("Retained redo.");
+        d.editor_mut().undo();
+        assert!(!d.dirty(), "clean bytes must not imply no history");
+        assert_eq!(d.editor().history_len(), (0, 1));
+    });
+    settle(&mut rt);
+    rt.update(|s, _| { assert!(s.activate_tab(3)); });
+    settle(&mut rt);
+    for path in &fillers {
+        rt.update(|s, _| s.open(std::slice::from_ref(path)));
+        settle(&mut rt);
+    }
+
+    let old = rt.state.docs.iter().find(|d| d.id == 1).unwrap();
+    assert!(old.pinned);
+    assert!(!old.resident(), "old clean reader should release its body under pressure");
+    let redo = rt.state.docs.iter().find(|d| d.id == 2).unwrap();
+    assert!(redo.resident());
+    assert_eq!(redo.editor().history_len(), (0, 1));
+    assert!(rt.state.docs.iter().find(|d| d.id == 3).unwrap().resident());
+    assert_eq!(rt.state.active_doc().unwrap().path.as_ref(), fillers.last());
+    assert_eq!(rt.state.docs.iter().filter(|d| d.resident()
+        && d.path.as_ref().is_some_and(|path| fillers.contains(path))).count(), 5,
+        "only the active and four recent safe previews should remain resident");
+
+    rt.update(|s, _| { assert!(s.activate_tab(1)); });
+    for _ in 0..4 {
+        settle(&mut rt);
+    }
+    let restored = rt.scroll_offset_f64("scroll-1").unwrap().1;
+    assert!((restored - original_scroll).abs() < 3., "expected {original_scroll}, got {restored}");
+    rt.update(|s, _| {
+        assert!(s.activate_tab(2));
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().redo();
+        assert!(d.editor().text.contains("Retained redo."));
+    });
+    assert_eq!(fs::read_to_string(reader).unwrap(), source);
+    assert_eq!(fs::read_to_string(history).unwrap(), "# Original saved text");
 }

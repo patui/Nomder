@@ -5,12 +5,17 @@ mod large_jobs;
 mod file_watch;
 mod pinned;
 mod preview_search;
+mod residency;
 pub(crate) use preview_search::Hits;
+mod selection;
+pub(crate) use selection::Selection;
 mod session;
 mod split_scroll;
 mod tab_rename;
 mod untitled;
 
+#[cfg(test)]
+pub(crate) use document::DISK_HYDRATIONS;
 pub(crate) use document::{Document, PreviewLayout, ReadingSnapshot, WINDOWED_PREVIEW_BYTES};
 use nomder_core::files::{MAX_BYTES,  markdown_path, read_disk, read_document};
 use rune::{PointerPress, TextEdit};
@@ -45,7 +50,9 @@ pub enum Close {
 
 pub(crate) struct State {
     pub(crate) docs: Vec<Document>,
-    pub(crate) active: usize,
+    pub(crate) selection: Selection,
+    pub(crate) residency: residency::Residency,
+    pub(crate) active_index_hint: std::cell::Cell<usize>,
     pub(crate) next_id: u64,
     pub(crate) next_untitled: u64,
     pub(crate) query: TextEdit,
@@ -96,7 +103,9 @@ impl Default for State {
     fn default() -> Self {
         Self {
             docs: vec![Document::new(0, None, INTRO.into(), None, 0)],
-            active: 0,
+            selection: Default::default(),
+            residency: Default::default(),
+            active_index_hint: Default::default(),
             next_id: 1,
             next_untitled: 1,
             query: TextEdit::new(""),
@@ -145,22 +154,41 @@ impl Default for State {
     }
 }
 impl State {
-    pub(crate) fn active_doc(&self) -> Option<&Document> {
-        self.docs.get(self.active)
-    }
-
-    pub(crate) fn active_doc_mut(&mut self) -> Option<&mut Document> {
-        self.docs.get_mut(self.active)
-    }
-
     pub(crate) fn reveal_active_tab(&self, tx: &mut rune::Tx) {
-        if let Some(doc) = self.active_doc() {
-            tx.scroll_into_view(format!("tab-{}", doc.id));
+        if let Some(id) = self.active_id() {
+            tx.scroll_into_view(format!("tab-{id}"));
         }
     }
 
     pub(crate) fn open(&mut self, paths: &[PathBuf]) {
         self.open_batch(paths, true);
+    }
+
+    // Hydrate only a tab explicitly selected/opened or needed by an explicit
+    // command such as Rename. An I/O failure leaves the metadata intact.
+    pub(super) fn hydrate_tab(&mut self, i: usize) -> Result<(), String> {
+        let d = self.docs.get(i).ok_or("Tab was closed.")?;
+        if d.resident() {
+            return Ok(());
+        }
+        let path = d.path.as_deref().ok_or("A sleeping tab requires a file.")?;
+        let disk = read_document(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if disk.source.is_some()
+            && self.docs.iter().filter(|d| d.large.is_some()).count() >= MAX_LARGE_TABS
+        {
+            return Err(LARGE_TAB_LIMIT.to_owned());
+        }
+        self.docs[i].hydrate(disk);
+        self.sync_file_watch();
+        Ok(())
+    }
+
+    pub(crate) fn hydrate_active(&mut self) {
+        if let Some(i) = self.active_index()
+            && let Err(e) = self.hydrate_tab(i)
+        {
+            self.status = e;
+        }
     }
 
     fn open_batch(&mut self, paths: &[PathBuf], remember: bool) {
@@ -181,12 +209,19 @@ impl State {
                 self.status = format!("{}: Choose a Markdown or text file", p.display());
                 continue;
             }
-            if let Some(i) = self
+            if let Some(id) = self
                 .docs
                 .iter()
-                .position(|d| d.path.as_ref() == Some(&path))
+                .find(|d| d.path.as_ref() == Some(&path))
+                .map(|d| d.id)
             {
-                self.active = i;
+                self.select_existing(Some(id));
+                let i = self.active_index().expect("matched an open tab");
+                if let Err(e) = self.hydrate_tab(i) {
+                    errors += 1;
+                    self.status = e;
+                    continue;
+                }
                 recent_changed |= remember && self.recent.remember(&path);
                 if remember {
                     self.claim_unavailable(p, false);
@@ -201,10 +236,10 @@ impl State {
                 Ok(disk) => {
                     recent_changed |= remember && self.recent.remember(&path);
                     self.tab_drag.cancel();
-                    self.docs
-                        .push(Document::from_disk(self.next_id, path, disk));
+                    let id = self.next_id;
+                    self.docs.push(Document::from_disk(id, path, disk));
                     self.next_id += 1;
-                    self.active = self.docs.len() - 1;
+                    self.select_existing(Some(id));
                     if remember {
                         self.claim_unavailable(p, true);
                     }
@@ -234,15 +269,17 @@ impl State {
         if from == to || to >= self.docs.len() || self.docs[from].pinned != self.docs[to].pinned {
             return false;
         }
-        let active = self.docs[self.active].id;
         let doc = self.docs.remove(from);
         self.docs.insert(to, doc);
-        self.active = self.docs.iter().position(|doc| doc.id == active).unwrap();
         true
     }
 
     pub(crate) fn close(&mut self, i: usize) {
+        let prior = self.active_id();
         if self.close_inner(i) {
+            if self.active_id() != prior {
+                self.hydrate_active();
+            }
             self.persist_session();
         }
     }
@@ -257,6 +294,7 @@ impl State {
         }
         self.tab_drag.forget(self.docs[i].id);
         let closed = self.docs.remove(i);
+        self.forget_residency(closed.id);
         if self.tab_rename.as_ref().is_some_and(|pending| pending.id() == closed.id) {
             self.tab_rename = None;
         }
@@ -264,10 +302,10 @@ impl State {
             self.tab_context = None;
         }
         self.image_handles.borrow_mut().clear();
-        if i < self.active {
-            self.active -= 1;
+        if self.active_id() == Some(closed.id) {
+            let next = self.docs.get(i).or_else(|| self.docs.last()).map(|d| d.id);
+            self.select_existing(next);
         }
-        self.active = self.active.min(self.docs.len().saturating_sub(1));
         self.search_index = None;
         if self.docs.is_empty() {
             self.find_open = false;
@@ -285,6 +323,7 @@ impl State {
         (0..self.docs.len()).any(|i| self.group_close_candidate(selected, right_only, i))
     }
     pub(crate) fn close_group(&mut self, selected: usize, right_only: bool) {
+        let prior = self.active_id();
         let mut skipped = 0;
         let mut backup = None;
         let mut closed = false;
@@ -320,6 +359,9 @@ impl State {
         } else {
             String::new()
         };
+        if closed && self.active_id() != prior {
+            self.hydrate_active();
+        }
     }
     #[cfg(not(test))]
     pub(crate) fn start_file_watch(&mut self, wake: rune::Waker) {
@@ -331,7 +373,7 @@ impl State {
 
     pub(crate) fn sync_file_watch(&self) {
         if let Some(watch) = &self.file_watch {
-            watch.set_paths(self.docs.iter().filter_map(|d| d.path.as_deref()));
+            watch.set_paths(self.docs.iter().filter(|d| d.resident()).filter_map(|d| d.path.as_deref()));
         }
     }
 
@@ -348,6 +390,11 @@ impl State {
     }
 
     pub(crate) fn refresh(&mut self, force: bool) -> bool {
+        if force && self.active_index().is_some_and(|i| !self.docs[i].resident()) {
+            self.status.clear();
+            self.hydrate_active();
+            return true;
+        }
         self.refresh_inner(if force {
             Refresh::Manual
         } else {
@@ -360,14 +407,14 @@ impl State {
         let verify_contents = manual || matches!(reason, Refresh::Notice(_));
         let mut changed = false;
         let mut large_tabs = self.docs.iter().filter(|d| d.large.is_some()).count();
-        for d in &mut self.docs {
+        for d in self.docs.iter_mut().filter(|d| d.resident()) {
             let Some(p) = &d.path else { continue };
             match reason {
                 Refresh::Notice(paths) if !paths.contains(p) => continue,
                 Refresh::Poll(deferred) if deferred.contains(p) => continue,
                 _ => {}
             }
-            let editing = d.dirty() || (!manual && d.edit.preedit().is_some());
+            let editing = d.dirty() || (!manual && d.editor().preedit().is_some());
             let meta = fs::metadata(p).ok();
             if !verify_contents
                 && !d.disk_changed

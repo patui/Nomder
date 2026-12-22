@@ -98,7 +98,7 @@ mod replay {
         let other = f.file("Other.md", "other");
         let mut rt = runtime(&[]);
         more(&mut rt, "new");
-        let id = rt.state.docs[rt.state.active].id;
+        let id = rt.state.docs[rt.state.active_index().unwrap()].id;
         rt.update(|s, _| s.open(std::slice::from_ref(&other)));
         settle(&mut rt);
         choose(&mut rt, id);

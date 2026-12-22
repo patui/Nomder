@@ -79,7 +79,7 @@ pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
     let t = tok::theme(s.dark);
-    let d = &s.docs[s.active];
+    let d = s.active_doc().expect("pane requires an active tab");
     let base = d
         .path
         .as_ref()
@@ -342,7 +342,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
 
 pub(super) fn outline(s: &State, nav_bg: Color) -> El {
     let t = tok::theme(s.dark);
-    let d = &s.docs[s.active];
+    let d = s.active_doc().expect("pane requires an active tab");
     let list = col()
         .key(format!("outline-scroll-{}", d.id))
         .w_full()

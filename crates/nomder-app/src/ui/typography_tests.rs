@@ -49,13 +49,13 @@ fn shortcuts_resize_the_focused_pane_only_and_preserve_shell_style() {
     let editor = style(&rt, "input");
     let heading = style(&rt, "heading-0-0");
     assert_eq!((editor.size, heading.size), (13., 28.));
-    let prev = rt.state.active_doc().unwrap().edit.text.clone();
-    let caret = rt.state.active_doc().unwrap().edit.focus;
+    let prev = rt.state.active_doc().unwrap().editor().text.clone();
+    let caret = rt.state.active_doc().unwrap().editor().focus;
     let header_geometry = rt.find("window-close").unwrap();
     command(&mut rt, '=');
     assert_eq!(style(&rt, "input").size, 14.);
     assert_eq!(style(&rt, "heading-0-0"), heading);
-    assert_eq!(rt.state.active_doc().unwrap().edit.focus, caret);
+    assert_eq!(rt.state.active_doc().unwrap().editor().focus, caret);
     command(&mut rt, '0');
     assert_eq!(style(&rt, "input").size, 13.);
     rt.click("mode-preview");
@@ -70,7 +70,7 @@ fn shortcuts_resize_the_focused_pane_only_and_preserve_shell_style() {
         rt.state.appearance.current().preview_percent,
         PREVIEW_DEFAULT
     );
-    assert_eq!(rt.state.active_doc().unwrap().edit.text, prev);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, prev);
 }
 
 #[cfg(target_os = "linux")]
@@ -125,7 +125,7 @@ fn settings_apply_named_faces_and_persist_both_choices() {
     rt.click("mode-editor");
     settle(&mut rt);
     assert_eq!(style(&rt, "input").family.as_deref(), Some("DejaVu Serif"));
-    assert!(rt.state.active_doc().unwrap().edit.text.contains("中文"));
+    assert!(rt.state.active_doc().unwrap().editor().text.contains("中文"));
 }
 
 #[test]
@@ -214,14 +214,14 @@ fn editor_reflow_stays_on_the_same_source_row_and_preserves_caret() {
     };
     let before = anchor(&rt);
     assert!(before > 4);
-    let caret = rt.state.active_doc().unwrap().edit.focus;
+    let caret = rt.state.active_doc().unwrap().editor().focus;
     command(&mut rt, '=');
     assert!(
         anchor(&rt).abs_diff(before) <= 1,
         "{before} -> {}",
         anchor(&rt)
     );
-    assert_eq!(rt.state.active_doc().unwrap().edit.focus, caret);
+    assert_eq!(rt.state.active_doc().unwrap().editor().focus, caret);
 }
 
 #[test]

@@ -10,12 +10,10 @@ impl State {
         if self.docs[from].pinned == pinned {
             return false;
         }
-        let active = self.docs[self.active].id;
         let mut doc = self.docs.remove(from);
         let boundary = self.docs.partition_point(|d| d.pinned);
         doc.pinned = pinned;
         self.docs.insert(boundary, doc);
-        self.active = self.docs.iter().position(|d| d.id == active).unwrap();
         true
     }
 }
@@ -31,7 +29,7 @@ mod tests {
         for id in 1..5 {
             s.docs.push(Document::new(id, None, "".into(), None, 0));
         }
-        s.active = 2;
+        assert!(s.activate_tab(s.docs[2].id));
         let ids = |s: &State| s.docs.iter().map(|d| d.id).collect::<Vec<_>>();
         assert!(s.set_tab_pinned(4, true));
         assert!(s.set_tab_pinned(1, true));
@@ -44,10 +42,10 @@ mod tests {
         assert!(s.set_tab_pinned(4, false));
         assert_eq!(ids(&s), [1, 4, 0, 2, 3]);
         assert_eq!(s.docs.partition_point(|d| d.pinned), 1);
-        assert_eq!(s.docs[s.active].id, 2);
+        assert_eq!(s.active_doc().unwrap().id, 2);
         assert!(s.set_tab_pinned(2, true));
-        assert_eq!(s.docs[s.active].id, 2);
-        assert_eq!(s.active, 1);
+        assert_eq!(s.active_doc().unwrap().id, 2);
+        assert_eq!(s.active_index(), Some(1));
     }
 
     #[test]
@@ -89,7 +87,7 @@ mod tests {
             [&paths[2], &paths[1], &paths[0]]
         );
         assert_eq!(s.docs.partition_point(|d| d.pinned), 2);
-        assert_eq!(s.docs[s.active].path.as_ref(), Some(&paths[2]));
+        assert_eq!(s.active_doc().unwrap().path.as_ref(), Some(&paths[2]));
         s.open(&paths[3..]);
         assert_eq!(s.docs.last().unwrap().path.as_ref(), Some(&paths[3]));
         assert!(!s.docs.last().unwrap().pinned);

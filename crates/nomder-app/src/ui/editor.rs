@@ -4,10 +4,10 @@ use rune::{Color, El, ScrollSpec, col};
 use rune_kit::{CodeEditor, Kit};
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
-    let d = &s.docs[s.active];
+    let d = s.active_doc().expect("pane requires an active tab");
 
     let id = d.id;
-    let mut source = CodeEditor::new(&d.edit)
+    let mut source = CodeEditor::new(d.editor())
         .key(format!("source-{id}"))
         .label("Markdown source")
         .style(super::typography::editor_style(s.appearance.current()))
@@ -16,7 +16,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         .plain()
         .internal_scroll(false)
         .on_edit_opt(move |s: &mut State| {
-            s.docs.iter_mut().find(|d| d.id == id).map(|d| &mut d.edit)
+            s.docs.iter_mut().find(|d| d.id == id).and_then(|d| d.loaded_editor_mut())
         })
         .on_key(|s: &mut State, ev, tx| {
             if super::typography::keyboard(s, ev, tx) { return true; }
@@ -44,7 +44,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 s.note_edit(id, tx);
             }
         });
-    if d.mode == Mode::Split || d.session_caret.is_some() || d.edit.text.len() <= 256 * 1024 {
+    if d.mode == Mode::Split || d.session_caret.is_some() || d.editor().text.len() <= 256 * 1024 {
         // A full source-layout snapshot is already used in split mode.
         // Do not add that per-frame work to ordinary editing of multi-MiB files.
         source = source.layout_handle(&d.scroll_sync.source);

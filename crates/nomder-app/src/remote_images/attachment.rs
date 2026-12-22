@@ -339,7 +339,7 @@ mod tests {
         }
         assert_eq!(rt.state.remote_images.borrow().next, first_seq);
         assert_eq!(REQUESTS.load(Ordering::SeqCst), 1);
-        rt.update(|st, _| st.close(st.active));
+        rt.update(|st, _| st.close(st.active_index().unwrap()));
         settle(&mut rt);
         rt.update(|st, _| st.open(std::slice::from_ref(&a)));
         settle(&mut rt);

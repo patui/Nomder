@@ -111,9 +111,9 @@ impl State {
             }
             d
         };
-        d.edit = TextEdit::new(r.text);
-        d.edit.set_caret(r.caret as usize);
-        d.session_caret = (d.edit.focus > 0).then_some(d.edit.focus);
+        d.replace_editor(TextEdit::new(r.text));
+        d.editor_mut().set_caret(r.caret as usize);
+        d.session_caret = (d.editor().focus > 0).then_some(d.editor().focus);
         d.mode = Mode::Editor;
         d.refresh_markdown();
         d.draft_key = Some(r.key);
@@ -126,8 +126,9 @@ impl State {
                 Some("Recovered local draft. No original file was overwritten.".into());
         }
         self.next_id += 1;
-        self.active = self.docs.len();
+        let id = d.id;
         self.docs.push(d);
+        self.select_existing(Some(id));
     }
 
     pub(crate) fn note_edit(&mut self, id: u64, tx: &mut Tx) {
@@ -185,7 +186,7 @@ impl State {
             return Ok(None);
         };
         let contents =
-            (keep && !doc.edit.text.is_empty()).then_some((doc.edit.text.as_str(), doc.bom));
+            (keep && !doc.editor().text.is_empty()).then_some((doc.editor().text.as_str(), doc.bom));
         let Some(store) = &self.drafts else {
             return if contents.is_some() || doc.draft_key.is_some() {
                 Err("Local draft storage is unavailable".into())
@@ -195,7 +196,7 @@ impl State {
         };
         let backup = store.close_untitled(identity.id, contents)?;
         if !keep {
-            store.discard_matching_closed_backup(identity.id, &doc.edit.text, doc.bom)?;
+            store.discard_matching_closed_backup(identity.id, &doc.editor().text, doc.bom)?;
         }
         if let Some(key) = doc.draft_key {
             // A durable Markdown backup permits best-effort journal cleanup.
@@ -238,9 +239,9 @@ impl State {
                     .or(d.recovered_title.as_deref())
                     .unwrap_or(""),
                 saved: &d.saved,
-                text: &d.edit.text,
+                text: &d.editor().text,
                 bom: d.bom,
-                caret: d.edit.focus as u32,
+                caret: d.editor().focus as u32,
             },
         )?;
         d.draft_key = Some(key);

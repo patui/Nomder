@@ -52,11 +52,9 @@ impl State {
     }
 
     fn start_named_rename(&mut self, id: u64) -> Result<(), String> {
-        let d = self
-            .docs
-            .iter()
-            .find(|d| d.id == id)
-            .ok_or("Tab was closed.")?;
+        let index = self.docs.iter().position(|d| d.id == id).ok_or("Tab was closed.")?;
+        self.hydrate_tab(index)?;
+        let d = &self.docs[index];
         if d.large.is_some() || d.disk_changed {
             return Err("Rename requires a regular document without an external change.".into());
         }
@@ -101,7 +99,7 @@ impl State {
             .ok_or("That tab has been closed. Cancel this rename.")?;
         let d = &self.docs[index];
         let old = &pending.source.path;
-        if d.large.is_some() || d.disk_changed || d.path.as_deref() != Some(old.as_path()) {
+        if !d.editable() || d.disk_changed || d.path.as_deref() != Some(old.as_path()) {
             return Err("That tab or file changed. Cancel and open Rename again.".into());
         }
         let name = &self.rename_name.text;
@@ -144,9 +142,9 @@ impl State {
                         path: Some(&new),
                         hint: "",
                         saved: &d.saved,
-                        text: &d.edit.text,
+                        text: &d.editor().text,
                         bom: d.bom,
-                        caret: d.edit.focus as u32,
+                        caret: d.editor().focus as u32,
                     },
                 ) {
                     self.status =

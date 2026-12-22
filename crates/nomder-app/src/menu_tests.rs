@@ -73,12 +73,12 @@ pub(super) fn edit(rt: &mut Runtime<State>, letter: &str) {
     settle(rt);
     key(rt, Key::Text(letter.into()));
     assert!(
-        rt.state.docs[rt.state.active].dirty(),
+        rt.state.docs[rt.state.active_index().unwrap()].dirty(),
         "editing did not reach selected tab"
     );
 }
 pub(super) fn active_path(rt: &Runtime<State>) -> Option<&Path> {
-    rt.state.docs[rt.state.active].path.as_deref()
+    rt.state.docs[rt.state.active_index().unwrap()].path.as_deref()
 }
 pub(super) fn open_ids(rt: &Runtime<State>) -> Vec<u64> {
     rt.state.docs.iter().map(|d| d.id).collect()
@@ -109,8 +109,8 @@ fn more_new_creates_a_focused_empty_tab() {
     more(&mut rt, "new");
     assert_eq!(open_ids(&rt), vec![0, 1]);
     assert_eq!(rt.state.docs[1].mode, Mode::Editor);
-    assert!(rt.state.docs[1].edit.text.is_empty());
-    assert!(rt.state.docs[1].edit.focused);
+    assert!(rt.state.docs[1].editor().text.is_empty());
+    assert!(rt.state.docs[1].editor().focused);
 }
 #[test]
 fn more_save_writes_modified_file_and_not_other_document() {
@@ -119,7 +119,7 @@ fn more_save_writes_modified_file_and_not_other_document() {
     let b = f.file("B.md", "# Beta");
     let mut rt = runtime(&[a.clone(), b.clone()]);
     edit(&mut rt, "X");
-    let expected = rt.state.docs[2].edit.text.clone();
+    let expected = rt.state.docs[2].editor().text.clone();
     assert_eq!(fs::read_to_string(&b).unwrap(), "# Beta");
     more(&mut rt, "save");
     assert_eq!(fs::read_to_string(&b).unwrap(), expected);
@@ -134,7 +134,7 @@ fn more_save_as_creates_copy_without_clobbering_existing_file() {
     let existing = f.file("Exists.md", "# Existing");
     let mut rt = runtime(std::slice::from_ref(&a));
     edit(&mut rt, "Z");
-    let expected = rt.state.docs[1].edit.text.clone();
+    let expected = rt.state.docs[1].editor().text.clone();
     more(&mut rt, "save-as");
     assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Save);
     rt.resolve_file_dialog(Some(existing.clone())).unwrap();
@@ -159,7 +159,7 @@ fn save_as_only_accepts_paths_that_nomder_can_reopen() {
     let mut rt = runtime(std::slice::from_ref(&source));
     rt.update(|s, _| s.autosave = false);
     edit(&mut rt, "Z");
-    let edited = rt.state.active_doc().unwrap().edit.text.clone();
+    let edited = rt.state.active_doc().unwrap().editor().text.clone();
 
     more(&mut rt, "save-as");
     rt.resolve_file_dialog(Some(bad.clone())).unwrap();
@@ -177,7 +177,7 @@ fn save_as_only_accepts_paths_that_nomder_can_reopen() {
     assert_eq!(fs::read_to_string(&accepted).unwrap(), edited);
     let reopened = runtime(&[accepted.clone()]);
     assert_eq!(active_path(&reopened), Some(accepted.as_path()));
-    assert_eq!(reopened.state.active_doc().unwrap().edit.text, edited);
+    assert_eq!(reopened.state.active_doc().unwrap().editor().text, edited);
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn more_find_shows_and_focuses_rendered_search_from_editor() {
     assert_eq!(rt.state.query.text, "Needle");
     assert_eq!(
         rune_kit::markdown::find(
-            &rt.state.docs[1].edit.text,
+            &rt.state.docs[1].editor().text,
             &rt.state.query.text,
             rune_kit::markdown::Case::Insensitive
         )
@@ -225,14 +225,14 @@ fn more_reload_reads_external_edit_and_is_disabled_on_dirty_tab() {
     settle(&mut rt);
     fs::write(&a, "# After").unwrap();
     assert_eq!(
-        rt.state.docs[1].edit.text, "# Before",
+        rt.state.docs[1].editor().text, "# Before",
         "test requires pre-reload state"
     );
     rt.click("reload");
     settle(&mut rt);
-    assert_eq!(rt.state.docs[1].edit.text, "# After");
+    assert_eq!(rt.state.docs[1].editor().text, "# After");
     edit(&mut rt, "X");
-    let draft = rt.state.docs[1].edit.text.clone();
+    let draft = rt.state.docs[1].editor().text.clone();
     rt.click("more");
     settle(&mut rt);
     fs::write(&a, "# External changes").unwrap();
@@ -241,7 +241,7 @@ fn more_reload_reads_external_edit_and_is_disabled_on_dirty_tab() {
         rt.pointer_up(x, y);
         settle(&mut rt);
     }
-    assert_eq!(rt.state.docs[1].edit.text, draft);
+    assert_eq!(rt.state.docs[1].editor().text, draft);
     assert_eq!(fs::read_to_string(a).unwrap(), "# External changes");
 }
 #[test]
@@ -366,7 +366,7 @@ fn middle_click_autosaves_named_changes_before_close() {
     let a = f.file("A.md", "# A");
     let mut rt = runtime(std::slice::from_ref(&a));
     edit(&mut rt, "X");
-    let latest = rt.state.docs[1].edit.text.clone();
+    let latest = rt.state.docs[1].editor().text.clone();
     rt.update(|s, _| s.autosave = true);
     middle_click(&mut rt, "select-1");
     assert_eq!(open_ids(&rt), vec![0]);

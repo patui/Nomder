@@ -24,7 +24,7 @@ fn open_refresh_and_deduplicate() {
     let mut s = State::default();
     s.open(&[p.clone(), p.clone()]);
     assert_eq!(s.docs.len(), 2);
-    assert_eq!(s.active, 1);
+    assert_eq!(s.active_index().unwrap(), 1);
     assert_eq!(s.docs[1].outline[0].title, "First");
     fs::write(&p, "# Second heading").unwrap();
     assert!(s.refresh(false));
@@ -57,7 +57,7 @@ fn saves_utf8_bom_and_leaves_other_tabs_untouched() {
     fs::write(&other, "Other").unwrap();
     let mut s = State::default();
     s.open(&[p.clone(), other.clone()]);
-    s.docs[1].edit = TextEdit::new("# 中文\r\n");
+    s.docs[1].replace_editor(TextEdit::new("# 中文\r\n"));
     assert!(s.docs[1].dirty());
     s.save_at(1, p.clone()).unwrap();
     assert!(!s.docs[1].dirty());
@@ -75,11 +75,11 @@ fn detects_disk_conflict_and_protects_both_versions() {
     fs::write(&p, "Original").unwrap();
     let mut s = State::default();
     s.open(std::slice::from_ref(&p));
-    s.docs[1].edit = TextEdit::new("Local edit");
+    s.docs[1].replace_editor(TextEdit::new("Local edit"));
     fs::write(&p, "External edit").unwrap();
     assert!(s.refresh(true));
     assert!(s.docs[1].disk_changed);
-    assert_eq!(s.docs[1].edit.text, "Local edit");
+    assert_eq!(s.docs[1].editor().text, "Local edit");
     assert!(s.save_at(1, p.clone()).is_err());
     assert_eq!(fs::read_to_string(&p).unwrap(), "External edit");
     fs::write(&copy, "Existing").unwrap();
@@ -95,10 +95,10 @@ fn detects_disk_conflict_and_protects_both_versions() {
 #[test]
 fn closing_a_dirty_tab_does_not_discard_it() {
     let mut s = State::default();
-    s.docs[0].edit = TextEdit::new("Do not lose this");
+    s.docs[0].replace_editor(TextEdit::new("Do not lose this"));
     s.request_close(0);
     assert!(matches!(s.pending_close, Some(Close::Tab(0))));
-    assert_eq!(s.docs[0].edit.text, "Do not lose this");
+    assert_eq!(s.docs[0].editor().text, "Do not lose this");
 }
 
 #[test]
@@ -109,10 +109,10 @@ fn batch_close_keeps_dirty_tabs() {
     fs::write(&right, "Right").unwrap();
     let mut s = State::default();
     s.open(&[left.clone(), right.clone()]);
-    s.docs[1].edit = TextEdit::new("Unsaved left");
+    s.docs[1].replace_editor(TextEdit::new("Unsaved left"));
     s.close_group(0, true);
     assert_eq!(s.docs.len(), 2);
-    assert_eq!(s.docs[1].edit.text, "Unsaved left");
+    assert_eq!(s.docs[1].editor().text, "Unsaved left");
     assert!(s.status.contains("Kept 1"));
     fs::remove_file(left).unwrap();
     fs::remove_file(right).unwrap();
@@ -138,19 +138,19 @@ fn notification_reads_same_size_and_mtime_without_reloading_own_saved_bytes() {
         .unwrap();
     fs::write(&other, "# Unrelated edit").unwrap();
     assert!(s.refresh_watched(&ids));
-    assert_eq!(s.docs[1].edit.text, "# Third");
+    assert_eq!(s.docs[1].editor().text, "# Third");
     assert_eq!(
-        s.docs[2].edit.text, "# Other",
+        s.docs[2].editor().text, "# Other",
         "notification scope is just the changed path"
     );
-    s.docs[1].edit = TextEdit::new("# Own save");
-    s.docs[1].edit.set_caret(4);
+    s.docs[1].replace_editor(TextEdit::new("# Own save"));
+    s.docs[1].editor_mut().set_caret(4);
     s.save_at(1, path.clone()).unwrap();
     let rev = s.docs[1].preview_revision;
     assert!(!s.refresh_watched(&ids));
     assert_eq!(s.docs[1].preview_revision, rev);
     assert_eq!(
-        s.docs[1].edit.focus, 4,
+        s.docs[1].editor().focus, 4,
         "a self-notification must not reload"
     );
     fs::remove_file(path).unwrap();
@@ -167,17 +167,17 @@ fn external_deletion_retains_last_copy_recreation_reloads_and_preserves_caret() 
     s.open(std::slice::from_ref(&path));
     let ids = HashSet::from([fs::canonicalize(&path).unwrap()]);
     s.docs[1].sync_mode(Mode::Split);
-    s.docs[1].edit.set_caret("Start\nread".len());
+    s.docs[1].editor_mut().set_caret("Start\nread".len());
     fs::remove_file(&path).unwrap();
     assert!(s.refresh_watched(&ids));
     assert!(s.docs[1].disk_changed);
-    assert_eq!(s.docs[1].edit.text, "Start\nread here\nEnd\n");
+    assert_eq!(s.docs[1].editor().text, "Start\nread here\nEnd\n");
     fs::write(&path, "# New intro\nnext here\n").unwrap();
     assert!(s.refresh_watched(&ids));
     assert!(!s.docs[1].disk_changed);
-    assert_eq!(s.docs[1].edit.text, "# New intro\nnext here\n");
+    assert_eq!(s.docs[1].editor().text, "# New intro\nnext here\n");
     assert_eq!(s.docs[1].mode, Mode::Split);
-    assert_eq!(s.docs[1].edit.focus, "# New intro\nnext".len());
+    assert_eq!(s.docs[1].editor().focus, "# New intro\nnext".len());
     fs::remove_file(path).unwrap();
 }
 
@@ -193,11 +193,11 @@ fn watcher_conflict_never_replaces_dirty_recovery_or_external_file() {
     s.load_drafts_at(&recovery).unwrap();
     s.open(std::slice::from_ref(&path));
     let ids = HashSet::from([fs::canonicalize(&path).unwrap()]);
-    s.docs[1].edit = TextEdit::new("# Private local edit");
+    s.docs[1].replace_editor(TextEdit::new("# Private local edit"));
     fs::write(&path, "# Changed by another editor").unwrap();
     assert!(s.refresh_watched(&ids));
     assert!(s.docs[1].disk_changed);
-    assert_eq!(s.docs[1].edit.text, "# Private local edit");
+    assert_eq!(s.docs[1].editor().text, "# Private local edit");
     assert!(s.auto_commit(1));
     assert!(s.docs[1].draft_key.is_some());
     assert_eq!(
@@ -209,6 +209,6 @@ fn watcher_conflict_never_replaces_dirty_recovery_or_external_file() {
     restored.autosave = true;
     restored.load_drafts_at(&recovery).unwrap();
     let d = restored.active_doc().unwrap();
-    assert_eq!(d.edit.text, "# Private local edit");
+    assert_eq!(d.editor().text, "# Private local edit");
     assert!(d.path.is_none());
 }

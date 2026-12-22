@@ -2,6 +2,7 @@ use super::{Document, Mode, PreviewLayout, State};
 use nomder_core::session::{Reading, Snapshot, Tab, Target, View};
 use rune::Tx;
 use std::{
+    fs,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -24,9 +25,8 @@ impl State {
         let recovered = self.active_doc().map(|d| d.id).filter(|&id| id != 0);
         // The built-in Welcome tab is a first-run document, not a session entry.
         self.docs.retain(|d| d.id != 0);
-        self.active = recovered
-            .and_then(|id| self.docs.iter().position(|d| d.id == id))
-            .unwrap_or(0);
+        let selected = recovered.or_else(|| self.docs.first().map(|d| d.id));
+        self.select_existing(selected);
         if snapshot.tabs().is_empty() {
             return;
         }
@@ -39,8 +39,7 @@ impl State {
         for (slot, tab) in snapshot.tabs().iter().enumerate() {
             match &tab.target {
                 Target::Named(path) => {
-                    self.open_batch(std::slice::from_ref(path), false);
-                    if !self.status.is_empty() {
+                    if !self.restore_named_header(path) {
                         self.unavailable_tabs.push(UnavailableTab {
                             before: ordered,
                             tab: tab.clone(),
@@ -54,7 +53,7 @@ impl State {
                         .iter()
                         .position(|d| d.untitled.is_some_and(|t| t.id == key.id))
                     {
-                        self.active = index;
+                        self.select_existing(Some(self.docs[index].id));
                     } else if self
                         .drafts
                         .as_ref()
@@ -66,27 +65,48 @@ impl State {
                     }
                 }
             }
-            apply_tab(&mut self.docs[self.active], tab);
+            let index = self.active_index().expect("session tab was restored");
+            apply_tab(&mut self.docs[index], tab);
             if snapshot.active() == Some(slot) {
-                selected = Some(self.docs[self.active].id);
+                selected = Some(self.docs[index].id);
             }
-            if self.active >= ordered {
-                self.docs[ordered..=self.active].rotate_right(1);
+            if index >= ordered {
+                self.docs[ordered..=index].rotate_right(1);
                 ordered += 1;
             }
         }
         self.docs.sort_by_key(|d| !d.pinned);
-        self.active = selected
-            .or(recovered)
-            .and_then(|id| self.docs.iter().position(|doc| doc.id == id))
-            .unwrap_or(0);
-        self.status = if !prior_status.is_empty() {
-            prior_status
-        } else if !self.unavailable_tabs.is_empty() {
-            self.unavailable_tab_message()
+        let selected = selected.or(recovered).or_else(|| self.docs.first().map(|d| d.id));
+        self.select_existing(selected);
+        self.hydrate_active();
+        if self.status.is_empty() {
+            if !prior_status.is_empty() {
+                self.status = prior_status;
+            } else if !self.unavailable_tabs.is_empty() {
+                self.status = self.unavailable_tab_message();
+            }
+        }
+    }
+
+    // Retain the current unavailable-tab policy for missing/non-regular files.
+    // canonicalize/metadata do not open Markdown payloads or allocate editors.
+    fn restore_named_header(&mut self, requested: &Path) -> bool {
+        let Ok(path) = fs::canonicalize(requested) else { return false };
+        if !nomder_core::files::markdown_path(&path)
+            || !fs::metadata(&path).is_ok_and(|m| m.is_file())
+        {
+            return false;
+        }
+        // Reuse any already-recovered editor. Never turn a draft into a cold row.
+        if let Some(id) = self.docs.iter().find(|d| d.path.as_ref() == Some(&path)).map(|d| d.id) {
+            self.select_existing(Some(id));
         } else {
-            String::new()
-        };
+            let id = self.next_id;
+            self.next_id += 1;
+            self.docs.push(Document::dormant(id, path));
+            self.select_existing(Some(id));
+        }
+        true
     }
 
     pub(crate) fn has_unavailable_tabs(&self) -> bool {
@@ -104,8 +124,8 @@ impl State {
     /// later does not restore it again. Do not replace a live document's view
     /// state merely because an alias resolves to a file that is already open.
     pub(super) fn claim_unavailable(&mut self, requested: &Path, new: bool) {
-        let i = self.active;
-        let Some(d) = self.docs.get(i) else { return };
+        let Some(i) = self.active_index() else { return };
+        let d = &self.docs[i];
         let Some(slot) = self.unavailable_tabs.iter().position(|entry| {
             matches!(&entry.tab.target, Target::Named(path)
                 if path == requested || d.path.as_ref() == Some(path))
@@ -115,7 +135,6 @@ impl State {
         let UnavailableTab { before, tab } = self.unavailable_tabs.remove(slot);
         if new {
             let mut d = self.docs.remove(i);
-            let id = d.id;
             apply_tab(&mut d, &tab);
             let index = self
                 .docs
@@ -126,8 +145,8 @@ impl State {
                 .map_or(self.docs.len(), |(i, _)| i);
             self.docs.insert(index, d);
             self.docs.sort_by_key(|d| !d.pinned);
-            self.active = self.docs.iter().position(|d| d.id == id).unwrap_or(0);
-            let rank = self.docs[..self.active]
+            let active = self.active_index().expect("reinserted the active tab");
+            let rank = self.docs[..active]
                 .iter()
                 .filter(|d| tab_target(d).is_some())
                 .count();
@@ -157,7 +176,7 @@ impl State {
     }
 
     pub(crate) fn retry_unavailable_tabs(&mut self, tx: &mut Tx) {
-        let active = self.active_doc().map(|d| d.id);
+        let active = self.active_id();
         let paths = self
             .unavailable_tabs
             .iter()
@@ -175,10 +194,8 @@ impl State {
                 first_reopened = first_reopened.or_else(|| self.active_doc().map(|d| d.id));
             }
         }
-        self.active = active
-            .or(first_reopened)
-            .and_then(|id| self.docs.iter().position(|d| d.id == id))
-            .unwrap_or(0);
+        let selected = active.or(first_reopened).or_else(|| self.docs.first().map(|d| d.id));
+        self.select_existing(selected);
         let reopened = paths.len() - self.unavailable_tabs.len();
         self.status = if self.has_unavailable_tabs() {
             self.unavailable_tab_message()
@@ -217,7 +234,7 @@ impl State {
                         Mode::Editor => View::Editor,
                         Mode::Split => View::Split,
                     },
-                    caret: d.edit.focus as u32,
+                    caret: d.saved_caret(),
                     pinned: d.pinned,
                     reading: saved_reading(d),
                 })
@@ -237,7 +254,7 @@ impl State {
         }
         let snapshot = Snapshot::new(
             tabs.into_iter(),
-            self.active_doc().and_then(tab_target).as_ref(),
+            self.active_index().and_then(|i| tab_target(&self.docs[i])).as_ref(),
         );
         let warning = self
             .session
@@ -323,7 +340,7 @@ impl State {
         let Some(caret) = d.session_caret else {
             return;
         };
-        if d.edit.focus != caret {
+        if d.editor().focus != caret {
             d.session_caret = None;
             return;
         }
@@ -407,8 +424,7 @@ fn apply_tab(d: &mut Document, tab: &Tab) {
         if d.draft_key.is_none() {
             // Prefer the position written alongside the recovered draft text.
             // Rune clamps both out-of-bounds and mid-character offsets.
-            d.edit.set_caret(tab.caret as usize);
-            d.session_caret = (d.edit.focus > 0).then_some(d.edit.focus);
+            d.set_saved_caret(tab.caret);
         }
     }
 }
@@ -461,7 +477,7 @@ fn same_source(d: &Document, r: Reading) -> bool {
     r.source_stamp != 0 && source_identity(d) == (r.file_len, r.source_stamp)
 }
 
-fn saved_reading(d: &Document) -> Option<Reading> {
+pub(super) fn saved_reading(d: &Document) -> Option<Reading> {
     if let Some(pending) = d.reading_position.session {
         return Some(pending);
     }

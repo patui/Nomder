@@ -167,7 +167,9 @@ pub(crate) struct Document {
     pub(crate) id: u64,
     pub(crate) pinned: bool,
     pub(crate) path: Option<PathBuf>,
-    pub(crate) edit: TextEdit,
+    edit: Option<Box<TextEdit>>,
+    dormant_caret: u32,
+    pub(super) residency: super::residency::DocumentResidency,
     pub(crate) saved: String,
     pub(crate) large: Option<LargeReader>,
     pub(crate) mode: Mode,
@@ -195,6 +197,9 @@ pub(crate) struct Document {
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
 }
+#[cfg(test)]
+std::thread_local! { pub(crate) static DISK_HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Document {
     pub(crate) fn new(
         id: u64,
@@ -203,14 +208,35 @@ impl Document {
         modified: Option<SystemTime>,
         len: u64,
     ) -> Self {
-        let (outline, blocks, code_copy) = markdown_index(&source);
         let mut edit = TextEdit::new(&source);
         edit.set_caret(0);
+        Self::with_editor(id, path, source, Some(Box::new(edit)), modified, len)
+    }
+
+    pub(super) fn dormant(id: u64, path: PathBuf) -> Self {
+        Self::with_editor(id, Some(path), String::new(), None, None, 0)
+    }
+
+    fn with_editor(
+        id: u64,
+        path: Option<PathBuf>,
+        source: String,
+        edit: Option<Box<TextEdit>>,
+        modified: Option<SystemTime>,
+        len: u64,
+    ) -> Self {
+        let (outline, blocks, code_copy) = if edit.is_some() {
+            markdown_index(&source)
+        } else {
+            (Vec::new(), Vec::new(), CopyIndex::default())
+        };
         Self {
             id,
             pinned: false,
             path,
             edit,
+            dormant_caret: 0,
+            residency: Default::default(),
             saved: source,
             large: None,
             mode: Mode::Preview,
@@ -237,19 +263,96 @@ impl Document {
             len,
         }
     }
+    pub(crate) fn resident(&self) -> bool {
+        self.edit.is_some()
+    }
+
+    pub(crate) fn editor(&self) -> &TextEdit {
+        self.edit.as_deref().expect("an editor requires a resident document")
+    }
+
+    pub(crate) fn editor_mut(&mut self) -> &mut TextEdit {
+        self.loaded_editor_mut().expect("an editor requires a resident document")
+    }
+
+    pub(crate) fn loaded_editor_mut(&mut self) -> Option<&mut TextEdit> {
+        self.edit.as_deref_mut()
+    }
+
+    pub(super) fn mark_editor_saved(&mut self) {
+        let edit = self.edit.as_deref().expect("saving requires a resident document");
+        self.saved.clone_from(&edit.text);
+    }
+
+    pub(crate) fn replace_editor(&mut self, edit: TextEdit) {
+        self.edit = Some(Box::new(edit));
+    }
+
+    pub(super) fn saved_caret(&self) -> u32 {
+        self.edit.as_deref().map_or(self.dormant_caret, |e| e.focus as u32)
+    }
+
+    pub(super) fn set_saved_caret(&mut self, caret: u32) {
+        if let Some(edit) = self.edit.as_deref_mut() {
+            edit.set_caret(caret as usize);
+            self.session_caret = (edit.focus > 0).then_some(edit.focus);
+        } else {
+            self.dormant_caret = caret;
+        }
+    }
+
+    pub(super) fn hydrate(&mut self, disk: Disk) {
+        debug_assert!(!self.resident() && self.path.is_some());
+        #[cfg(test)]
+        DISK_HYDRATIONS.with(|count| count.set(count.get() + 1));
+        let caret = self.dormant_caret;
+        self.replace_disk(disk);
+        if self.editable() {
+            self.set_saved_caret(caret);
+        }
+        self.dormant_caret = 0;
+    }
+
+    pub(super) fn estimated_body_bytes(&self) -> usize {
+        self.editor().text.capacity()
+            + self.saved.capacity()
+            + self.preview_text.as_ref().map_or(0, String::capacity)
+            + self.blocks.capacity() * std::mem::size_of::<usize>()
+            + self.outline.capacity() * std::mem::size_of::<Heading>()
+            + self.outline.iter().map(|h| h.title.capacity()).sum::<usize>()
+            + std::mem::size_of::<TextEdit>()
+    }
+
+    pub(super) fn sleep_preview(&mut self, reading: Option<nomder_core::session::Reading>) {
+        debug_assert!(self.editable() && !self.dirty() && !self.editor().has_history());
+        self.dormant_caret = self.saved_caret();
+        self.edit = None;
+        self.saved = String::new();
+        self.preview_text = None;
+        self.preview_pending = None;
+        self.index_dirty = false;
+        self.outline = Vec::new();
+        self.blocks = Vec::new();
+        self.code_copy = CopyIndex::default();
+        self.scroll_sync = ScrollSync::default();
+        self.reading_position = ReadingPosition { session: reading, ..Default::default() };
+        self.session_caret = None;
+    }
+
     pub(crate) fn refresh_markdown(&mut self) {
         self.preview_revision = self.preview_revision.wrapping_add(1);
-        (self.outline, self.blocks, self.code_copy) = markdown_index(&self.edit.text);
+        (self.outline, self.blocks, self.code_copy) = markdown_index(&self.editor().text);
         self.scroll_sync.preview = Default::default();
         self.index_dirty = false;
         self.preview_pending = None;
         self.preview_text = (self.mode == Mode::Split
-            && self.edit.text.len() >= WINDOWED_PREVIEW_BYTES)
-            .then(|| self.edit.text.clone());
+            && self.editor().text.len() >= WINDOWED_PREVIEW_BYTES)
+            .then(|| self.editor().text.clone());
     }
 
     pub(crate) fn sync_mode(&mut self, mode: Mode) {
         let changed = self.mode != mode;
+        self.residency.was_editor |= self.mode.editor() || mode.editor();
         self.mode = mode;
         if !mode.preview() {
             self.preview_pending = None;
@@ -293,6 +396,8 @@ impl Document {
     }
 
     pub(crate) fn from_disk(id: u64, path: PathBuf, disk: Disk) -> Self {
+        #[cfg(test)]
+        DISK_HYDRATIONS.with(|count| count.set(count.get() + 1));
         let mut d = Self::new(id, Some(path), String::new(), disk.modified, disk.len);
         d.replace_disk(disk);
         d
@@ -356,7 +461,7 @@ impl Document {
                 current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
             });
             self.saved = String::new();
-            self.edit = TextEdit::new("");
+            self.replace_editor(TextEdit::new(""));
             self.blocks = Vec::new();
             self.scroll_sync = ScrollSync::default();
             self.mode = Mode::Preview;
@@ -364,8 +469,8 @@ impl Document {
         } else {
             self.large = None;
             self.saved = disk.text;
-            self.edit = TextEdit::new(&self.saved);
-            self.edit.set_caret(0);
+            self.replace_editor(TextEdit::new(&self.saved));
+            self.editor_mut().set_caret(0);
             self.refresh_markdown();
         }
     }
@@ -386,7 +491,7 @@ impl Document {
 
     pub(crate) fn replace_disk_preserving_position(&mut self, disk: Disk) {
         let caret = if self.mode.editor() && disk.len <= MAX_BYTES {
-            let before = self.edit.text.get(..self.edit.focus).unwrap_or_default();
+            let before = self.editor().text.get(..self.editor().focus).unwrap_or_default();
             let line = before.bytes().filter(|&b| b == b'\n').count();
             let column = before
                 .rsplit_once('\n')
@@ -412,7 +517,7 @@ impl Document {
         self.replace_disk(disk);
         if let Some(caret) = caret {
             // set_caret also clamps to a valid UTF-8 boundary.
-            self.edit.set_caret(caret);
+            self.editor_mut().set_caret(caret);
         }
         // The scroll containers retain their document-id keys, so Rune can
         // preserve their existing viewport offsets, bounded by the new length.
@@ -426,7 +531,7 @@ impl Document {
         self.large.as_ref().map_or(
             self.preview_text
                 .as_deref()
-                .unwrap_or(self.edit.text.as_str()),
+                .unwrap_or(self.editor().text.as_str()),
             |r| r.text.as_str(),
         )
     }
@@ -456,11 +561,11 @@ impl Document {
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.large.is_none() && (self.edit.text != self.saved || self.recovered_title.is_some())
+        self.editable() && (self.editor().text != self.saved || self.recovered_title.is_some())
     }
 
     pub(crate) fn editable(&self) -> bool {
-        self.large.is_none()
+        self.resident() && self.large.is_none()
     }
 
     /// Flip a GFM task marker at `offset` (`[` of `[ ]` / `[x]` / `[~]`).
@@ -468,7 +573,7 @@ impl Document {
         if !self.editable() {
             return false;
         }
-        let bytes = self.edit.text.as_bytes();
+        let bytes = self.editor().text.as_bytes();
         if offset + 2 >= bytes.len() || bytes[offset] != b'[' || bytes[offset + 2] != b']' {
             return false;
         }
@@ -476,11 +581,11 @@ impl Document {
             return false;
         }
         let next = if checked { "x" } else { " " };
-        if self.edit.text.get(offset + 1..offset + 2) == Some(next) {
+        if self.editor().text.get(offset + 1..offset + 2) == Some(next) {
             return false;
         }
-        self.edit.set_selection(offset + 1, offset + 2);
-        self.edit.insert(next);
+        self.editor_mut().set_selection(offset + 1, offset + 2);
+        self.editor_mut().insert(next);
         true
     }
     pub(crate) fn title(&self) -> String {
@@ -559,7 +664,7 @@ mod tests {
         d.sync_mode(Mode::Split);
         let t = Instant::now();
         for i in 0..8 {
-            d.edit.text.push_str(&format!("## New {i}\n\n"));
+            d.editor_mut().text.push_str(&format!("## New {i}\n\n"));
             d.edit_preview(t + Duration::from_millis(i * 40));
         }
         assert!(d.stale_preview());
@@ -569,7 +674,7 @@ mod tests {
         assert_eq!(d.saved, text);
         d.sync_mode(Mode::Preview);
         assert!(!d.stale_preview());
-        assert_eq!(d.preview_source(), d.edit.text);
+        assert_eq!(d.preview_source(), d.editor().text);
         assert_eq!(d.outline.last().unwrap().title, "New 7");
     }
 
@@ -577,7 +682,7 @@ mod tests {
     fn editor_only_does_not_refresh_preview_metadata_until_preview_is_requested() {
         let mut d = Document::new(3, None, "# Before\n".into(), None, 9);
         d.sync_mode(Mode::Editor);
-        d.edit.text = "# After\n".into();
+        d.editor_mut().text = "# After\n".into();
         assert!(d.edit_preview(Instant::now()).is_none());
         assert_eq!(d.outline[0].title, "Before");
         d.sync_mode(Mode::Split);

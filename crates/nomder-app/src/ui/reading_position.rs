@@ -1,6 +1,6 @@
 //! Keep each mounted document's reading position without retaining its preview tree.
 use super::{preview, scroll_sync};
-use crate::workspace::{Document, PreviewLayout, ReadingSnapshot, State};
+use crate::workspace::{Document, PreviewLayout, ReadingSnapshot, Selection, State};
 use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 
 pub(super) fn prepare_reflow(d: &mut Document) {
@@ -8,7 +8,13 @@ pub(super) fn prepare_reflow(d: &mut Document) {
 }
 
 pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout, typography: u64) -> El {
-    view.on_unmount(move |s: &mut State, tx| {
+    view.on_mount(move |s: &mut State, tx| {
+        s.note_preview_mount(id, true);
+        tx.live_only();
+    })
+    .on_unmount(move |s: &mut State, tx| {
+        s.note_preview_mount(id, false);
+        tx.wake_after(std::time::Duration::ZERO);
         tx.live_only();
         // The new tab is already active; look up the departing document by ID.
         if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
@@ -17,6 +23,7 @@ pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout, typography: u64
     })
     .on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
+        let selection = s.selection();
         let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
             return;
         };
@@ -25,12 +32,19 @@ pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout, typography: u64
             d.reading_position.session = None;
         }
         d.apply_session_reading(pos, Some(layout), tx);
-        observe(d, layout, typography, pos, tx);
+        observe(d, selection, layout, typography, pos, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
     })
 }
 
-fn observe(d: &mut Document, layout: PreviewLayout, typography: u64, pos: ScrollPos, tx: &mut Tx) {
+fn observe(
+    d: &mut Document,
+    selection: Selection,
+    layout: PreviewLayout,
+    typography: u64,
+    pos: ScrollPos,
+    tx: &mut Tx,
+) {
     let id = d.id;
     let page = d.large.as_ref().map(|reader| reader.current);
     let revision = d.preview_revision;
@@ -91,6 +105,9 @@ fn observe(d: &mut Document, layout: PreviewLayout, typography: u64, pos: Scroll
             1,
             move |s: &mut State, anchors, tx| {
                 tx.live_only();
+                if s.selection() != selection {
+                    return;
+                }
                 if let Some(d) = s
                     .active_doc_mut()
                     .filter(|d| d.id == id && d.preview_revision == revision)

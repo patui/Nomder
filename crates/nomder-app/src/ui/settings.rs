@@ -24,7 +24,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
         doc: d.map(|d| d.id),
         focus: if s.find_open && s.query.focused {
             Focus::Find
-        } else if d.is_some_and(|d| d.edit.focused || d.mode == crate::workspace::Mode::Editor) {
+        } else if d.is_some_and(|d| d.editor().focused || d.mode == crate::workspace::Mode::Editor) {
             Focus::Source
         } else {
             Focus::Workspace

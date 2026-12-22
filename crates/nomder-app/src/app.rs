@@ -29,7 +29,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.math.changed();
     let mut match_ready = None;
     let mut cancelled_find = false;
-    let active = s.active;
+    let active = s.active_id();
     for d in &mut s.docs {
         let Some(r) = &mut d.large else { continue };
         match r.poll_index() {
@@ -44,9 +44,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= s.restore_session_reading(tx);
-    for (i,d) in s.docs.iter_mut().enumerate() {
+    for d in &mut s.docs {
         let Some(r) = &mut d.large else { continue };
-        if r.find.as_ref().is_some_and(|f| i != active || !s.find_open || f.query != s.query.text) {
+        if r.find.as_ref().is_some_and(|f| Some(d.id) != active || !s.find_open || f.query != s.query.text) {
             r.find = None;
             cancelled_find = true;
         }
@@ -54,10 +54,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             r.hit = None;
             changed = true;
         }
-        if i == active && std::mem::take(&mut r.reveal_hit) && r.hit.is_some() {
+        if Some(d.id) == active && std::mem::take(&mut r.reveal_hit) && r.hit.is_some() {
             tx.scroll_center_in_instant(format!("scroll-{}", d.id), format!("disk-hit-{}", d.id));
         }
-        if i == active && r.find.is_some() {
+        if Some(d.id) == active && r.find.is_some() {
             if let Some(result) = r.poll_find() {
                 let find = r.find.take().expect("completed Find has a request");
                 match_ready = Some((d.id, find.query.clone(), result));
@@ -152,7 +152,8 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     tx.wake_after((s.last_check + poll_interval).saturating_duration_since(Instant::now()));
     s.reveal_session_caret(tx);
-    changed | s.poll_autosave(tx)
+    changed |= s.poll_autosave(tx);
+    changed | s.poll_residency()
 }
 fn init() -> State {
     let mut s = State {
@@ -217,7 +218,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         reveal_find(s, tx);
         true
     } else if ev.is_command('w') {
-        s.request_close(s.active);
+        if let Some(i) = s.active_index() {
+            s.request_close(i);
+        }
         true
     } else if ev.is_command('s') {
         s.save(tx, ev.mods.shift);
@@ -233,9 +236,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     {
         if let Some(d) = s.active_doc_mut() {
             if ev.mods.shift {
-                d.edit.redo();
+                d.editor_mut().redo();
             } else {
-                d.edit.undo();
+                d.editor_mut().undo();
             }
             d.refresh_markdown();
             let id = d.id;

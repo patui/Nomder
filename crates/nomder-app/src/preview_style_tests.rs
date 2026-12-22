@@ -63,7 +63,7 @@ fn preview_style_setting_persists_without_changing_document_or_shell_theme() {
     assert_eq!(Store::load(settings.clone()).selected(), Style::GitHub);
     assert!(rt.state.dark);
     assert_eq!(rt.state.active_doc().unwrap().mode, mode);
-    assert_eq!(rt.state.active_doc().unwrap().edit.text, SAMPLE);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, SAMPLE);
     assert!(!rt.state.active_doc().unwrap().dirty());
 
     more(&mut rt, "settings");
@@ -160,13 +160,13 @@ fn github_preview_split_keeps_native_editor_and_bidirectional_scroll_sync() {
     let mut rt = runtime(&f.file("split.md", &md), 1100., false);
     rt.click("mode-split");
     settle(&mut rt);
-    rt.update(|s, _| s.active_doc_mut().unwrap().edit.set_caret(17));
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(17));
     choose_preview(&mut rt, "settings-github");
     assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
-    assert_eq!(rt.state.active_doc().unwrap().edit.focus, 17);
+    assert_eq!(rt.state.active_doc().unwrap().editor().focus, 17);
     assert!(rt.find("input").is_some());
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
-    assert_eq!(rt.state.active_doc().unwrap().edit.text, md);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, md);
     let offset = |rt: &Runtime<State>| {
         ["editor-scroll-1", "scroll-1"].map(|key| rt.scroll_offset_f64(key).unwrap().1)
     };

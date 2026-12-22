@@ -104,6 +104,21 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .h_full()
                 .min_w(0.),
         });
+    } else if s.active_id().is_some() {
+        body = body.child(
+            col()
+                .key("unavailable-workspace")
+                .grow(1.)
+                .h_full()
+                .items_center()
+                .justify_center()
+                .gap(12.)
+                .child(text("Unable to open this file").font(type_::LABEL))
+                .child(button("retry-sleeping-tab", "Retry", s.dark, |s, _| {
+                    s.status.clear();
+                    s.hydrate_active();
+                })),
+        );
     } else {
         body = body.child(
             col()
