@@ -1999,17 +1999,32 @@ fn preview_image_click_opens_cached_pixels_without_a_new_request() {
     let a = sub.join("pic.md");
     fs::write(&a, "# Pic\n\n![Local](local.svg)\n").unwrap();
     let mut rt = runtime(&[a]);
-    for _ in 0..20 {
-        settle(&mut rt);
-        if rt.state.image_handles.borrow().values().any(|image| image.is_ready()) {
-            break;
+    // A placeholder already has role=image, and stepping the virtual
+    // clock does not schedule the background SVG decoder. Wait for real
+    // decoded pixels, with a finite local-worker deadline, before clicking.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    loop {
+        rt.frame(1.0 / 60.0);
+        let image = rt.state.image_handles.borrow().values().next().cloned();
+        if let Some(image) = image {
+            if let Some(error) = image.error() {
+                panic!("local fixture image decode failed: {error}");
+            }
+            if image.is_ready() && image.size().is_some_and(|[w, h]| w > 0 && h > 0) {
+                break;
+            }
         }
+        assert!(std::time::Instant::now() < deadline, "local fixture pixels were not decoded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    // Let the runtime commit the decoded image's geometry, not the
+    // placeholder dimensions, before testing the real pointer route.
+    settle(&mut rt);
     let image = rt
         .elements()
         .into_iter()
-        .find(|e| e.role == "image")
-        .expect("decoded preview image");
+        .find(|e| e.role == "image" && e.rect[2] > 16. && e.rect[3] > 16.)
+        .expect("visible decoded preview image");
     rt.pointer_down(image.rect[0] + 8., image.rect[1] + 8.);
     rt.pointer_up(image.rect[0] + 8., image.rect[1] + 8.);
     settle(&mut rt);

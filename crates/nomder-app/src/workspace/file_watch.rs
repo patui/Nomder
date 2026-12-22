@@ -15,7 +15,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+mod atomic_publish;
+#[cfg(all(test, target_os = "linux"))]
+mod atomic_publish_tests;
+
 const SETTLE: Duration = Duration::from_millis(100);
+#[cfg(target_os = "linux")]
+const ATOMIC_SETTLE: Duration = Duration::from_millis(25);
 const MAX_WAIT: Duration = Duration::from_millis(230);
 const RETRY_WATCH: Duration = Duration::from_secs(15);
 
@@ -30,11 +37,15 @@ pub(crate) struct FileWatch {
 struct Inbox {
     opened: HashSet<PathBuf>,
     pending: HashMap<PathBuf, Burst>,
+    #[cfg(target_os = "linux")]
+    atomic: atomic_publish::Evidence,
 }
 
 struct Burst {
     first: Instant,
     due: Instant,
+    #[cfg(target_os = "linux")]
+    awaiting_pair: Option<usize>,
 }
 
 #[derive(Default)]
@@ -116,6 +127,10 @@ impl FileWatch {
         if next != state.opened {
             state.pending.retain(|path, _| next.contains(path));
             state.opened = next;
+            #[cfg(target_os = "linux")]
+            {
+                state.atomic = atomic_publish::Evidence::default();
+            }
             drop(state);
             let _ = self.update.try_send(());
         }
@@ -131,6 +146,14 @@ impl FileWatch {
 
 impl Inbox {
     fn notice(&mut self, result: notify::Result<Event>, now: Instant) -> bool {
+        #[cfg(target_os = "linux")]
+        let hint = match &result {
+            Ok(event) if !event.need_rescan() => self.atomic.observe(event, now, &self.opened),
+            _ => {
+                self.atomic = atomic_publish::Evidence::default();
+                atomic_publish::Hint::Ordinary
+            }
+        };
         let paths = match result {
             Ok(event) if !event.need_rescan() => {
                 if event.kind.is_access()
@@ -166,6 +189,19 @@ impl Inbox {
             self.pending
                 .entry(path)
                 .and_modify(|queued| {
+                    #[cfg(target_os = "linux")]
+                    {
+                        use atomic_publish::Hint;
+                        if let Hint::VerifiedPair(tracker) = hint
+                            && queued.awaiting_pair.take() == Some(tracker)
+                        {
+                            let before = queued.due;
+                            queued.due = before.min(now + ATOMIC_SETTLE);
+                            fresh |= queued.due < before;
+                            return;
+                        }
+                        queued.awaiting_pair = None;
+                    }
                     queued.due = (now + SETTLE).min(queued.first + MAX_WAIT);
                 })
                 .or_insert_with(|| {
@@ -173,6 +209,11 @@ impl Inbox {
                     Burst {
                         first: now,
                         due: now + SETTLE,
+                        #[cfg(target_os = "linux")]
+                        awaiting_pair: match hint {
+                            atomic_publish::Hint::UnpairedTo(tracker) => Some(tracker),
+                            _ => None,
+                        },
                     }
                 });
         }
