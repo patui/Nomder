@@ -1,6 +1,6 @@
 //! One result set for navigation and painting; never retain another parsed document.
 use super::Document;
-use rune_kit::markdown::{self, Case};
+use rune_kit::{Markdown, markdown::{self, Case}};
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 pub(crate) type Hits = Vec<Vec<Range<usize>>>;
@@ -23,7 +23,14 @@ impl PreviewSearch {
     pub(crate) fn hits(&self, d: &Document, query: &str) -> Rc<Hits> {
         self.get(d.id, d.preview_revision, query, || {
             let source = d.preview_source();
-            markdown::find_with(source, query, Case::Insensitive, crate::ui::preview::dialect())
+            let dialect = crate::ui::preview::dialect();
+            if let Some(key) = d.preview_key() {
+                Markdown::find_with_preview_key_and_dialect(
+                    source, query, Case::Insensitive, key, dialect,
+                )
+            } else {
+                markdown::find_with(source, query, Case::Insensitive, dialect)
+            }
         })
     }
 

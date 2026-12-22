@@ -29,10 +29,11 @@ if ($found -cne $rev) {
 }
 
 # Verify the whole tree before modifying it. Each patch piece must be either
-# fully present or fully absent; Bidi-only installs upgrade without resets.
+# fully present or fully absent; only exact known previous blobs may upgrade.
 $expected = @()
 $ready = @()
 $pending = @()
+$upgrade = $null
 $pieces = @()
 foreach ($line in $lock[1..($lock.Count - 1)]) {
     $fields = @($line -split "`t")
@@ -44,6 +45,12 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
     if ($blob -ceq $patched) {
         $expected += " M $path"
         $ready += $piece
+    } elseif ($piece -ceq 'rune-verified-preview-find.patch' -and
+              $path -ceq 'crates/rune-kit-core/src/markdown/find.rs' -and
+              $blob -ceq '0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6' -and $patched -ceq 'd352219da2e7f366c1b32e4647ce4a44bfc59f93') {
+        $expected += " M $path"
+        $ready += $piece
+        $upgrade = Join-Path $PSScriptRoot 'patches/rune-verified-preview-find-dialect-upgrade.patch'
     } elseif ($blob -ceq $base) {
         $pending += $piece
     } else {
@@ -59,6 +66,7 @@ foreach ($piece in ($pending | Sort-Object -Unique)) {
     if ($ready -ccontains $piece) { Refuse-Rune "only part of $piece is applied" }
     $patches += Join-Path $PSScriptRoot "patches/$piece"
 }
+if ($null -ne $upgrade) { $patches += $upgrade }
 if ($patches.Count -gt 0) {
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @patches
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @patches

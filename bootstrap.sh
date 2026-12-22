@@ -28,10 +28,11 @@ if [[ "$found" != "$rev" ]]; then
 fi
 
 # The lock identifies every modified blob. Handle both initially clean Rune
-# and an existing checkout with exactly the previous Nomder Bidi patch.
+# and existing checkouts with the exact previously shipped patch blobs only.
 expected=""
 ready=""
 pending=""
+upgrade=""
 targets=()
 patched_blobs=()
 entries=0
@@ -42,11 +43,19 @@ entries=0
     [[ -n "$piece" && -n "$path" && "$base" =~ ^[0-9a-f]{40}$ && "$patched" =~ ^[0-9a-f]{40}$ ]] ||
       refuse 'invalid source lock entry'
     blob="$(rune hash-object --path="$path" "$path")"
-    case "$blob" in
-      "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
-      "$base") pending="${pending}$piece"$'\n' ;;
-      *) refuse "modified source $path" ;;
-    esac
+    if [[ "$piece" == rune-verified-preview-find.patch &&
+          "$path" == crates/rune-kit-core/src/markdown/find.rs &&
+          "$blob" == 0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6 && "$patched" == d352219da2e7f366c1b32e4647ce4a44bfc59f93 ]]; then
+      expected="${expected} M $path"$'\n'
+      ready="${ready}$piece"$'\n'
+      upgrade="$PWD/patches/rune-verified-preview-find-dialect-upgrade.patch"
+    else
+      case "$blob" in
+        "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
+        "$base") pending="${pending}$piece"$'\n' ;;
+        *) refuse "modified source $path" ;;
+      esac
+    fi
     entries=$((entries + 1))
     targets+=("$path")
     patched_blobs+=("$patched")
@@ -63,6 +72,11 @@ if [[ -n "$pending" ]]; then
     fi
     patches+=("$PWD/patches/$piece")
   done < <(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u)
+fi
+if [[ -n "$upgrade" ]]; then
+  patches+=("$upgrade")
+fi
+if [[ "${#patches[@]}" -gt 0 ]]; then
   rune apply --check --ignore-space-change --whitespace=error "${patches[@]}"
   rune apply --ignore-space-change --whitespace=error "${patches[@]}"
 fi

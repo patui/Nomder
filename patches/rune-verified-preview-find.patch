@@ -25,7 +25,7 @@ index 3c9a985752598b471cff293c24fa1ee8624c6edf..36e39d41162f39444d9cfe21074cb83c
  #[cfg(test)]
  pub(super) fn stream_cached(src: &str) -> Doc { stream_cached_with_meta(src, Dialect::default()).0 }
 diff --git a/crates/rune-kit-core/src/markdown/find.rs b/crates/rune-kit-core/src/markdown/find.rs
-index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6 100644
+index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..d352219da2e7f366c1b32e4647ce4a44bfc59f93 100644
 --- a/crates/rune-kit-core/src/markdown/find.rs
 +++ b/crates/rune-kit-core/src/markdown/find.rs
 @@ -6,7 +6,7 @@ use std::ops::Range;
@@ -72,7 +72,7 @@ index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..0b63cdb6b5dee0590e71dcb9d2af9d0b
      let needle = Needle::new(query, case);
      let mut out = Vec::new();
      find_in_blocks(src, &blocks, &sources, &maps, &needle, &mut out);
-@@ -110,6 +114,21 @@ fn find_impl(
+@@ -110,6 +114,35 @@ fn find_impl(
  }
  
  impl Markdown {
@@ -88,9 +88,70 @@ index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..0b63cdb6b5dee0590e71dcb9d2af9d0b
 +        case: Case,
 +        key: StreamSourceKey,
 +    ) -> Vec<Vec<Range<usize>>> {
-+        find_impl(src, query, case, Dialect::new(), None, Some(key))
++        Self::find_with_preview_key_and_dialect(src, query, case, key, Dialect::new())
++    }
++
++    /// Finds rendered text using the exact static preview parse for this dialect.
++    ///
++    /// Pass the same key and dialect as the preview. If no matching revision,
++    /// source, and dialect are cached, falls back to normal dialect-aware Find.
++    pub fn find_with_preview_key_and_dialect(
++        src: &str,
++        query: &str,
++        case: Case,
++        key: StreamSourceKey,
++        dialect: Dialect,
++    ) -> Vec<Vec<Range<usize>>> {
++        find_impl(src, query, case, dialect, None, Some(key))
 +    }
 +
      /// Finds non-overlapping matches of `query` in the rendered text of `src` (see [`find`]).
      pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>> {
          find(src, query, case)
+@@ -547,3 +580,46 @@ fn map_vis_range(src: &str, segments: &[Seg], seg_idx: &mut usize, v_range: Rang
+ #[cfg(test)]
+ #[path = "find_tests.rs"]
+ mod tests;
++
++
++#[cfg(test)]
++mod verified_preview_tests {
++    use super::*;
++    use crate::markdown::cache::{CACHE, PARSES, doc_cached_verified};
++
++    #[test]
++    fn exact_preview_dialect_reuses_parse_and_keeps_html_searchable_only_when_displayed() {
++        let src = "FirstWord <placeholder> and **visible text**.";
++        let dialect = Dialect::new().html_as_text(true).autolink_code(true);
++        let key = StreamSourceKey::new(0x9ff1, 3, src.len());
++        let _preview = doc_cached_verified(src, key, dialect, None, false);
++        let parses = PARSES.with(|n| n.get());
++        assert!(CACHE.with_borrow(|c| c.peek(src, dialect).is_none()));
++
++        let matches = Markdown::find_with_preview_key_and_dialect(
++            src, "<placeholder>", Case::Sensitive, key, dialect,
++        );
++        assert_eq!(matches, vec![std::iter::once(10..23).collect::<Vec<_>>()]);
++        assert_eq!(PARSES.with(|n| n.get()), parses, "warm preview must not parse twice");
++        assert!(CACHE.with_borrow(|c| c.peek(src, dialect).is_none()));
++
++        let default_matches = Markdown::find_with_preview_key(
++            src, "<placeholder>", Case::Sensitive, key,
++        );
++        assert!(default_matches.is_empty(), "different dialect must not reuse the literal HTML parse");
++        assert_eq!(PARSES.with(|n| n.get()).0, parses.0 + 1);
++
++        let changed = "OtherWord <placeholder> and **visible text**.";
++        let changed_key = StreamSourceKey::new(0x9ff1, 4, changed.len());
++        assert_eq!(src.len(), changed.len());
++        assert!(Markdown::find_with_preview_key_and_dialect(
++            changed, "FirstWord", Case::Sensitive, changed_key, dialect,
++        ).is_empty(), "an equal-length changed revision must not reuse old content");
++        assert_eq!(
++            Markdown::find_with_preview_key_and_dialect(
++                changed, "OtherWord", Case::Sensitive, changed_key, dialect,
++            ),
++            vec![std::iter::once(0..9).collect::<Vec<_>>()],
++        );
++    }
++}
