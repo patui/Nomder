@@ -1,6 +1,7 @@
 mod autosave;
 mod batch_open;
 pub(crate) mod commands;
+pub(crate) mod conflict;
 mod document;
 mod large_jobs;
 mod file_watch;
@@ -85,6 +86,7 @@ pub(crate) struct State {
     pub(crate) rename_name: TextEdit,
     pub(crate) find_open: bool,
     pub(crate) pending_close: Option<Close>,
+    pub(crate) conflict_actions: conflict::Actions,
     pub(crate) status: String,
     pub(crate) search_index: Option<usize>,
     pub(crate) code_copy: crate::ui::code_copy::Confirmation,
@@ -141,6 +143,7 @@ impl Default for State {
             rename_name: TextEdit::new(""),
             find_open: false,
             pending_close: None,
+            conflict_actions: Default::default(),
             status: String::new(),
             search_index: None,
             code_copy: Default::default(),
@@ -482,8 +485,14 @@ impl State {
                         _ => true,
                     };
                     if editing {
-                        changed |= differs != d.disk_changed;
-                        d.disk_changed = differs;
+                        // Once local edits and a different disk version coexist,
+                        // identical old bytes don't grant permission to write back.
+                        let conflicted = d.has_disk_conflict() || differs;
+                        changed |= conflicted != d.disk_changed;
+                        if conflicted && !d.disk_changed && self.autosave && d.dirty() {
+                            d.autosave_due = Some(Instant::now());
+                        }
+                        d.disk_changed = conflicted;
                         continue;
                     }
                     changed |= d.disk_changed;
@@ -512,6 +521,9 @@ impl State {
                 }
                 Err(_) if editing => {
                     changed |= !d.disk_changed;
+                    if !d.disk_changed && self.autosave && d.dirty() {
+                        d.autosave_due = Some(Instant::now());
+                    }
                     d.disk_changed = true;
                 }
                 Err(err) => {

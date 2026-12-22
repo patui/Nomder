@@ -30,3 +30,6 @@ mod session_tests;
 
 #[cfg(test)]
 mod outline_tests;
+
+#[cfg(test)]
+mod conflict_tests;

@@ -903,13 +903,19 @@ fn named_checkpoint_recovers_when_interrupted_between_journal_and_original_write
         .unwrap();
     drop(store);
     let mut rt = runtime(&[]);
-    enable_autosave(&mut rt, &f.0);
-    let d = &rt.state.docs[1];
-    assert_eq!(d.path.as_ref(), Some(&file));
-    assert_eq!(d.editor().text, "# Recovered");
-    assert_eq!(d.editor().focus, 2);
-    assert!(d.dirty());
-    rt.update(|s, _| assert!(s.flush_autosave()));
+    rt.update(|s, _| {
+        s.autosave = true;
+        s.load_drafts_at(&f.0).unwrap();
+        // Observe recovery before any frame can advance the real-time
+        // autosave deadline. On slow hosts settle() may already write it.
+        let d = &s.docs[1];
+        assert_eq!(d.path.as_ref(), Some(&file));
+        assert_eq!(d.editor().text, "# Recovered");
+        assert_eq!(d.editor().focus, 2);
+        assert!(d.dirty() && d.autosave_due.is_some());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "# Previous");
+        assert!(s.flush_autosave());
+    });
     assert_eq!(fs::read_to_string(file).unwrap(), "# Recovered");
     assert!(!rt.state.docs[1].dirty());
     assert!(rt.state.docs[1].draft_key.is_none());

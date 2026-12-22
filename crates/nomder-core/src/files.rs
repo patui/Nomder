@@ -76,7 +76,16 @@ pub(crate) fn replace(
     create: bool,
     check: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let parent = path.parent().ok_or("Missing parent directory")?;
+    replace_with(path, data, create, check)
+}
+
+fn replace_with<E: From<String>>(
+    path: &Path,
+    data: &[u8],
+    create: bool,
+    check: impl Fn() -> Result<(), E>,
+) -> Result<(), E> {
+    let parent = path.parent().ok_or_else(|| E::from("Missing parent directory".into()))?;
     let target = parent.join(format!(
         ".nomder-{}-{}.tmp",
         std::process::id(),
@@ -86,7 +95,7 @@ pub(crate) fn replace(
         .create_new(true)
         .write(true)
         .open(&target)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| E::from(e.to_string()))?;
     let written = (|| {
         file.write_all(data)?;
         if let Ok(meta) = fs::metadata(path) {
@@ -96,7 +105,7 @@ pub(crate) fn replace(
     })();
     drop(file);
     let result = written
-        .map_err(|e| e.to_string())
+        .map_err(|e| E::from(e.to_string()))
         .and_then(|_| check())
         .and_then(|_| {
             if create {
@@ -106,7 +115,7 @@ pub(crate) fn replace(
             } else {
                 fs::rename(&target, path)
             }
-            .map_err(|e| e.to_string())
+            .map_err(|e| E::from(e.to_string()))
         });
     if create || result.is_err() {
         let _ = fs::remove_file(&target);
@@ -117,7 +126,7 @@ pub(crate) fn replace(
     if result.is_ok() {
         fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
-            .map_err(|e| format!("File was written, but the directory could not be synced: {e}"))?;
+            .map_err(|e| E::from(format!("File was written, but the directory could not be synced: {e}")))?;
     }
     result
 }
@@ -148,6 +157,33 @@ pub fn markdown_path(path: &Path) -> bool {
         })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveError {
+    SourceChanged,
+    SourceUnavailable,
+    Other(String),
+}
+
+impl SaveError {
+    pub fn protects_source(&self) -> bool {
+        matches!(self, Self::SourceChanged | Self::SourceUnavailable)
+    }
+}
+
+impl From<String> for SaveError {
+    fn from(error: String) -> Self { Self::Other(error) }
+}
+
+impl std::fmt::Display for SaveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SourceChanged => "File changed on disk. Use Save As to keep your edits.",
+            Self::SourceUnavailable => "Cannot verify original file. Use Save As to keep your edits.",
+            Self::Other(message) => message,
+        })
+    }
+}
+
 /// Check the file against the loaded revision before atomically replacing it.
 /// A None baseline means Save As: refuse to replace an existing destination.
 pub fn save_disk(
@@ -156,22 +192,31 @@ pub fn save_disk(
     bom: bool,
     baseline: Option<(&str, bool)>,
 ) -> Result<(Option<SystemTime>, u64), String> {
+    save_disk_classified(path, text, bom, baseline).map_err(|e| e.to_string())
+}
+
+/// Preserve a mismatch even if the source returns to the baseline before the
+/// watcher can observe it. Existing I/O, size and destination errors differ.
+pub fn save_disk_classified(
+    path: &Path,
+    text: &str,
+    bom: bool,
+    baseline: Option<(&str, bool)>,
+) -> Result<(Option<SystemTime>, u64), SaveError> {
     let check = || {
         if let Some((previous, previous_bom)) = baseline {
-            let disk = read_disk(path).map_err(|_| {
-                "Cannot verify original file. Use Save As to keep your edits.".to_owned()
-            })?;
+            let disk = read_disk(path).map_err(|_| SaveError::SourceUnavailable)?;
             if disk.text != previous || disk.bom != previous_bom {
-                return Err("File changed on disk. Use Save As to keep your edits.".into());
+                return Err(SaveError::SourceChanged);
             }
         } else if path.try_exists().map_err(|e| e.to_string())? {
-            return Err("Choose a new filename. Save As won't overwrite another file.".into());
+            return Err("Choose a new filename. Save As won't overwrite another file.".to_owned().into());
         }
         Ok(())
     };
     let len = text.len().saturating_add(if bom { 3 } else { 0 });
     if len as u64 > MAX_BYTES {
-        return Err("Document exceeds 16 MiB".into());
+        return Err("Document exceeds 16 MiB".to_owned().into());
     }
     check()?;
     let mut data = Vec::with_capacity(len);
@@ -179,7 +224,7 @@ pub fn save_disk(
         data.extend_from_slice(b"\xef\xbb\xbf");
     }
     data.extend_from_slice(text.as_bytes());
-    replace(path, &data, baseline.is_none(), check)?;
+    replace_with(path, &data, baseline.is_none(), check)?;
     Ok((
         fs::metadata(path).ok().and_then(|m| m.modified().ok()),
         len as u64,
@@ -237,6 +282,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn create_never_clobbers_a_target_created_after_the_final_check() {
+        let f = Fixture::new();
+        let path = f.0.join("new.md");
+        let result = replace(&path, b"local edits", true, || {
+            fs::write(&path, b"competitor").map_err(|e| e.to_string())?;
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"competitor");
+        assert_eq!(fs::read_dir(&f.0).unwrap().count(), 1);
     }
 
     #[test]

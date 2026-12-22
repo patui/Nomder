@@ -1,7 +1,7 @@
 use super::{Close, Document, Mode, State};
-use nomder_core::files::{MARKDOWN_EXTENSIONS, canonical_destination, markdown_path, save_disk};
+use nomder_core::files::{MARKDOWN_EXTENSIONS, canonical_destination, markdown_path, save_disk_classified};
 use rune::{FileDialogOptions, Tx};
-use std::path::PathBuf;
+use std::{path::{Path, PathBuf}, time::Instant};
 
 const READ_ONLY: &str =
     "This large file is open read-only. Editing and saving are limited to 16 MiB.";
@@ -117,6 +117,22 @@ impl State {
     }
 
     pub(crate) fn save_at(&mut self, i: usize, path: PathBuf) -> Result<(), String> {
+        self.save_to(i, path, None)
+    }
+
+    pub(super) fn save_conflict_copy_at(
+        &mut self,
+        i: usize,
+        mut path: PathBuf,
+        original: &Path,
+    ) -> Result<(), String> {
+        if path.extension().is_none() {
+            path.set_extension("md");
+        }
+        self.save_to(i, path, Some(original))
+    }
+
+    fn save_to(&mut self, i: usize, path: PathBuf, conflict_source: Option<&Path>) -> Result<(), String> {
         if self.docs[i].large.is_some() {
             return Err(READ_ONLY.into());
         }
@@ -126,7 +142,25 @@ impl State {
         if !markdown_path(&path) {
             return Err(SAVE_TYPE_ERROR.into());
         }
-        let path = canonical_destination(&path)?;
+        let requested_original = self.docs[i].path.as_ref() == Some(&path);
+        if requested_original && conflict_source.is_none() && self.docs[i].has_disk_conflict() {
+            return Err(super::conflict::PROTECTED_SOURCE.into());
+        }
+        let path = match canonical_destination(&path) {
+            Ok(resolved) if requested_original && resolved != path => {
+                self.flag_save_conflict(i);
+                return Err("Cannot verify original file: its path now points elsewhere. Use Save As.".into());
+            }
+            Ok(resolved) => resolved,
+            Err(error) if requested_original => {
+                self.flag_save_conflict(i);
+                return Err(format!("Cannot verify original file: {error}. Use Save As."));
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(original) = conflict_source {
+            super::conflict::check_copy_destination(original, &path)?;
+        }
         if !markdown_path(&path) {
             return Err(SAVE_TYPE_ERROR.into());
         }
@@ -140,8 +174,19 @@ impl State {
         }
         let d = &mut self.docs[i];
         let same_file = d.path.as_ref() == Some(&path);
-        let baseline = same_file.then_some((d.saved.as_str(), d.bom));
-        let (modified, len) = save_disk(&path, &d.editor().text, d.bom, baseline)?;
+        if same_file && d.has_disk_conflict() {
+            return Err(super::conflict::PROTECTED_SOURCE.into());
+        }
+        let baseline = (same_file && conflict_source.is_none()).then_some((d.saved.as_str(), d.bom));
+        let (modified, len) = match save_disk_classified(&path, &d.editor().text, d.bom, baseline) {
+            Ok(result) => result,
+            Err(error) => {
+                if error.protects_source() {
+                    self.flag_save_conflict(i);
+                }
+                return Err(error.to_string());
+            }
+        };
         d.mark_editor_saved();
         d.modified = modified;
         d.len = len;
@@ -166,6 +211,32 @@ impl State {
         Ok(())
     }
 
+    fn flag_save_conflict(&mut self, i: usize) {
+        let d = &mut self.docs[i];
+        if d.dirty() {
+            d.disk_changed = true;
+            if self.autosave {
+                d.autosave_due = Some(Instant::now());
+            }
+        }
+    }
+
+    fn finish_manual_save(&mut self, i: usize, result: Result<(), String>) -> String {
+        let Err(error) = result else { return String::new() };
+        if !self.docs[i].has_disk_conflict() {
+            return error;
+        }
+        // Do not acknowledge the conflict while an older recovery record
+        // could still reattach to the source after a sudden interruption.
+        match self.checkpoint(i) {
+            Ok(()) => {
+                self.docs[i].autosave_due = None;
+                error
+            }
+            Err(recovery) => format!("{error} Recovery draft unavailable: {recovery}. Your edits are still open."),
+        }
+    }
+
     pub(super) fn save_dialog_at(&mut self, i: usize, mut path: PathBuf) -> Result<(), String> {
         if path.extension().is_none() {
             path.set_extension("md");
@@ -177,6 +248,15 @@ impl State {
         self.menu = false;
         let Some(d) = self.active_doc() else { return };
         let id = d.id;
+        if d.has_disk_conflict() {
+            if copy {
+                self.begin_conflict_copy(tx);
+            } else {
+                let i = self.active_index().expect("active conflicted document");
+                self.status = self.finish_manual_save(i, Err(super::conflict::PROTECTED_SOURCE.into()));
+            }
+            return;
+        }
         if d.large.is_some() {
             self.status = READ_ONLY.into();
             return;
@@ -185,7 +265,9 @@ impl State {
             if !d.dirty() {
                 return;
             }
-            self.status = self.save_at(self.active_index().expect("active document"), path).err().unwrap_or_default();
+            let i = self.active_index().expect("active document");
+            let result = self.save_at(i, path);
+            self.status = self.finish_manual_save(i, result);
             return;
         }
         let file_name = if let Some(tab) = d.untitled {
@@ -195,6 +277,8 @@ impl State {
         } else {
             d.title()
         };
+        let selected = self.selection();
+        let original = d.path.clone();
         self.hold_save_dialog(id);
         tx.save_file(
             markdown_dialog_options("Save Markdown", Some(file_name)),
@@ -202,8 +286,21 @@ impl State {
                 s.release_save_dialog(id);
                 if let Some(i) = s.docs.iter().position(|d| d.id == id) {
                     match result {
+                        Ok(Some(path)) if s.docs[i].has_disk_conflict() => {
+                            // This ordinary dialog may predate discovery of
+                            // the conflict. Do not fall back to original save
+                            // or apply its result to a different selection.
+                            if s.selection() == selected
+                                && s.docs[i].path == original
+                                && s.docs[i].editor().preedit().is_none()
+                                && let Some(original) = original.as_deref()
+                            {
+                                s.finish_conflict_copy(i, path, original);
+                            }
+                        }
                         Ok(Some(path)) => {
-                            s.status = s.save_dialog_at(i, path).err().unwrap_or_default();
+                            let result = s.save_dialog_at(i, path);
+                            s.status = s.finish_manual_save(i, result);
                         }
                         Err(e) => s.status = e.to_string(),
                         _ => {}

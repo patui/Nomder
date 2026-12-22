@@ -569,6 +569,10 @@ impl Document {
         };
     }
 
+    pub(crate) fn has_disk_conflict(&self) -> bool {
+        self.disk_changed && self.path.is_some() && self.dirty()
+    }
+
     pub(crate) fn dirty(&self) -> bool {
         self.editable() && (self.editor().text != self.saved || self.recovered_title.is_some())
     }

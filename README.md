@@ -40,6 +40,8 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 
 默认开启。编辑后的写入通常在约一秒内完成，不需要按 Ctrl/Cmd+S；手动保存仍可立即触发。退出前会立即处理尚未保存的改动，只有原文件和本地草稿都无法写入时才提示。外部修改的原文件不会被自动覆盖。来不及落盘的最后一段输入在断电后仍可能丢失。
 
+发现磁盘文件和当前编辑发生冲突时，Nomder 会停止向该原文件自动写回，即使文件内容后来回到旧版本。当前标签底部可用 **Save As…** 保存到一个新文件，或在确认后用 **Reload Disk Version…** 读取磁盘版本。重载前会把本地编辑写入一份独立、与原路径无关的恢复草稿，下次启动可打开；草稿无法保存或磁盘文件无法读取时，当前编辑不会被替换。
+
 手动关闭已输入内容的未命名标签时，Nomder 会先将内容备份为本地 Markdown，再关闭标签；备份不会在重启时自动打开。关闭后状态栏会显示备份位置，也可以在 Nomder 状态目录的 `closed-drafts` 子目录手动打开这些 `.md` 文件。Windows 默认目录是 `%LOCALAPPDATA%\Nomder\closed-drafts`；自定义 `NOMDER_STATE_DIR` 时则位于该目录下。备份不会自动删除，不再需要的 `.md` 文件可以手动删除。确认「放弃并关闭」不会保留这次放弃的内容。
 
 ## 图片预览
@@ -137,6 +139,7 @@ cargo build --locked --features rune/tooling --bin nomder
 export NOMDER_REMOTE_IMAGES=0 CARGO_NET_OFFLINE=true
 python3 tests/verify-ui.py target/debug/nomder
 python3 tests/verify-untitled-close.py target/debug/nomder
+python3 tests/verify-conflict-actions.py target/debug/nomder
 python3 tests/verify-disk-large.py target/debug/nomder --mib 32
 ```
 

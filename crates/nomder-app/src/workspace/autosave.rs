@@ -222,23 +222,28 @@ impl State {
         }
     }
 
-    fn checkpoint(&mut self, i: usize) -> Result<(), String> {
+    pub(super) fn checkpoint(&mut self, i: usize) -> Result<(), String> {
         let store = self
             .drafts
             .as_ref()
             .ok_or("Local draft storage is unavailable")?;
         let d = &mut self.docs[i];
         let key = d.draft_key.unwrap_or_else(|| store.new_key(d.id));
-        let hint = d.untitled.map(untitled::hint);
+        let protect_source = d.has_disk_conflict();
+        let hint = if protect_source {
+            Some(format!("Conflict – {}", d.title()))
+        } else {
+            d.untitled.map(untitled::hint)
+        };
         store.save(
             key,
             Snapshot {
-                path: d.path.as_deref(),
+                path: d.path.as_deref().filter(|_| !protect_source),
                 hint: hint
                     .as_deref()
                     .or(d.recovered_title.as_deref())
                     .unwrap_or(""),
-                saved: &d.saved,
+                saved: if protect_source { "" } else { &d.saved },
                 text: &d.editor().text,
                 bom: d.bom,
                 caret: d.editor().focus as u32,
@@ -257,8 +262,11 @@ impl State {
             return true;
         }
         // Keep recovery bytes before attempting an atomic replacement on the original.
-        let recovery = self.checkpoint(i);
-        let write_error = if let Some(path) = self.docs[i].path.clone() {
+        let mut recovery = self.checkpoint(i);
+        let already_conflicted = self.docs[i].has_disk_conflict();
+        let write_error = if already_conflicted {
+            Some(super::conflict::PROTECTED_SOURCE.into())
+        } else if let Some(path) = self.docs[i].path.clone() {
             if std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
                 Some("The original is marked read-only.".into())
             } else {
@@ -270,6 +278,12 @@ impl State {
         } else {
             None
         };
+        // Save's own baseline validation can notice a conflict before the
+        // watcher. Rewrite the just-created journal without an original path.
+        if !already_conflicted && self.docs[i].has_disk_conflict() {
+            recovery = self.checkpoint(i);
+            self.docs[i].autosave_due = None;
+        }
         let d = &mut self.docs[i];
         match recovery {
             Ok(()) => {

@@ -27,7 +27,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-0 fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-0 fonts-noto-cjk libvulkan1 mesa-vulkan-drivers
 
       - name: Prepare pinned Rust and Rune
         run: |
@@ -49,9 +49,11 @@ jobs:
           CARGO_NET_OFFLINE: 'true'
           NOMDER_REMOTE_IMAGES: '0'
           PYTHONUNBUFFERED: '1'
+          LP_NUM_THREADS: '2'
         run: |
           timeout 900s python3 tests/verify-ui.py target/debug/nomder
           timeout 480s python3 tests/verify-untitled-close.py target/debug/nomder
           timeout 480s python3 tests/verify-expanded-tabs.py target/debug/nomder
           timeout 300s python3 tests/verify-outline-direct.py target/debug/nomder
+          timeout 480s python3 tests/verify-conflict-actions.py target/debug/nomder
           timeout 420s python3 tests/verify-disk-large.py target/debug/nomder --mib 32

@@ -179,6 +179,9 @@ fn init() -> State {
     s
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
+        return true;
+    }
     if let Some(handled) = crate::ui::settings::keyboard(s, ev, tx) {
         return handled;
     }

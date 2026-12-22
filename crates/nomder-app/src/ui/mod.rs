@@ -1,6 +1,7 @@
 mod chrome;
 pub(crate) mod code_copy;
 mod controls;
+mod conflict;
 mod editor;
 pub(crate) mod outline;
 #[cfg(any(target_os = "windows", test))]
@@ -208,6 +209,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     root = root.child(body);
+    if let Some(conflict) = conflict::banner(s, cx.window_size().0) {
+        root = root.child(conflict);
+    }
     let warning = if let Some(hint) = s.tab_drag.boundary_hint() {
         Some(hint)
     } else if let Some(warning) = &s.session_warning {
@@ -218,8 +222,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(note)
     } else if d.is_some_and(|d| d.disk_changed && !d.dirty()) {
         Some("Could not reload this file. The last loaded copy is still shown.")
-    } else if d.is_some_and(|d| d.disk_changed) {
-        Some("File changed on disk. Your edits are kept. Use Save As to save a copy.")
     } else {
         None
     };

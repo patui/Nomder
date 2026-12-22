@@ -67,6 +67,7 @@ impl State {
     pub(super) fn select_existing(&mut self, id: Option<u64>) {
         debug_assert!(id.is_none_or(|id| self.docs.iter().any(|d| d.id == id)));
         if self.selection.id != id {
+            self.conflict_actions.cancel_reload();
             self.selection = Selection {
                 id,
                 generation: self.selection.generation.wrapping_add(1),
