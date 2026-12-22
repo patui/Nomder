@@ -188,6 +188,8 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == rune::Key::Tab && ev.mods.ctrl {
         s.cycle_tab(ev.mods.shift, tx);
         true
+    } else if ev.key == rune::Key::Escape && crate::ui::outline::leave_focus(s, tx) {
+        true
     } else if ev.key == rune::Key::Escape && s.recent_menu {
         s.recent_menu = false;
         true
@@ -208,7 +210,10 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if ev.is_command('q') {
         s.request_exit(tx);
         true
-    } else if ev.is_command('o') {
+    } else if crate::ui::outline::FOCUS.matches_tx(ev, tx) {
+        crate::ui::outline::focus(s, tx);
+        true
+    } else if crate::ui::outline::OPEN.matches_tx(ev, tx) {
         open_dialog(s, tx);
         true
     } else if ev.is_command('e') {

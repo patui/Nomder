@@ -27,3 +27,6 @@ mod preview_style_tests;
 
 #[cfg(test)]
 mod session_tests;
+
+#[cfg(test)]
+mod outline_tests;

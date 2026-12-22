@@ -64,7 +64,9 @@ pub(crate) struct State {
     pub(crate) preview_style: nomder_core::preview_style::Store,
     pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) outline: bool,
+    pub(crate) outline_nav: crate::ui::outline::Navigation,
     pub(crate) menu: bool,
+    pub(crate) open_picker_pending: bool,
     #[cfg(any(target_os = "windows", test))]
     pub(crate) association_panel: Option<crate::ui::file_associations::Panel>,
     pub(crate) recent_menu: bool,
@@ -118,7 +120,9 @@ impl Default for State {
             preview_style: Default::default(),
             settings: Default::default(),
             outline: false,
+            outline_nav: Default::default(),
             menu: false,
+            open_picker_pending: false,
             #[cfg(any(target_os = "windows", test))]
             association_panel: None,
             recent_menu: false,

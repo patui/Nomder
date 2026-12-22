@@ -37,6 +37,10 @@ impl State {
         }
     }
 
+    pub(crate) fn file_picker_is_open(&self) -> bool {
+        self.open_picker_pending || !self.residency.saves.is_empty()
+    }
+
     pub(super) fn hold_save_dialog(&mut self, id: u64) {
         *self.residency.saves.entry(id).or_default() += 1;
     }

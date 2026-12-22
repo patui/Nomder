@@ -2,6 +2,7 @@ mod chrome;
 pub(crate) mod code_copy;
 mod controls;
 mod editor;
+pub(crate) mod outline;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod file_associations;
 pub(crate) mod panels;
@@ -83,9 +84,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(d) = d {
         let editor = || editor::pane(s, &k, p.reading);
         let reading = || preview::pane(s, &k, p.reading, hits.as_deref());
-        if s.outline && d.mode.preview() && !d.literal_page() {
+        if outline::shown(s) {
             body = body
-                .child(preview::outline(s, p.sidebar))
+                .child(outline::pane(s, &p, cx.window_size().0))
                 .child(el().w(1.).h_full().fill(divider));
         }
         let id = d.id;

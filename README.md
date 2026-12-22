@@ -70,6 +70,7 @@ Nomder 是一个用 Rust 和 Rune 开发的原生 Markdown 阅读器与编辑器
 | 最近打开的文件 | Ctrl/Cmd+E |
 | 保存／另存为 | Ctrl/Cmd+S／Ctrl/Cmd+Shift+S |
 | 关闭标签／切换标签 | Ctrl/Cmd+W／Ctrl+Tab |
+| 显示并聚焦大纲 | Ctrl/Cmd+Shift+O；右上角大纲图标可显示或隐藏 |
 | 查找／下一处／上一处 | Ctrl/Cmd+F／F3／Shift+F3 |
 | 从磁盘重新加载（保留未保存草稿） | Ctrl/Cmd+R |
 | 图片放大查看：上一张／下一张 | ←／→ |

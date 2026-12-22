@@ -2,14 +2,13 @@ use super::{preview_style, scroll_sync, theme::rgb};
 use crate::workspace::{Document, Hits, Mode, State};
 use nomder_core::{files::linked_image_in, preview_style::Style};
 use rune::{
-    Color, Cursor, El, ScrollSpec, Tx, col, el, text,
-    tok::{self, type_},
+    Color, El, ScrollSpec, Tx, col, text, tok,
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
     markdown::Dialect,
 };
-use std::{borrow::Cow, path::Path};
+use std::path::Path;
 
 // Keep the lean existing path for short notes; Rune also requires enough
 // top-level blocks to create a window. Use the same parsed document and styling,
@@ -301,6 +300,10 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     };
     let viewport = col()
         .key(format!("scroll-{}", d.id))
+        .role("region")
+        .label("Markdown preview")
+        .focusable(true)
+        .tab_index(-1)
         .grow(1.)
         .min_w(0.)
         .h_full()
@@ -338,78 +341,4 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         .grow(1.)
         .h_full()
         .min_w(0.)
-}
-
-pub(super) fn outline(s: &State, nav_bg: Color) -> El {
-    let t = tok::theme(s.dark);
-    let d = s.active_doc().expect("pane requires an active tab");
-    let list = col()
-        .key(format!("outline-scroll-{}", d.id))
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-    let list = if d.outline.len() > 256 {
-        list.child(
-            col()
-                .key("outline-rows")
-                .w_full()
-                .growth(rune::GrowthSpec::default())
-                .virtual_rows(
-                    d.outline.len(),
-                    32.,
-                    |_: &State, i| Cow::Owned(format!("outline-row-{i}")),
-                    |s: &State, i| {
-                        if let Some(d) = s.active_doc()
-                            && i < d.outline.len()
-                        {
-                            col().w_full().child(outline_row(d, i, s.dark))
-                        } else {
-                            el()
-                        }
-                    },
-                )
-                .virtual_rows_version(d.preview_revision),
-        )
-    } else {
-        list.children((0..d.outline.len()).map(|i| outline_row(d, i, s.dark)))
-    };
-    col()
-        .w(238.0)
-        .h_full()
-        .fill(nav_bg)
-        .padding(12.0)
-        .gap(8.0)
-        .child(
-            text(if d.large.is_some() {
-                "ON THIS PAGE"
-            } else {
-                "CONTENTS"
-            })
-            .font(type_::LABEL)
-            .color(t.text_secondary),
-        )
-        .child(list)
-}
-
-fn outline_row(d: &Document, i: usize, dark: bool) -> El {
-    let t = tok::theme(dark);
-    let h = &d.outline[i];
-    let key = format!("heading-{}-{i}", d.id);
-    let scope = format!("scroll-{}", d.id);
-    el().w_full()
-        .px(8.0 + (h.level.saturating_sub(1).min(4) as f32) * 10.0)
-        .py(6.0)
-        .radius(5.0)
-        .hover(t.hover)
-        .cursor(Cursor::Pointer)
-        .role("button")
-        .focusable(true)
-        .key(format!("toc-{}-{i}", d.id))
-        .child(text(h.title.clone()).font(type_::LABEL).color(t.text))
-        .on_press(move |_: &mut State, tx: &mut Tx| {
-            tx.scroll_into_view_in(scope.clone(), key.clone());
-        })
 }

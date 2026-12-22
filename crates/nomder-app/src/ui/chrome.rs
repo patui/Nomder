@@ -1,4 +1,5 @@
 use super::{
+    outline,
     panels::reveal_find,
     path_label::display_path,
     recent, tab_drag, tab_picker, tab_window,
@@ -22,6 +23,11 @@ static PREVIEW_ICON: Icon = Icon {
     name: "nomder-preview",
     view: 24.,
     body: r#"<rect x="3.2" y="3.2" width="17.6" height="17.6" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m4 15 4-4 10 9" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="15.5" cy="8.5" r="2" fill="none" stroke="currentColor" stroke-width="1.4"/>"#,
+};
+static OUTLINE_ICON: Icon = Icon {
+    name: "nomder-outline",
+    view: 24.,
+    body: r#"<path d="M8 5h12M8 12h12M8 19h12M4 5h.01M4 12h.01M4 19h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
 static MORE_ICON: Icon = Icon {
     name: "nomder-more",
@@ -164,14 +170,9 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
                 .shortcut(format!("{modifier}F")),
         )
         .item(
-            action("outline", "Show Outline", |s, tx| {
-                s.outline = !s.outline;
-                if s.outline && s.active_doc().is_some_and(|d| !d.mode.preview()) {
-                    s.set_mode(Mode::Split, tx);
-                }
-            })
-            .disabled(d.is_none_or(|d| d.literal_page()))
-            .checked(s.outline),
+            action("outline", "Show Outline", outline::toggle)
+                .disabled(!outline::available(s))
+                .checked(outline::shown(s)),
         )
         .item(
             action("reload", "Reload from Disk", |s, _| {
@@ -531,6 +532,16 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
             )
             .disabled(d.is_none()),
         )
+        .child({
+            let expanded = outline::shown(s);
+            let label = if expanded { "Hide Outline" } else { "Show Outline" };
+            icon_button("outline-direct", label, &OUTLINE_ICON, chrome, expanded, s.dark, outline::toggle)
+                .help(format!("{label} · {} to focus", outline::shortcut_label()))
+                .expanded(expanded)
+                .press_on_return()
+                .tab_always(true)
+                .disabled(!outline::available(s))
+        })
         .child(el().w(1.).h(21.).fill(divider));
     let toolbar = if tab_picker::visible(s) {
         toolbar.child(tab_picker::button(s, k, p, overlays))

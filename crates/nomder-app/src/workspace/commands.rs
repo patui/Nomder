@@ -276,14 +276,21 @@ impl State {
 }
 pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
     s.menu = false;
+    if s.file_picker_is_open() {
+        return;
+    }
+    s.open_picker_pending = true;
     let opts = markdown_dialog_options("Open Markdown", None);
-    tx.open_files(opts, |s: &mut State, result, tx| match result {
-        Ok(Some(paths)) => {
-            s.open(&paths);
-            s.reveal_active_tab(tx);
+    tx.open_files(opts, |s: &mut State, result, tx| {
+        s.open_picker_pending = false;
+        match result {
+            Ok(Some(paths)) => {
+                s.open(&paths);
+                s.reveal_active_tab(tx);
+            }
+            Ok(None) => {}
+            Err(e) => s.status = format!("Could not open the file picker: {e}. Drag a Markdown file into Nomder to open it instead."),
         }
-        Ok(None) => {}
-        Err(e) => s.status = format!("Could not open the file picker: {e}. Drag a Markdown file into Nomder to open it instead."),
     });
 }
 
