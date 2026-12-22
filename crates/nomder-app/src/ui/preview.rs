@@ -185,6 +185,9 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         let diagram_kit = k.clone();
         let preview_id = (d.id, d.preview_identity(), d.preview_revision);
         let copied = s.code_copy.visible(d);
+        let code_folds = d.code_folds.visible(d.preview_revision, hits);
+        let diff_folds = code_folds.clone();
+        let code_frame_key = (preview_id, copied, s.dark, code_folds.clone());
         let dark = s.dark;
         let image_base = base.clone();
         let editable = d.editable();
@@ -200,9 +203,11 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                     frame.index,
                     false,
                     frame.source,
+                    frame.language,
+                    code_folds.at(frame.index, false),
                 )
             })
-            .code_frame_key((preview_id, copied, dark))
+            .code_frame_key(code_frame_key)
             .diff_frame(move |card, frame| {
                 super::code_copy::frame(
                     card,
@@ -212,6 +217,8 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                     frame.index,
                     true,
                     frame.source,
+                    Some("diff"),
+                    diff_folds.at(frame.index, true),
                 )
             })
             .diagram_frame(move |card, frame| {

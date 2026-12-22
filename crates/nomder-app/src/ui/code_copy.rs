@@ -1,7 +1,8 @@
+use super::code_fold::Display;
 use crate::workspace::{Document, State};
-use rune::{El, LiveRegion, TxHandler, col, icon, row};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
-use std::rc::Rc;
+use rune::{El, LiveRegion, Tx, TxHandler, col, icon, row, text};
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, headless::Disclosure};
+use std::{cell::Cell, rc::Rc};
 
 #[cfg(test)]
 thread_local! {
@@ -51,11 +52,14 @@ pub(super) fn frame(
     index: usize,
     diff: bool,
     source: &str,
+    language: Option<&str>,
+    fold: Display,
 ) -> El {
     #[cfg(test)]
     FRAME_BUILDS.set(FRAME_BUILDS.get() + 1);
     let id = FrameId(doc_id, preview_identity, revision, index, diff);
     let source = Rc::<str>::from(source);
+    let for_fold = Rc::clone(&source);
     let copied = copied == Some(id);
     let kind = if diff { "diff" } else { "code" };
     let button = if copied {
@@ -97,16 +101,74 @@ pub(super) fn frame(
     .build(k)
     .key(format!("copy-{kind}-{doc_id}-{index}"))
     .keeps_text_selection()
-    .group_opacity(if copied { 1. } else { 0. }, 1.)
+    .group_opacity(if copied || fold == Display::Folded { 1. } else { 0. }, 1.)
     .absolute(0., 3.);
 
-    col()
+    let expanded = fold != Display::Folded;
+    let title = match language.filter(|lang| !lang.is_empty()) {
+        Some(lang) => lang.chars().filter(|ch| !ch.is_control()).take(48).collect::<String>(),
+        None => "Code".into(),
+    };
+    let help = match fold {
+        Display::Expanded => "Collapse code block",
+        Display::Folded => "Expand code block",
+        Display::RevealedByFind => "Code block expanded to show a search result",
+    };
+    let fold_key = format!("fold-{kind}-{doc_id}-{index}");
+    let at = fold_key.clone();
+    let glyph = if expanded { k.glyph.chevron_down } else { k.glyph.caret_right };
+    let trigger = k.focus_ring(row().w_full().min_w(0.).h(26.).center_y()
+        .gap(6.).px(6.).radius(4.).hover_fill(k.c.bg_base)
+        .keeps_text_selection().help(help)
+        .child(icon(glyph, 12.).color(k.c.icon_weaker).a11y_hidden())
+        .child(text(title).font(rune::tok::type_::LABEL).color(k.c.icon_muted)
+            .truncate().selectable(false).a11y_hidden()), 1., -1.);
+    let (trigger, content) = Disclosure::new(fold_key.clone(), expanded)
+        .trigger_key(fold_key)
+        .label(help)
+        .disabled(fold == Display::RevealedByFind)
+        .trigger(trigger)
+        .content_with(|| col().w_full().min_w(0.).child(card))
+        .on_toggle_tx(move |s: &mut State, tx| toggle(s, tx, id, &for_fold, &at))
+        .build_parts();
+    let mut frame = col()
         .key(format!("copy-frame-{kind}-{doc_id}-{index}"))
         .w_full()
+        .min_w(0.)
         .pl(23.)
         .hover_group()
-        .child(card)
-        .child(button)
+        .child(trigger);
+    if let Some(content) = content {
+        frame = frame.child(content);
+    }
+    frame.child(button)
+}
+
+fn toggle(s: &mut State, tx: &mut Tx, id: FrameId, shown: &str, trigger_key: &str) {
+    let Some(d) = s.active_doc_mut().filter(|d| id.matches(d)) else {
+        tx.live_only();
+        return;
+    };
+    let source = d.code_copy.verified_body_range(d.preview_source(), id.3, id.4, shown);
+    if !d.code_folds.toggle(id.2, (id.3, id.4), source) {
+        s.status = "Too many collapsed code blocks. Expand one to continue.".into();
+        return;
+    }
+    // Keep the clicked header in place while its internal body height changes.
+    // This is a keyed presentation anchor, not an edit or session update.
+    let viewport_y = Rc::new(Cell::new(None));
+    let capture = Rc::clone(&viewport_y);
+    tx.read_layout(format!("scroll-{}", id.0), move |_: &mut State, rect, _| {
+        capture.set(rect.map(|r| r[1]));
+    });
+    let anchor = trigger_key.to_owned();
+    tx.read_layout(anchor.clone(), move |s: &mut State, rect, tx| {
+        if s.active_doc().is_some_and(|d| id.matches(d))
+            && let (Some(rect), Some(y)) = (rect, viewport_y.get())
+        {
+            tx.scroll_key_to(anchor, (rect[1] - y).max(0.));
+        }
+    });
 }
 
 pub(super) fn diagram_frame(

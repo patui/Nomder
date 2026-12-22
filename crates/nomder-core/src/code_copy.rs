@@ -1,6 +1,6 @@
 //! Byte spans for code-copy, collected during the existing Markdown index pass.
 use pulldown_cmark::{CodeBlockKind, Event, Tag, TagEnd};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 // A dense document cannot retain an unbounded second index, nor can one
 // pathological code block capture unbounded disjoint source fragments.
@@ -83,6 +83,25 @@ impl CopyIndex {
 
     fn entries(&self, diff: bool) -> &[Entry] {
         if diff { &self.diffs } else { &self.code }
+    }
+
+    /// Only trust the raw span when its bytes agree with the rendered frame.
+    /// This runs on an explicit fold, never on scrolling or each Find keypress.
+    pub fn verified_body_range(
+        &self, source: &str, index: usize, diff: bool, shown: &str,
+    ) -> Option<Range<usize>> {
+        let entry = self.entries(diff).get(index)?;
+        let spans = self.spans.get(entry.spans.clone())?;
+        let raw: Cow<'_, str> = match spans {
+            [only] => Cow::Borrowed(source.get(only.clone())?),
+            fragments => Cow::Owned(fragments.iter().map(|r| source.get(r.clone())).collect::<Option<String>>()?),
+        };
+        let normalized = |left: &str, right: &str| normalized_eq(left, right)
+            || normalized_eq(left.trim_end_matches(['\r', '\n']), right.trim_end_matches(['\r', '\n']));
+        if !normalized(&raw, shown) {
+            return None;
+        }
+        Some(spans.first()?.start..spans.last()?.end)
     }
 
     /// Lookup is ordinal and must also match the text rendered by Rune.
@@ -179,6 +198,20 @@ mod tests {
         assert_eq!(index.payload(md, 2, false, "    done();"), "    done();\n");
         assert_eq!(index.payload(md, 0, true, "+x"), "+x\r\n");
         assert_eq!(index.payload(md, 0, true, "shown instead"), "shown instead");
+    }
+
+    #[test]
+    fn fold_ranges_check_source_identity_and_independent_diff_indices() {
+        let md = "```txt\r\n  repeated\r\n```\r\n\r\n```diff\n+ change\n```\n\n```txt\n  repeated\n```\n";
+        let index = test_index(md);
+        let one = index.verified_body_range(md, 0, false, "  repeated").unwrap();
+        let two = index.verified_body_range(md, 1, false, "  repeated").unwrap();
+        let diff = index.verified_body_range(md, 0, true, "+ change").unwrap();
+        assert!(one.end < diff.start && diff.end < two.start);
+        assert_eq!(&md[one], "  repeated\r\n");
+        assert_eq!(&md[two], "  repeated\n");
+        assert_eq!(&md[diff], "+ change\n");
+        assert!(index.verified_body_range(md, 0, false, "different source").is_none());
     }
 
     #[test]

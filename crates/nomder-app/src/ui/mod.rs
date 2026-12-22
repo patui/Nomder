@@ -1,5 +1,6 @@
 mod chrome;
 pub(crate) mod code_copy;
+pub(crate) mod code_fold;
 mod controls;
 mod conflict;
 mod continuous;
