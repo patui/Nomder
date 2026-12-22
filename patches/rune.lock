@@ -1,6 +1,5 @@
 60cc4d6173295bc40ed772d48fe60587ee4b1669
 rune-leading-ascii-bidi.patch	crates/rune-kit-core/src/markdown/bidi.rs	90115fd5f0ea73b1ff5ea6741f7bee72073e53b3	218f2b4552d062c151025a55e38b0631bff2abd3
-rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/cache.rs	3c9a985752598b471cff293c24fa1ee8624c6edf	36e39d41162f39444d9cfe21074cb83cb8313bdb
 rune-verified-preview-find.patch	crates/rune-kit-core/src/markdown/find.rs	29d775361073ac6d1e4b96bde32496b6cc0fc5a5	d352219da2e7f366c1b32e4647ce4a44bfc59f93
 rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/mod.rs	5bfa24299cef3d2f9b24aacb7fedd81b91c887db	2a46f22f90ea9870caeafebd2544392dc068f091
 rune-image-zoom-wheel.patch	crates/rune-kit-core/src/image_zoom/pane.rs	ab09bb9103430422ff6a1f0165f9b895bdcad220	74849fb649ae71517d4c187bef6103e8bc5a7c9e
@@ -11,3 +10,18 @@ rune-startup-handover.patch	crates/rune-host/src/window/win32/handover/thread.rs
 rune-startup-handover.patch	crates/rune-host/src/window/win32/cpu_frame/backend.rs	a95314c4bc0d7badec353fea69e05ae0b71d0a4a	c313d9a12fcc09955cf0d1060053019fb9f99831
 rune-startup-handover.patch	crates/rune-host/src/platform/win32/dpi_drag.rs	ace193ccd5807f0677f0824f982feb0320c05b9b	e6c20d6e50511f68a427f5492d6553fd00dd6855
 rune-startup-handover.patch	crates/rune/src/window/win32/handover_tests.rs	a038b706909377a0f872cd6f72b90efef9fff684	1703fe5fb873f1c7bb637c1bc3f2ac164d2c2bbf
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown.rs	0b049291e48884f672b65409c0ff3ac8475a1e49	702bedd671c2f104b6c6be111a585c3beac8bcb6
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/cache.rs	3c9a985752598b471cff293c24fa1ee8624c6edf	93a06be761bbfabf25d9d534042e57723d32987a
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/cache/extend.rs	0dda40be4b1b351097b2338c98c0910ce3f33539	2fffe787f33b8cd2c4936941082a7331e63cb513
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/cache/source.rs	dcf03aabf18b6f43df3c18d648500198d00fee46	f5b1d7e269d81573a7e438d89b7dcb1a2aa25b6f
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/cache/table_tail.rs	7ccf700f2a9338cc4c94bda465e705df8788c7b2	4c92750eace99ab88469d03eca9a5e6cd2bceb88
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/cache/verified.rs	c8e6a0260b4c7d84776a75d30937934c9283bff4	9002012594296cdb15cdec93d353e467c0d64947
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/cache/verified_tests.rs	8263020a7a465663614ccbe2f319329aa73b1cdb	d5ff8ff6e3669829bfd908f007d649d6cdcd53ac
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/render/blocks/estimate.rs	766e581f4c98796459a94e3fa7a2631d2e2a1d69	dd53af998924b31e9e6ca5f756f98ecdbd0499e0
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/style.rs	a6e98d34599a4993d5c4783cccb98415f9f65c7f	f9d0b4a4329181f330d01acceab63d0c71110776
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/style/hash.rs	37af542b97c944ec1d299bf4f427b589a393e7bd	652a61bb5121635a7fb003a95d7c98787bfdbd84
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/table.rs	acd3cac598ae61b6fd79f5e1020b9c306ac49ffc	781e0a963ca0814325551e2ede377feadad1eae1
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/table/document.rs	4cadd7d6b47521a980f0c0413ae4ce8679d6aef5	eb92c6dfb906a7a2c1199ef8f37007e5bfca0895
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/table/measure.rs	0614e1aca9eac5a3b38cf46be9a8693e9cf0a666	95d0b1dc85c1c0f9471edf011f4e0b43f4c50a2e
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/table/plan.rs	b29fd852e13c17b6c7f389d03b42a043cf7e57a1	a305c01fb156cecad6ed0ab3a89a8866d3b6bb88
+rune-adaptive-tables.patch	crates/rune-kit-core/src/markdown/table/window.rs	1e13e1e466f46125dbfdbfc8880efb9ad196102f	035117160a0d7189280df0921477050257af276a

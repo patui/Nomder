@@ -1,31 +1,5 @@
-diff --git a/crates/rune-kit-core/src/markdown/cache.rs b/crates/rune-kit-core/src/markdown/cache.rs
-index 3c9a985752598b471cff293c24fa1ee8624c6edf..36e39d41162f39444d9cfe21074cb83cb8313bdb 100644
---- a/crates/rune-kit-core/src/markdown/cache.rs
-+++ b/crates/rune-kit-core/src/markdown/cache.rs
-@@ -272,6 +272,21 @@ pub(super) fn doc_cached_with_transform(src: &str, dialect: Dialect, transform:
-     (doc, meta)
- }
- 
-+/// Reuse only the exact static parse already prepared by a windowed Markdown view.
-+pub(super) fn preview_cached_doc(src: &str, key: StreamSourceKey, dialect: Dialect) -> Option<Doc> {
-+    let slot = verified::VerifiedSlotKey { source_id: key.source_id, dialect, transform_id: None };
-+    CACHE.try_with(|cell| {
-+        let mut cache = cell.try_borrow_mut().ok()?;
-+        if verified::resolve_stream(cache.verified.meta_of(&slot), key, src.len())
-+            != verified::StreamResolution::ExactHit
-+        {
-+            return None;
-+        }
-+        // No source backing is needed; the search consumes these Rc handles directly.
-+        cache.verified.touch_hit(&slot, src, false).map(|(doc, _, _, _)| doc)
-+    }).ok().flatten()
-+}
-+
- /// [`doc_cached`] for a source still arriving.
- #[cfg(test)]
- pub(super) fn stream_cached(src: &str) -> Doc { stream_cached_with_meta(src, Dialect::default()).0 }
 diff --git a/crates/rune-kit-core/src/markdown/find.rs b/crates/rune-kit-core/src/markdown/find.rs
-index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..d352219da2e7f366c1b32e4647ce4a44bfc59f93 100644
+index 29d77536..d352219d 100644
 --- a/crates/rune-kit-core/src/markdown/find.rs
 +++ b/crates/rune-kit-core/src/markdown/find.rs
 @@ -6,7 +6,7 @@ use std::ops::Range;

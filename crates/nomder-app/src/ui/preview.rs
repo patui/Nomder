@@ -6,7 +6,7 @@ use rune::{
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar, ScrollBarStyle,
-    markdown::Dialect,
+    markdown::{Dialect, MarkdownStyle},
 };
 use std::path::Path;
 
@@ -64,16 +64,48 @@ pub(crate) fn decode_image(s: &State, source: &str) -> Option<rune::Image> {
     Some(crate::local_images::load(cache, path))
 }
 
+fn block_start_at(d: &Document, byte: usize) -> Option<usize> {
+    let i = d.blocks.partition_point(|&start| start <= byte).checked_sub(1)?;
+    d.blocks.get(i).copied()
+}
+
 pub(super) fn row_key_at(d: &Document, byte: usize) -> Option<String> {
-    let i = d
-        .blocks
-        .partition_point(|&start| start <= byte)
-        .checked_sub(1)?;
-    let start = d.blocks[i];
+    let start = block_start_at(d, byte)?;
     Some(match d.outline.binary_search_by_key(&start, |h| h.offset) {
         Ok(index) => format!("heading-{}-{index}", d.id),
         Err(_) => scroll_sync::key(d, start),
     })
+}
+
+fn content_style(s: &State, k: &Kit, github: Option<preview_style::GitHub>) -> MarkdownStyle {
+    let prefs = s.appearance.current();
+    let text_kit;
+    let content_kit = if prefs.preview_percent == 100 {
+        k
+    } else {
+        text_kit = k.with_text_scale(k.text_scale() * f32::from(prefs.preview_percent) / 100.);
+        &text_kit
+    };
+    let family = super::typography::font(&prefs.preview_family, rune::tok::Family::Sans);
+    github.map_or_else(
+        || preview_style::nomder_content(content_kit, s.dark, family),
+        |colors| colors.markdown_content(content_kit, family),
+    ).table_wrap_long_text(true)
+}
+
+pub(super) fn table_find_target(s: &State, d: &Document, byte: usize, outer: &str) -> Option<String> {
+    let key = d.preview_key()?;
+    let start = block_start_at(d, byte)?;
+    let row = Markdown::cached_windowed_table_body_row(d.preview_source(), key, dialect(), start, byte)?;
+    let kit = Kit::neutral(s.dark);
+    let github = (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.dark));
+    let style = content_style(s, &kit, github);
+    let known_width = d.reading_position.body_widths[usize::from(d.mode == Mode::Split)].is_some();
+    Some(Markdown::windowed_table_body_row_selector(outer, row, &style, known_width))
+}
+
+pub(super) fn content_padding(split: bool) -> f32 {
+    if split { 18. } else { 27. }
 }
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
@@ -115,35 +147,32 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         && !d.literal_page())
         .then(|| preview_style::GitHub::new(s.dark));
     let prefs = s.appearance.current();
-    let text_kit;
-    let content_kit = if prefs.preview_percent == 100 {
-        k
-    } else {
-        text_kit = k.with_text_scale(k.text_scale() * f32::from(prefs.preview_percent) / 100.);
-        &text_kit
-    };
-    let family = super::typography::font(&prefs.preview_family, rune::tok::Family::Sans);
-    let style = github.map_or_else(
-        || preview_style::nomder_content(content_kit, s.dark, family),
-        |colors| colors.markdown_content(content_kit, family),
-    );
+    let style = content_style(s, k, github);
+    let split = d.mode == Mode::Split;
+    let body_width = d.reading_position.body_widths[usize::from(split)];
     let reading_bg = github.map_or(reading_bg, |colors| colors.background);
-    let mut md = if let Some((before, hit, after)) = disk_hit {
+    let (mut md, has_table) = if let Some((before, hit, after)) = disk_hit {
         let source = |s: &str| text(s.to_owned()).color(t.text)
             .font(super::typography::literal_style(prefs))
             .wrap_anywhere().selectable(true).w_full();
-        col().key(d.key()).w_full()
-            .child(source(before))
-            .child(source(hit).key(format!("disk-hit-{}",d.id)).fill(t.card))
-            .child(source(after))
+        (
+            col().key(d.key()).w_full()
+                .child(source(before))
+                .child(source(hit).key(format!("disk-hit-{}",d.id)).fill(t.card))
+                .child(source(after)),
+            false,
+        )
     } else if d.literal_page() {
-        text(d.preview_source())
-            .key(d.key())
-            .color(t.text)
-            .font(super::typography::literal_style(prefs))
-            .wrap_anywhere()
-            .selectable(true)
-            .w_full()
+        (
+            text(d.preview_source())
+                .key(d.key())
+                .color(t.text)
+                .font(super::typography::literal_style(prefs))
+                .wrap_anywhere()
+                .selectable(true)
+                .w_full(),
+            false,
+        )
     } else {
         let builder = Markdown::borrowed();
         let builder = if let Some(key) = d.preview_key() {
@@ -281,15 +310,14 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         } else {
             builder = builder.tasks_read_only();
         }
-        builder.render_str(&style, d.preview_source())
+        builder.render_str_with_table_width(&style, d.preview_source(), body_width.map(|w| w as f32))
     };
-    let split = d.mode == Mode::Split;
     if split && !windowed {
         scroll_sync::observe_blocks(&mut md, d);
     }
     let content = col()
         .w_full()
-        .px(if split { 18. } else { 27. })
+        .px(content_padding(split))
         .pt(if split { 27. } else { 48. })
         .pb(35.)
         .child(md);
@@ -319,7 +347,10 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     } else {
         crate::workspace::PreviewLayout::Markdown { github: github.is_some(), split }
     };
-    let viewport = super::reading_position::viewport(viewport, d.id, layout, s.appearance.preview_revision());
+    let viewport = super::reading_position::viewport(
+        viewport, d.id, layout, s.appearance.preview_revision(),
+        body_width.filter(|_| has_table), has_table, (d.preview_identity(), d.preview_revision),
+    );
     viewport
         .scroll_bar_styled(
             ScrollBarStyle::native(

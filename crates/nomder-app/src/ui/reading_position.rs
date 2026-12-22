@@ -7,8 +7,41 @@ pub(super) fn prepare_reflow(d: &mut Document) {
     d.reading_position.needs_restore = d.reading_position.snapshot.is_some();
 }
 
-pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout, typography: u64) -> El {
-    view.on_mount(move |s: &mut State, tx| {
+pub(super) fn viewport(
+    view: El,
+    id: u64,
+    layout: PreviewLayout,
+    typography: u64,
+    body_width: Option<u32>,
+    has_table: bool,
+    generation: (u64, u64),
+) -> El {
+    view.on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
+        let PreviewLayout::Markdown { split, .. } = layout else {
+            return tx.live_only();
+        };
+        let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.mode.preview()
+            && (d.mode == crate::workspace::Mode::Split) == split
+            && (d.preview_identity(), d.preview_revision) == generation) else {
+            return tx.live_only();
+        };
+        // Use the pane's actual inner measurement; no OS size guess, DPI or font multiplier.
+        // Flooring to whole points avoids fractional layout feedback during animated resizing.
+        let inner = (width - 2. * preview::content_padding(split)).floor();
+        if !inner.is_finite() || inner < 1. {
+            return tx.live_only();
+        }
+        let slot = &mut d.reading_position.body_widths[usize::from(split)];
+        let next = Some(inner as u32);
+        if *slot == next {
+            return tx.live_only();
+        }
+        *slot = next;
+        // The live Rune scrollport owns width-only reflow. Reusing the
+        // document-block restoration here can override a nested table row
+        // anchor with a pixel offset from the start of its whole table.
+        if has_table { tx.local_only(); } else { tx.live_only(); }
+    }).on_mount(move |s: &mut State, tx| {
         s.note_preview_mount(id, true);
         tx.live_only();
     })
@@ -32,7 +65,7 @@ pub(super) fn viewport(view: El, id: u64, layout: PreviewLayout, typography: u64
             d.reading_position.session = None;
         }
         d.apply_session_reading(pos, Some(layout), tx);
-        observe(d, selection, layout, typography, pos, tx);
+        observe(d, selection, layout, typography, body_width, pos, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
     })
 }
@@ -42,6 +75,7 @@ fn observe(
     selection: Selection,
     layout: PreviewLayout,
     typography: u64,
+    body_width: Option<u32>,
     pos: ScrollPos,
     tx: &mut Tx,
 ) {
@@ -60,8 +94,8 @@ fn observe(
         && let Some(previous) = previous
     {
         let old = previous.position;
-        let font_reflow = previous.typography != typography;
-        if old.offset[1] > 0.5 && (font_reflow || pos.offset[1] < 0.5) && pos.max[1] > 0.5 {
+        let reflow = previous.typography != typography || previous.body_width != body_width;
+        if old.offset[1] > 0.5 && (reflow || pos.offset[1] < 0.5) && pos.max[1] > 0.5 {
             if virtualized
                 && previous.revision == revision
                 && let Some(anchor) = &previous.anchor
@@ -70,7 +104,7 @@ fn observe(
             } else {
                 let target = if previous.revision == revision
                     && previous.layout == layout
-                    && !font_reflow
+                    && !reflow
                     && (old.viewport[0] - pos.viewport[0]).abs() < 0.5
                 {
                     old.offset[1]
@@ -97,6 +131,7 @@ fn observe(
         page,
         layout,
         typography,
+        body_width,
         anchor: old_anchor,
     });
     if capture {

@@ -1326,6 +1326,136 @@ fn external_preview_reload_preserves_the_existing_viewport_offset() {
 }
 
 #[test]
+fn adaptive_plain_preview_records_width_without_an_extra_root_view() {
+    let f = Fixture::new();
+    let path = f.file(
+        "plain-width.md",
+        "# Plain preview probe\n\nA literal | separator.\n\n```rust\nlet separator = '|';\n```\n",
+    );
+    let mut rt = runtime(&[]);
+    rt.check_live_only(false);
+    settle(&mut rt);
+    let before = rt.present_view_commits();
+    rt.drop_files(vec![path.clone()], Some((410., 210.)));
+    settle(&mut rt);
+    expect_text(&rt, "Plain preview probe");
+    assert_eq!(active_path(&rt), Some(path.as_path()));
+    let doc = rt.state.active_doc().unwrap();
+    assert_eq!(doc.reading_position.body_widths[0], Some(903));
+    assert_eq!(rt.present_view_commits() - before, 1);
+}
+
+#[test]
+fn adaptive_split_table_select_copy_preserves_full_cells_and_unmounted_rows() {
+    use std::fmt::Write as _;
+    let f = Fixture::new();
+    let mut source = "# Copy test\n\n| ID | Description | Count |\n| --- | --- | ---: |\n".to_owned();
+    let wrapped = "一段需要在狭窄预览里换行的说明文字 ".repeat(11) + "wrap tail";
+    writeln!(source, "| first | {wrapped} | 137 |").unwrap();
+    for i in 2..=104 {
+        writeln!(source, "| row-{i:03} | value-{i:03} | {i} |").unwrap();
+    }
+    source.push_str("\n");
+    source.push_str(&"A long copy selection through sections.\n\n".repeat(1900));
+    source.push_str("Unmounted document tail\n");
+    let path = f.file("large-copy.md", &source);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.click("mode-split");
+    settle(&mut rt);
+    let doc = rt.state.active_doc().unwrap();
+    assert!(doc.preview_key().is_some(), "fixture must exercise the windowed preview renderer");
+    assert!(rt.elements().iter().all(|el| el.text.as_deref() != Some("row-104")));
+    let doc_key = doc.key();
+    rt.update(|_, tx| {
+        tx.focus("scroll-1", false);
+        tx.select_all_text(doc_key);
+    });
+    settle(&mut rt);
+    chord(&mut rt, 'c', false);
+    let content = board.content().expect("preview copied");
+    let copied = content.text();
+    assert!(copied.contains("wrap tail\t137"));
+    assert!(copied.contains("row-104\tvalue-104\t104"));
+    assert!(copied.contains("Unmounted document tail"));
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[test]
+fn adaptive_find_mounts_exact_deep_table_rows_in_both_directions() {
+    use nomder_core::preview_style::{Store, Style};
+    use rune_kit::Markdown;
+    use std::fmt::Write as _;
+    const PHRASE: &str = "Shared Knot Marker";
+    let f = Fixture::new();
+    let mut source = String::from("# Distinct table targets\n\n");
+    let mut starts = Vec::new();
+    for label in ['A', 'B'] {
+        starts.push(source.len());
+        source.push_str("| Row | Description | Count |\n| --- | --- | ---: |\n");
+        for i in 0..104 {
+            let body = if i == 57 { PHRASE } else { "A routine entry." };
+            let detail = if i % 7 == 0 { "窄栏断行文字，必须正确保留源部位。 ".repeat(6) } else { String::new() };
+            writeln!(source, "| Table-{label}-Row-{i:03} | {detail}{body} | {i} |").unwrap();
+        }
+        source.push_str("\n");
+        for i in 0..25 {
+            writeln!(source, "## Table {label} spacer {i}\n\n{}\n", "A paragraph of independent words and not a target. ".repeat(45)).unwrap();
+        }
+    }
+    let path = f.file("deep-find.md", &source);
+    let source_bytes: Vec<_> = source.match_indices(PHRASE).map(|(ix, _)| ix).collect();
+    assert_eq!(source_bytes.len(), 2);
+    for style in [Style::Nomder, Style::GitHub] {
+        let mut rt = runtime(std::slice::from_ref(&path));
+        rt.check_live_only(false);
+        rt.state.preview_style = Store::load(f.0.join("deep-find-style"));
+        rt.update(|s, _| s.preview_style.choose(style).unwrap());
+        rt.click("mode-split");
+        settle(&mut rt);
+        chord(&mut rt, 'f', false);
+        key(&mut rt, Key::Text(PHRASE.to_owned()));
+        settle(&mut rt);
+        assert!(rt.elements().iter().any(|el| {
+            el.key.as_deref() == Some("find-count") && el.text.as_deref() == Some("2")
+        }), "{style:?}");
+        let doc = rt.state.active_doc().unwrap();
+        let key_revision = doc.preview_key().expect("windowed preview");
+        let dialect = crate::ui::preview::dialect();
+        for (&at, &start) in source_bytes.iter().zip(&starts) {
+            let i = doc.blocks.partition_point(|&block_start| block_start <= at) - 1;
+            assert_eq!(doc.blocks[i], start);
+            assert_eq!(Markdown::cached_windowed_table_body_row(doc.preview_source(), key_revision, dialect, start, at), Some(57));
+        }
+        assert_eq!(
+            Markdown::cached_windowed_table_body_row(doc.preview_source(), key_revision, dialect, starts[0], source_bytes[1]),
+            None, "the row mapping must not accept a match from a different table"
+        );
+        for (index, reverse, label) in [(0, false, "A"), (1, false, "B"), (0, true, "A")] {
+            rt.key(KeyEvent { key: Key::Function(3), mods: Mods { shift: reverse, ..Mods::NONE } });
+            settle(&mut rt);
+            assert_eq!(rt.state.search_index, Some(index));
+            let elements = rt.elements();
+            let viewport = elements.iter().find(|e| e.key.as_deref() == Some("scroll-1")).unwrap();
+            let [sx, sy, sw, sh] = viewport.rect;
+            let visible = |e: &rune::ElementInfo| {
+                let [x, y, w, h] = e.rect;
+                !e.exiting && e.opacity > 0.5 && e.path.starts_with(&format!("{}/", viewport.path))
+                    && w > 0. && h > 0. && x < sx+sw && x+w > sx && y < sy+sh && y+h > sy
+            };
+            let mark = Markdown::highlight_key(index);
+            assert!(elements.iter().any(|e| e.key.as_deref() == Some(mark.as_str()) && visible(e)),
+                "{style:?} F3 reverse={reverse}: match {index} must be in the actual viewport");
+            let id = format!("Table-{label}-Row-057");
+            assert!(elements.iter().any(|e| e.text.as_ref().is_some_and(|s| s.contains(&id)) && visible(e)),
+                "{style:?} must navigate to the matching table, not a different table with the same row index");
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), source);
+    }
+}
+
+#[test]
 fn windowed_find_reuses_or_falls_back_without_stale_offsets_after_tab_and_reload() {
     use rune_kit::markdown::{self, Case};
     let f = Fixture::new();

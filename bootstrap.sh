@@ -33,6 +33,7 @@ expected=""
 ready=""
 pending=""
 upgrade=""
+table_upgrade=""
 targets=()
 patched_blobs=()
 entries=0
@@ -49,6 +50,14 @@ entries=0
       expected="${expected} M $path"$'\n'
       ready="${ready}$piece"$'\n'
       upgrade="$PWD/patches/rune-verified-preview-find-dialect-upgrade.patch"
+    elif [[ "$piece" == rune-adaptive-tables.patch &&
+            "$path" == crates/rune-kit-core/src/markdown/cache.rs &&
+            "$blob" == 36e39d41162f39444d9cfe21074cb83cb8313bdb ]]; then
+      # Only the exact previously distributed Find cache is accepted here.
+      # Other files in the new piece must still be pristine.
+      expected="${expected} M $path"$'\n'
+      pending="${pending}$piece"$'\n'
+      table_upgrade="$PWD/patches/rune-adaptive-tables-upgrade.patch"
     else
       case "$blob" in
         "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
@@ -64,13 +73,21 @@ entries=0
 [[ "$entries" -gt 0 ]] || refuse 'empty source lock'
 contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort)"
 [[ "$status" == "$contents" ]] || refuse 'unexpected staged, untracked or modified files'
+if [[ -n "$table_upgrade" ]] &&
+   ! printf '%s\n' "$expected" | grep -Fxq -- ' M crates/rune-kit-core/src/markdown/find.rs'; then
+  refuse 'only the legacy Rune Find cache is applied'
+fi
 patches=()
 if [[ -n "$pending" ]]; then
   while IFS= read -r piece; do
     if [[ -n "$ready" ]] && printf '%s\n' "$ready" | grep -Fxq -- "$piece"; then
       refuse "only part of $piece is applied"
     fi
-    patches+=("$PWD/patches/$piece")
+    if [[ "$piece" == rune-adaptive-tables.patch && -n "$table_upgrade" ]]; then
+      patches+=("$table_upgrade")
+    else
+      patches+=("$PWD/patches/$piece")
+    fi
   done < <(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u)
 fi
 if [[ -n "$upgrade" ]]; then

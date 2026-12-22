@@ -1,0 +1,1056 @@
+diff --git a/crates/rune-kit-core/src/markdown.rs b/crates/rune-kit-core/src/markdown.rs
+index 0b049291..702bedd6 100644
+--- a/crates/rune-kit-core/src/markdown.rs
++++ b/crates/rune-kit-core/src/markdown.rs
+@@ -122,6 +122,8 @@ pub use cache::{
+     AppendableSource, MarkdownSource, StreamSourceKey, parse_cached, parse_cached_with, parse_cached_with_transform,
+     trim_unused,
+ };
++#[cfg(test)]
++use cache::stream_cached_with_transform;
+ pub use highlight::{Highlight, HighlightItem};
+ use links::{CodeLink, LinkHelp, LinkLook, LinkRing, LinkTargets, LinkWire};
+ #[cfg(test)]
+@@ -135,7 +137,6 @@ use cache::{
+ };
+ use cache::{
+     CopySourceOwner, copy_src_string, doc_cached_verified, doc_cached_with_transform, stream_cached_verified,
+-    stream_cached_with_transform,
+ };
+ pub(super) use frames::CodeWire;
+ use frames::FrameWire;
+@@ -296,7 +297,16 @@ impl Markdown {
+         self.render_inner(style, None)
+     }
+ 
+-    pub(super) fn render_inner(mut self, style: &MarkdownStyle, borrowed_src: Option<&str>) -> El {
++    pub(super) fn render_inner(self, style: &MarkdownStyle, borrowed_src: Option<&str>) -> El {
++        self.render_inner_measured(style, borrowed_src, None)
++    }
++
++    fn render_inner_measured(
++        mut self,
++        style: &MarkdownStyle,
++        borrowed_src: Option<&str>,
++        table_width: Option<(Option<f32>, &mut bool)>,
++    ) -> El {
+         let reveal_caret = self.reveal_caret.take();
+         let root_key = self.key.take();
+         let src_ref = borrowed_src.unwrap_or_else(|| self.src.as_str());
+@@ -311,7 +321,9 @@ impl Markdown {
+             self.input_transform.as_ref(),
+         );
+         let fence_doc = doc_id.or_else(render::view_doc_id);
+-        let can_cache = !self.streaming
++        // Geometry-aware callers also need the exact cached parse's table bit.
++        // Their normal block/text memoization remains active.
++        let can_cache = table_width.is_none() && !self.streaming
+             && self.stream_key.is_none()
+             && self.on_link.is_none()
+             && self.on_link_secondary.is_none()
+@@ -390,9 +402,9 @@ impl Markdown {
+                     self.heading_level_offset,
+                 ),
+             ));
+-            rune::memo::cached(h, || self.render_uncached(style, borrowed_src, doc_id, fence_doc, settled_greedy_tail))
++            rune::memo::cached(h, || self.render_uncached(style, borrowed_src, doc_id, fence_doc, settled_greedy_tail, None))
+         } else {
+-            self.render_uncached(style, borrowed_src, doc_id, fence_doc, settled_greedy_tail)
++            self.render_uncached(style, borrowed_src, doc_id, fence_doc, settled_greedy_tail, table_width)
+         };
+         let root = if let Some(k) = root_key { root.key(k) } else { root };
+         if let Some(live) = reveal_caret { root.reveal_caret_into(&live) } else { root }
+@@ -405,12 +417,18 @@ impl Markdown {
+         doc_id: Option<u64>,
+         fence_doc: Option<u64>,
+         settled_greedy_tail: bool,
++        table_width: Option<(Option<f32>, &mut bool)>,
+     ) -> El {
+         #[cfg(test)]
+         RENDERS.with(|n| n.set(n.get() + 1));
+         let src_ref = borrowed_src.unwrap_or_else(|| self.src.as_str());
+-        let ((blocks, sources, tasks, starts, maps), meta, chunks, copy_snap, keys) =
++        let ((blocks, sources, tasks, starts, maps), meta, chunks, copy_snap, keys, has_table) =
+             self.prepare_document(src_ref, self.selectable && self.copy_source && borrowed_src.is_some());
++        let measured_style = table_width.and_then(|(width, out)| {
++            *out = has_table;
++            width.filter(|_| has_table).map(|w| style.clone().text_width(w))
++        });
++        let style = measured_style.as_ref().unwrap_or(style);
+         let dirs = bidi::Dirs::default();
+         let root_dir =
+             chunks.as_deref().map_or_else(|| meta.iter().find_map(|p| p.dir), |c| c.root_dir(&meta)).or(self.tentative);
+diff --git a/crates/rune-kit-core/src/markdown/cache.rs b/crates/rune-kit-core/src/markdown/cache.rs
+index 3c9a9857..93a06be7 100644
+--- a/crates/rune-kit-core/src/markdown/cache.rs
++++ b/crates/rune-kit-core/src/markdown/cache.rs
+@@ -52,6 +52,14 @@ pub(super) type Meta = Rc<Vec<Rc<super::memo::PreBlock>>>;
+ 
+ pub(super) type Chunks = Rc<super::render::ChunkIndex>;
+ 
++/// Combine the existing metadata-byte accounting with structural facts. A
++/// nested table contributes to its containing top-level block just once.
++pub(super) fn meta_totals(meta: &[Rc<super::memo::PreBlock>]) -> (usize, usize) {
++    meta.iter().fold((0, 0), |(bytes, tables), block| {
++        (bytes + block.heap_bytes(), tables + usize::from(block.has_table()))
++    })
++}
++
+ #[derive(Clone)]
+ pub(super) struct Parsed {
+     pub(super) doc: Doc,
+@@ -64,6 +72,7 @@ pub(super) struct Parsed {
+     pub(super) ast_bytes: usize,
+     /// Cached sum of `PreBlock::heap_bytes()` across `meta`, updated incrementally on extension.
+     pub(super) meta_bytes: usize,
++    pub(super) table_blocks: usize,
+     /// Whether `pulldown-cmark` recorded any CommonMark §4.7 link reference definition for `src`.
+     pub(super) has_ref_def: bool,
+     /// Whether a non-identity [`InputTransform`] edited the input that produced this parse.
+@@ -268,10 +277,34 @@ pub(super) fn doc_cached(src: &str) -> Doc { doc_cached_with_meta(src, Dialect::
+ pub(super) fn doc_cached_with_meta(src: &str, dialect: Dialect) -> (Doc, Meta) { doc_cached_with_transform(src, dialect, None) }
+ 
+ pub(super) fn doc_cached_with_transform(src: &str, dialect: Dialect, transform: Option<&InputTransform>) -> (Doc, Meta) {
+-    let (doc, meta, _) = cached_in(&CACHE, src, super::parser::parse_doc_with_refs, false, dialect, transform);
++    let (doc, meta, _) = doc_cached_with_table_info(src, dialect, transform);
+     (doc, meta)
+ }
+ 
++pub(super) fn doc_cached_with_table_info(
++    src: &str,
++    dialect: Dialect,
++    transform: Option<&InputTransform>,
++) -> (Doc, Meta, bool) {
++    let (doc, meta, _, has_table) = cached_in(&CACHE, src, super::parser::parse_doc_with_refs, false, dialect, transform);
++    (doc, meta, has_table)
++}
++
++/// Reuse only the exact static parse already prepared by a windowed Markdown view.
++pub(super) fn preview_cached_doc(src: &str, key: StreamSourceKey, dialect: Dialect) -> Option<Doc> {
++    let slot = verified::VerifiedSlotKey { source_id: key.source_id, dialect, transform_id: None };
++    CACHE.try_with(|cell| {
++        let mut cache = cell.try_borrow_mut().ok()?;
++        if verified::resolve_stream(cache.verified.meta_of(&slot), key, src.len())
++            != verified::StreamResolution::ExactHit
++        {
++            return None;
++        }
++        // No source backing is needed; the search consumes these Rc handles directly.
++        cache.verified.touch_hit(&slot, src, false).map(|(doc, _, _, _, _)| doc)
++    }).ok().flatten()
++}
++
+ /// [`doc_cached`] for a source still arriving.
+ #[cfg(test)]
+ pub(super) fn stream_cached(src: &str) -> Doc { stream_cached_with_meta(src, Dialect::default()).0 }
+@@ -288,6 +321,15 @@ pub(super) fn stream_cached_with_chunks(src: &str, dialect: Dialect) -> (Doc, Me
+ }
+ 
+ pub(super) fn stream_cached_with_transform(src: &str, dialect: Dialect, transform: Option<&InputTransform>) -> (Doc, Meta, Chunks) {
++    let (doc, meta, chunks, _) = stream_cached_with_table_info(src, dialect, transform);
++    (doc, meta, chunks)
++}
++
++pub(super) fn stream_cached_with_table_info(
++    src: &str,
++    dialect: Dialect,
++    transform: Option<&InputTransform>,
++) -> (Doc, Meta, Chunks, bool) {
+     cached_in(&STREAMS, src, super::stream::parse_streaming_with_refs, true, dialect, transform)
+ }
+ 
+@@ -298,7 +340,7 @@ fn cached_in(
+     streaming: bool,
+     dialect: Dialect,
+     transform: Option<&InputTransform>,
+-) -> (Doc, Meta, Chunks) {
++) -> (Doc, Meta, Chunks, bool) {
+     let transform_id = transform.map(InputTransform::id);
+     let mut candidates = Candidates::new();
+     let mut prefix_hasher: Option<(usize, FxStreamHasher)> = None;
+@@ -307,7 +349,7 @@ fn cached_in(
+         if src.len() <= c.max_len {
+             let lookup = c.lookup_key(src, dialect, transform_id);
+             if let Some(hit) = c.docs.get(&lookup as &dyn CacheLookup) {
+-                return Some((hit.doc.clone(), hit.meta.clone(), hit.chunks.clone()));
++                return Some((hit.doc.clone(), hit.meta.clone(), hit.chunks.clone(), hit.table_blocks > 0));
+             }
+         }
+         // Sort matching recent indices by descending length before verifying `starts_with`.
+@@ -401,7 +443,7 @@ fn cached_in(
+             c.remember(RecentEntry { key, src_hasher });
+         }
+     });
+-    (parsed.doc, parsed.meta, parsed.chunks)
++    (parsed.doc, parsed.meta, parsed.chunks, parsed.table_blocks > 0)
+ }
+ 
+ fn parse_full(
+@@ -434,7 +476,7 @@ fn parse_full(
+     let meta: Vec<Rc<super::memo::PreBlock>> =
+         blocks.iter().enumerate().map(|(i, b)| super::memo::precompute_block(b, maps.get(i))).collect();
+     let ast_bytes = bytes::doc_ast_bytes(&blocks, &maps, &sources);
+-    let meta_bytes: usize = meta.iter().map(|p| p.heap_bytes()).sum();
++    let (meta_bytes, table_blocks) = meta_totals(&meta);
+     let mut chunks = super::render::ChunkIndex::default();
+     if streaming { chunks.sync(0, &blocks, &meta, &sources, &tasks, &maps); }
+     let eof_deep_tail = if !edited { detect_eof_deep_tail(src, &blocks, &maps) } else { None };
+@@ -451,7 +493,7 @@ fn parse_full(
+     };
+     Parsed {
+         doc: (Rc::new(blocks), Rc::new(sources), Rc::new(tasks), Rc::new(starts), Rc::new(maps)),
+-        cuts: Rc::new(cuts), meta: Rc::new(meta), chunks: Rc::new(chunks), ast_bytes, meta_bytes,
++        cuts: Rc::new(cuts), meta: Rc::new(meta), chunks: Rc::new(chunks), ast_bytes, meta_bytes, table_blocks,
+         has_ref_def, edited, eof_scan, last_nl, eof_deep_tail, table_tail,
+     }
+ }
+diff --git a/crates/rune-kit-core/src/markdown/cache/extend.rs b/crates/rune-kit-core/src/markdown/cache/extend.rs
+index 0dda40be..2fffe787 100644
+--- a/crates/rune-kit-core/src/markdown/cache/extend.rs
++++ b/crates/rune-kit-core/src/markdown/cache/extend.rs
+@@ -8,7 +8,7 @@ use super::super::transform;
+ use super::super::{Block, Dialect, InputTransform};
+ #[cfg(test)]
+ use super::{PARSES, REPARSED_BLOCKS};
+-use super::{Meta, Parsed, bytes, deep_tail, last_newline_after, rc_into_inner, rc_into_vec, ref_def, table_tail};
++use super::{Meta, Parsed, bytes, deep_tail, last_newline_after, meta_totals, rc_into_inner, rc_into_vec, ref_def, table_tail};
+ 
+ #[cfg(test)]
+ thread_local! {
+@@ -151,7 +151,7 @@ pub(super) fn extend_eof_deep_tail_owned(
+     let (nb, nm) = parser::build_deep_tail(src, cut_start..src.len());
+     let Parsed {
+         doc: (blocks_rc, sources, tasks, starts, maps_rc),
+-        cuts, meta: meta_rc, chunks: chunks_rc, mut ast_bytes, mut meta_bytes,
++        cuts, meta: meta_rc, chunks: chunks_rc, mut ast_bytes, mut meta_bytes, mut table_blocks,
+         has_ref_def, eof_scan, last_nl, ..
+     } = base;
+     let (mut new_blocks, blocks_cloned) = rc_into_vec(blocks_rc);
+@@ -169,13 +169,14 @@ pub(super) fn extend_eof_deep_tail_owned(
+             let (mut m, _) = rc_into_vec(meta_rc);
+             if let Some(slot) = m.get_mut(last) {
+                 meta_bytes = meta_bytes.saturating_sub(slot.heap_bytes()) + cur.heap_bytes();
++                table_blocks = table_blocks.saturating_sub(usize::from(slot.has_table())) + usize::from(cur.has_table());
+                 *slot = cur;
+             }
+             m
+         }
+         None => {
+             let m: Vec<_> = new_blocks.iter().enumerate().map(|(i, b)| memo::precompute_block(b, new_maps.get(i))).collect();
+-            meta_bytes = m.iter().map(|p| p.heap_bytes()).sum();
++            (meta_bytes, table_blocks) = meta_totals(&m);
+             m
+         }
+     };
+@@ -183,7 +184,7 @@ pub(super) fn extend_eof_deep_tail_owned(
+     if streaming { chunks.sync(last, &new_blocks, &new_meta, &sources, &tasks, &new_maps); }
+     Parsed {
+         doc: (Rc::new(new_blocks), sources, tasks, starts, Rc::new(new_maps)),
+-        cuts, meta: Rc::new(new_meta), chunks: Rc::new(chunks), ast_bytes, meta_bytes, has_ref_def, edited: false,
++        cuts, meta: Rc::new(new_meta), chunks: Rc::new(chunks), ast_bytes, meta_bytes, table_blocks, has_ref_def, edited: false,
+         eof_scan: if has_ref_def { eof_scan } else { ref_def::scan_from(eof_scan, &src.as_bytes()[base_len..]).0 },
+         last_nl: last_newline_after(src.as_bytes(), base_len, last_nl),
+         eof_deep_tail: Some((cut_start, min_cols)),
+@@ -283,20 +284,21 @@ pub(super) fn extend_owned(
+     let added_ast_bytes: usize = tail.iter().map(bytes::block_heap_bytes).sum::<usize>()
+         + shifted_maps.iter().map(bytes::block_map_heap_bytes).sum::<usize>()
+         + tail_sources.iter().map(bytes::source_heap_bytes).sum::<usize>();
+-    let added_meta_bytes: usize = tail_meta.iter().map(|p| p.heap_bytes()).sum();
++    let (added_meta_bytes, added_tables) = meta_totals(&tail_meta);
+ 
+     let Parsed {
+         doc: (blocks_rc, sources_rc, tasks_rc, starts_rc, maps_rc),
+-        cuts: cuts_rc, meta: meta_rc, chunks: chunks_rc, mut ast_bytes, mut meta_bytes,
++        cuts: cuts_rc, meta: meta_rc, chunks: chunks_rc, mut ast_bytes, mut meta_bytes, mut table_blocks,
+         edited: base_edited, last_nl: base_last_nl, ..
+     } = base;
+ 
+     let (blocks, blocks_cloned, dropped_blocks_bytes) = splice_counted(blocks_rc, cut.blocks, tail, bytes::block_heap_bytes);
+     let (mut meta, meta_cloned) = rc_into_vec(meta_rc);
+-    let dropped_meta_bytes: usize = meta[cut.blocks..].iter().map(|p| p.heap_bytes()).sum();
++    let (dropped_meta_bytes, dropped_tables) = meta_totals(&meta[cut.blocks..]);
+     meta.truncate(cut.blocks);
+     meta.extend(tail_meta);
+     meta_bytes = meta_bytes.saturating_sub(dropped_meta_bytes) + added_meta_bytes;
++    table_blocks = table_blocks.saturating_sub(dropped_tables) + added_tables;
+     let (sources, sources_cloned, dropped_sources_bytes) = splice_counted(sources_rc, cut.sources, tail_sources, bytes::source_heap_bytes);
+     let (mut tasks, tasks_cloned) = rc_into_vec(tasks_rc);
+     tasks.truncate(cut.tasks);
+@@ -348,7 +350,7 @@ pub(super) fn extend_owned(
+     };
+     Some(Parsed {
+         doc: (Rc::new(blocks), Rc::new(sources), Rc::new(tasks), Rc::new(starts), Rc::new(maps)),
+-        cuts: Rc::new(cuts), meta: Rc::new(meta), chunks: Rc::new(chunks), ast_bytes, meta_bytes,
++        cuts: Rc::new(cuts), meta: Rc::new(meta), chunks: Rc::new(chunks), ast_bytes, meta_bytes, table_blocks,
+         has_ref_def: false, edited: base_edited || edited, eof_scan,
+         last_nl: last_newline_after(src.as_bytes(), base_len, base_last_nl),
+         eof_deep_tail, table_tail,
+@@ -457,8 +459,9 @@ fn extend_list_cut_owned(
+         .enumerate()
+         .map(|(k, b)| memo::precompute_block(b, extra_maps.get(k)))
+         .collect();
+-    let added_meta_bytes = merged_list_meta.heap_bytes()
+-        + extra_meta.iter().map(|p| p.heap_bytes()).sum::<usize>();
++    let (extra_bytes, extra_tables) = meta_totals(&extra_meta);
++    let added_meta_bytes = merged_list_meta.heap_bytes() + extra_bytes;
++    let added_tables = usize::from(merged_list_meta.has_table()) + extra_tables;
+     let added_extra_blocks_bytes: usize = extra_blocks.iter().map(bytes::block_heap_bytes).sum();
+     let added_extra_maps_bytes: usize = extra_maps.iter().map(bytes::block_map_heap_bytes).sum();
+     let added_sources_bytes: usize = tail_sources.iter().map(bytes::source_heap_bytes).sum();
+@@ -470,6 +473,7 @@ fn extend_list_cut_owned(
+         chunks: chunks_rc,
+         mut ast_bytes,
+         mut meta_bytes,
++        mut table_blocks,
+         edited: base_edited,
+         last_nl: base_last_nl,
+         ..
+@@ -547,11 +551,12 @@ fn extend_list_cut_owned(
+     }
+ 
+     let (mut meta, _) = rc_into_vec(meta_rc);
+-    let dropped_meta_bytes: usize = meta[cut.blocks..].iter().map(|p| p.heap_bytes()).sum();
++    let (dropped_meta_bytes, dropped_tables) = meta_totals(&meta[cut.blocks..]);
+     meta.truncate(cut.blocks);
+     meta.push(merged_list_meta);
+     meta.extend(extra_meta);
+     meta_bytes = meta_bytes.saturating_sub(dropped_meta_bytes) + added_meta_bytes;
++    table_blocks = table_blocks.saturating_sub(dropped_tables) + added_tables;
+ 
+     let prev_last_cut_at = cuts_rc.last().map_or(0, |c| c.at);
+     let cuts = splice_vec(
+@@ -603,6 +608,7 @@ fn extend_list_cut_owned(
+         chunks: Rc::new(chunks),
+         ast_bytes,
+         meta_bytes,
++        table_blocks,
+         has_ref_def: false,
+         edited: base_edited || edited,
+         eof_scan,
+diff --git a/crates/rune-kit-core/src/markdown/cache/source.rs b/crates/rune-kit-core/src/markdown/cache/source.rs
+index dcf03aab..f5b1d7e2 100644
+--- a/crates/rune-kit-core/src/markdown/cache/source.rs
++++ b/crates/rune-kit-core/src/markdown/cache/source.rs
+@@ -352,4 +352,14 @@ impl Markdown {
+     pub fn render_str(self, style: &MarkdownStyle, src: &str) -> El {
+         self.render_inner(style, Some(src))
+     }
++
++    /// Render with a host-measured column width only when this exact prepared
++    /// document contains a table. Returns whether it had one, including nested
++    /// tables, so a width observer can avoid rebuilding a table-free view.
++    /// This reuses the render's parse/cache lookup, not a second parser.
++    pub fn render_str_with_table_width(self, style: &MarkdownStyle, src: &str, width: Option<f32>) -> (El, bool) {
++        let mut has_table = false;
++        let root = self.render_inner_measured(style, Some(src), Some((width, &mut has_table)));
++        (root, has_table)
++    }
+ }
+diff --git a/crates/rune-kit-core/src/markdown/cache/table_tail.rs b/crates/rune-kit-core/src/markdown/cache/table_tail.rs
+index 7ccf700f..4c92750e 100644
+--- a/crates/rune-kit-core/src/markdown/cache/table_tail.rs
++++ b/crates/rune-kit-core/src/markdown/cache/table_tail.rs
+@@ -584,6 +584,7 @@ fn extend_table_tail_with_limit(
+         chunks: chunks_rc,
+         mut ast_bytes,
+         mut meta_bytes,
++        mut table_blocks,
+         last_nl: base_last_nl,
+         ..
+     } = base;
+@@ -633,6 +634,7 @@ fn extend_table_tail_with_limit(
+     }
+     let prev_pb = meta.pop()?;
+     let prev_bytes = prev_pb.heap_bytes();
++    let prev_tables = usize::from(prev_pb.has_table());
+     let updated_table_pb = {
+         let (Some(Block::Table(t)), Some(BlockMap::Table(tm))) =
+             (blocks.get(last_idx), maps.get(last_idx))
+@@ -642,6 +644,7 @@ fn extend_table_tail_with_limit(
+         memo::extend_table_meta(prev_pb, t, &tm.rows, open.settled_rows, shrink_closed_table)?
+     };
+     meta_bytes = meta_bytes.saturating_sub(prev_bytes) + updated_table_pb.heap_bytes();
++    table_blocks = table_blocks.saturating_sub(prev_tables) + usize::from(updated_table_pb.has_table());
+     meta.push(updated_table_pb);
+ 
+     let (sources, tasks, starts, cuts, sources_cloned, extra_ast_bytes) = if stayed_single_table {
+@@ -653,6 +656,7 @@ fn extend_table_tail_with_limit(
+         for (k, b) in extra_blocks.iter().enumerate() {
+             let pb = memo::precompute_block(b, extra_maps.get(k));
+             meta_bytes += pb.heap_bytes();
++            table_blocks += usize::from(pb.has_table());
+             meta.push(pb);
+         }
+         blocks.extend(extra_blocks);
+@@ -715,6 +719,7 @@ fn extend_table_tail_with_limit(
+         chunks: Rc::new(chunks),
+         ast_bytes,
+         meta_bytes,
++        table_blocks,
+         has_ref_def: false,
+         edited: false,
+         eof_scan,
+diff --git a/crates/rune-kit-core/src/markdown/cache/verified.rs b/crates/rune-kit-core/src/markdown/cache/verified.rs
+index c8e6a026..90020125 100644
+--- a/crates/rune-kit-core/src/markdown/cache/verified.rs
++++ b/crates/rune-kit-core/src/markdown/cache/verified.rs
+@@ -161,9 +161,9 @@ impl VerifiedCache {
+         key: &VerifiedSlotKey,
+         src: &str,
+         need_copy_backing: bool,
+-    ) -> Option<(Doc, Meta, Chunks, Option<CopySourceSnap>)> {
++    ) -> Option<(Doc, Meta, Chunks, Option<CopySourceSnap>, bool)> {
+         let now = rune::commit_generation();
+-        let (doc, meta, chunks, snap, grew) = {
++        let (doc, meta, chunks, snap, has_table, grew) = {
+             let slot = self.map.get_mut(key)?;
+             self.clock += 1;
+             slot.used = self.clock;
+@@ -195,6 +195,7 @@ impl VerifiedCache {
+                 slot.entry.parsed.meta.clone(),
+                 slot.entry.parsed.chunks.clone(),
+                 snap,
++                slot.entry.parsed.table_blocks > 0,
+                 grew,
+             )
+         };
+@@ -202,7 +203,7 @@ impl VerifiedCache {
+             self.evict(now, *key);
+         }
+         self.sync_gauge();
+-        Some((doc, meta, chunks, snap))
++        Some((doc, meta, chunks, snap, has_table))
+     }
+ 
+     /// Removes and returns the cached entry so its `Rc<Vec<_>>` buffers drop to strong count 1
+@@ -415,8 +416,8 @@ pub(in crate::markdown) fn doc_cached_verified(
+     dialect: Dialect,
+     transform: Option<&InputTransform>,
+     need_copy_backing: bool,
+-) -> (Doc, Meta, Option<CopySourceSnap>) {
+-    let (doc, meta, _, snap) = cached_verified_in(
++) -> (Doc, Meta, Option<CopySourceSnap>, bool) {
++    let (doc, meta, _, snap, has_table) = cached_verified_in(
+         &CACHE,
+         src,
+         key,
+@@ -426,7 +427,7 @@ pub(in crate::markdown) fn doc_cached_verified(
+         transform,
+         need_copy_backing,
+     );
+-    (doc, meta, snap)
++    (doc, meta, snap, has_table)
+ }
+ 
+ pub(in crate::markdown) fn stream_cached_verified(
+@@ -435,7 +436,7 @@ pub(in crate::markdown) fn stream_cached_verified(
+     dialect: Dialect,
+     transform: Option<&InputTransform>,
+     need_copy_backing: bool,
+-) -> (Doc, Meta, Chunks, Option<CopySourceSnap>) {
++) -> (Doc, Meta, Chunks, Option<CopySourceSnap>, bool) {
+     cached_verified_in(
+         &STREAMS,
+         src,
+@@ -449,7 +450,7 @@ pub(in crate::markdown) fn stream_cached_verified(
+ }
+ 
+ enum BorrowOutcome {
+-    Hit((Doc, Meta, Chunks, Option<CopySourceSnap>)),
++    Hit((Doc, Meta, Chunks, Option<CopySourceSnap>, bool)),
+     InvalidProof,
+     Extend { entry: VerifiedEntry, prev_len: usize, plan: Option<ExtendPlan> },
+     Fresh { docs_hit: Option<Parsed> },
+@@ -465,7 +466,7 @@ fn cached_verified_in(
+     dialect: Dialect,
+     transform: Option<&InputTransform>,
+     need_copy_backing: bool,
+-) -> (Doc, Meta, Chunks, Option<CopySourceSnap>) {
++) -> (Doc, Meta, Chunks, Option<CopySourceSnap>, bool) {
+     let transform_id = transform.map(InputTransform::id);
+     let slot_key = VerifiedSlotKey { source_id: key.source_id, dialect, transform_id };
+ 
+@@ -517,8 +518,8 @@ fn cached_verified_in(
+     match outcome {
+         BorrowOutcome::Hit(hit) => hit,
+         BorrowOutcome::InvalidProof => {
+-            let (doc, meta, chunks) = cached_in(tls, src, parse, streaming, dialect, transform);
+-            (doc, meta, chunks, None)
++            let (doc, meta, chunks, has_table) = cached_in(tls, src, parse, streaming, dialect, transform);
++            (doc, meta, chunks, None, has_table)
+         }
+         BorrowOutcome::Extend { mut entry, prev_len, plan } => {
+             let (backing, snap) = if need_copy_backing {
+@@ -578,7 +579,7 @@ fn cached_verified_in(
+                 })
+                 .unwrap_or_else(|| parse_full(src, parse, streaming, dialect, transform));
+ 
+-            let out = (parsed.doc.clone(), parsed.meta.clone(), parsed.chunks.clone(), snap);
++            let out = (parsed.doc.clone(), parsed.meta.clone(), parsed.chunks.clone(), snap, parsed.table_blocks > 0);
+             let next_entry = VerifiedEntry { epoch: key.epoch, len: src.len(), parsed, backing };
+             tls.with_borrow_mut(|c| c.verified.insert(slot_key, next_entry));
+             out
+@@ -592,7 +593,7 @@ fn cached_verified_in(
+             } else {
+                 (None, None)
+             };
+-            let out = (parsed.doc.clone(), parsed.meta.clone(), parsed.chunks.clone(), snap);
++            let out = (parsed.doc.clone(), parsed.meta.clone(), parsed.chunks.clone(), snap, parsed.table_blocks > 0);
+             let next_entry = VerifiedEntry { epoch: key.epoch, len: src.len(), parsed, backing };
+             tls.with_borrow_mut(|c| c.verified.insert(slot_key, next_entry));
+             out
+diff --git a/crates/rune-kit-core/src/markdown/cache/verified_tests.rs b/crates/rune-kit-core/src/markdown/cache/verified_tests.rs
+index 8263020a..d5ff8ff6 100644
+--- a/crates/rune-kit-core/src/markdown/cache/verified_tests.rs
++++ b/crates/rune-kit-core/src/markdown/cache/verified_tests.rs
+@@ -165,7 +165,7 @@ fn stream_128kib_plain_reply_eliminates_quadratic_prefix_scans_and_copies() {
+     while end < full.len() {
+         end = next_chunk_end(&full, end, step);
+         let key = StreamSourceKey::new(sid_plain, 1, end);
+-        let (doc, meta, _, snap) = stream_cached_verified(&full[..end], key, dialect, None, false);
++        let (doc, meta, _, snap, _) = stream_cached_verified(&full[..end], key, dialect, None, false);
+         assert!(snap.is_none());
+         last_doc = Some(doc);
+         last_meta = Some(meta);
+@@ -200,7 +200,7 @@ fn stream_128kib_plain_reply_eliminates_quadratic_prefix_scans_and_copies() {
+     while end < full.len() {
+         end = next_chunk_end(&full, end, step);
+         let key = StreamSourceKey::new(sid_copy, 1, end);
+-        let (_, _, _, snap) = stream_cached_verified(&full[..end], key, dialect, None, true);
++        let (_, _, _, snap, _) = stream_cached_verified(&full[..end], key, dialect, None, true);
+         last_snap = snap;
+     }
+     let ver_copy = diff_counters(b_copy, snap_counters());
+@@ -210,7 +210,7 @@ fn stream_128kib_plain_reply_eliminates_quadratic_prefix_scans_and_copies() {
+     // Exact-hit re-render with copy_source backing enabled also costs 0 across every counter!
+     let b_hit_copy = snap_counters();
+     let key_copy_full = StreamSourceKey::new(sid_copy, 1, full.len());
+-    let (_, _, _, hit_snap) = stream_cached_verified(&full, key_copy_full, dialect, None, true);
++    let (_, _, _, hit_snap, _) = stream_cached_verified(&full, key_copy_full, dialect, None, true);
+     let hit_copy = diff_counters(b_hit_copy, snap_counters());
+     assert_eq!(hit_copy.prefix_compared, 0);
+     assert_eq!(hit_copy.source_copied, 0);
+@@ -288,7 +288,7 @@ fn stream_200_row_table_and_nested_lists_128b_chunks_parity_and_linear_cost() {
+     while end < full.len() {
+         end = next_chunk_end(&full, end, step);
+         let key = StreamSourceKey::new(sid, 1, end);
+-        let (doc, meta, _, _) = stream_cached_verified(&full[..end], key, dialect, None, false);
++        let (doc, meta, _, _, _) = stream_cached_verified(&full[..end], key, dialect, None, false);
+         // Spot-check exact parity mid-table and mid-nested-list as well as at EOF.
+         if end % (step * 32) == 0 || end == full.len() {
+             assert_doc_matches_whole(
+@@ -360,7 +360,7 @@ fn same_length_middle_rewrite_with_bumped_epoch_forces_full_reparse() {
+     buf.append("Middle token: ALPHA_12345 in **bold**.\n\n");
+     buf.append("Trailing paragraph stays the same.");
+ 
+-    let (doc1, meta1, _, snap1) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, true);
++    let (doc1, meta1, _, snap1, _) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, true);
+     assert_doc_matches_whole(&doc1, &meta1, buf.as_str(), dialect, true, None);
+     let old_owner = super::super::CopySourceOwner::Epoch(snap1.expect("snap1"));
+     let old_text = buf.as_str().to_owned();
+@@ -372,7 +372,7 @@ fn same_length_middle_rewrite_with_bumped_epoch_forces_full_reparse() {
+     buf.replace(rewritten.clone());
+     assert_ne!(buf.epoch(), prev_epoch);
+ 
+-    let (doc2, meta2, _, snap2) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, true);
++    let (doc2, meta2, _, snap2, _) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, true);
+     assert_doc_matches_whole(
+         &doc2,
+         &meta2,
+@@ -416,7 +416,7 @@ fn late_ref_def_after_64kib_resolves_earlier_link() {
+ 
+     // Now append the late reference definition `[foo]: https://example.com/late`.
+     buf.append("[foo]: https://example.com/late\n");
+-    let (doc, meta, _, _) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, false);
++    let (doc, meta, _, _, _) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, false);
+     assert_doc_matches_whole(
+         &doc,
+         &meta,
+@@ -438,7 +438,7 @@ fn late_ref_def_after_64kib_resolves_earlier_link() {
+ 
+     // Continuing to stream after the late ref-def stays bit-identical too.
+     buf.append("\nMore text referencing [foo] again.");
+-    let (doc2, meta2, _, _) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, false);
++    let (doc2, meta2, _, _, _) = stream_cached_verified(buf.as_str(), buf.stream_key(), dialect, None, false);
+     assert_doc_matches_whole(&doc2, &meta2, buf.as_str(), dialect, true, None);
+ }
+ 
+@@ -457,13 +457,13 @@ fn adaptive_reveal_shorter_prefix_and_interleaved_tabs_never_cross_contaminate()
+         if ea < tab_a_full.len() {
+             ea = next_chunk_end(tab_a_full, ea, 16);
+             let ka = StreamSourceKey::new(sid_a, 1, ea);
+-            let (da, ma, _, _) = stream_cached_verified(&tab_a_full[..ea], ka, dialect, None, false);
++            let (da, ma, _, _, _) = stream_cached_verified(&tab_a_full[..ea], ka, dialect, None, false);
+             assert_doc_matches_whole(&da, &ma, &tab_a_full[..ea], dialect, true, None);
+         }
+         if eb < tab_b_full.len() {
+             eb = next_chunk_end(tab_b_full, eb, 16);
+             let kb = StreamSourceKey::new(sid_b, 1, eb);
+-            let (db, mb, _, _) = stream_cached_verified(&tab_b_full[..eb], kb, dialect, None, false);
++            let (db, mb, _, _, _) = stream_cached_verified(&tab_b_full[..eb], kb, dialect, None, false);
+             assert_doc_matches_whole(&db, &mb, &tab_b_full[..eb], dialect, true, None);
+         }
+     }
+@@ -474,15 +474,15 @@ fn adaptive_reveal_shorter_prefix_and_interleaved_tabs_never_cross_contaminate()
+     // 2. Adaptive-reveal shorter UTF-8 prefix on Tab A (`new_len < cached.len` on same epoch).
+     let short_len = tab_a_full.floor_char_boundary(tab_a_full.len() / 3);
+     let k_short = StreamSourceKey::new(sid_a, 1, short_len);
+-    let (d_short, m_short, _, _) = stream_cached_verified(&tab_a_full[..short_len], k_short, dialect, None, false);
++    let (d_short, m_short, _, _, _) = stream_cached_verified(&tab_a_full[..short_len], k_short, dialect, None, false);
+     assert_doc_matches_whole(&d_short, &m_short, &tab_a_full[..short_len], dialect, true, None);
+ 
+     // Advance again from short_len -> mid -> full and confirm verified append resumes cleanly.
+     let mid_len = tab_a_full.floor_char_boundary((tab_a_full.len() * 2) / 3);
+     let b_resume = snap_counters();
+-    let (d_mid, m_mid, _, _) =
++    let (d_mid, m_mid, _, _, _) =
+         stream_cached_verified(&tab_a_full[..mid_len], StreamSourceKey::new(sid_a, 1, mid_len), dialect, None, false);
+-    let (d_full, m_full, _, _) =
++    let (d_full, m_full, _, _, _) =
+         stream_cached_verified(tab_a_full, StreamSourceKey::new(sid_a, 1, tab_a_full.len()), dialect, None, false);
+     let resume = diff_counters(b_resume, snap_counters());
+     assert_eq!(resume.prefix_compared, 0);
+@@ -492,10 +492,10 @@ fn adaptive_reveal_shorter_prefix_and_interleaved_tabs_never_cross_contaminate()
+ 
+     // 3. Inconsistent InvalidProof (`key.len != src.len()`) falls back safely without corrupting Tab B.
+     let bad_key = StreamSourceKey::new(sid_b, 1, tab_b_full.len() + 7);
+-    let (d_bad, m_bad, _, _) = stream_cached_verified(tab_b_full, bad_key, dialect, None, false);
++    let (d_bad, m_bad, _, _, _) = stream_cached_verified(tab_b_full, bad_key, dialect, None, false);
+     assert_doc_matches_whole(&d_bad, &m_bad, tab_b_full, dialect, true, None);
+     // Tab B's verified slot at exact len is still intact.
+-    let (d_b_ok, m_b_ok, _, _) =
++    let (d_b_ok, m_b_ok, _, _, _) =
+         stream_cached_verified(tab_b_full, StreamSourceKey::new(sid_b, 1, tab_b_full.len()), dialect, None, false);
+     assert_doc_matches_whole(&d_b_ok, &m_b_ok, tab_b_full, dialect, true, None);
+ }
+@@ -509,7 +509,7 @@ fn streaming_newline_variants_copy_source_selection_and_input_transform() {
+     let b_nonl = snap_counters();
+     for i in 0..80 {
+         no_nl.append(&format!("word_{i} **bold_{i}** `code_{i}` "));
+-        let (doc, meta, _, _) = stream_cached_verified(no_nl.as_str(), no_nl.stream_key(), dialect, None, false);
++        let (doc, meta, _, _, _) = stream_cached_verified(no_nl.as_str(), no_nl.stream_key(), dialect, None, false);
+         if i == 79 {
+             assert_doc_matches_whole(&doc, &meta, no_nl.as_str(), dialect, true, None);
+         }
+@@ -520,7 +520,7 @@ fn streaming_newline_variants_copy_source_selection_and_input_transform() {
+ 
+     // 2. Non-streaming `doc_cached_verified` + `Markdown::from_shared(Arc<str>)` parity.
+     let shared: Arc<str> = Arc::from("# Shared\n\nParagraph with [link](https://example.com) and `code`.");
+-    let (dd, dm, _) =
++    let (dd, dm, _, _) =
+         doc_cached_verified(&shared, StreamSourceKey::new(0xC42A_0041, 1, shared.len()), dialect, None, false);
+     assert_doc_matches_whole(&dd, &dm, &shared, dialect, false, None);
+ 
+@@ -531,7 +531,7 @@ fn streaming_newline_variants_copy_source_selection_and_input_transform() {
+     let b_id = snap_counters();
+     for i in 0..20 {
+         id_buf.append(&format!("Para {i} streaming cleanly.\n\n"));
+-        let (doc, meta, _, _) =
++        let (doc, meta, _, _, _) =
+             stream_cached_verified(id_buf.as_str(), id_buf.stream_key(), dialect, Some(&id_xform), false);
+         assert_doc_matches_whole(&doc, &meta, id_buf.as_str(), dialect, true, None);
+     }
+@@ -547,7 +547,7 @@ fn streaming_newline_variants_copy_source_selection_and_input_transform() {
+     let mut ed_buf = AppendableSource::with_text(0xC42A_0043, "First paragraph.\n\n");
+     let _ = stream_cached_verified(ed_buf.as_str(), ed_buf.stream_key(), dialect, Some(&edit_xform), false);
+     ed_buf.append("Second with BLOCKED token.\n\n");
+-    let (ed_doc, ed_meta, _, _) =
++    let (ed_doc, ed_meta, _, _, _) =
+         stream_cached_verified(ed_buf.as_str(), ed_buf.stream_key(), dialect, Some(&edit_xform), false);
+     let (ref_doc, ref_meta, _) = stream_cached_with_transform(ed_buf.as_str(), dialect, Some(&edit_xform));
+     assert_eq!(*ed_doc.0, *ref_doc.0, "non-identity InputTransform blocks must match exact reference");
+@@ -555,7 +555,7 @@ fn streaming_newline_variants_copy_source_selection_and_input_transform() {
+     assert_eq!(ed_meta.len(), ref_meta.len());
+     // Follow-up append after an edited parse continues matching exact reference.
+     ed_buf.append("Third with another BLOCKED item.");
+-    let (ed_doc2, _, _, _) =
++    let (ed_doc2, _, _, _, _) =
+         stream_cached_verified(ed_buf.as_str(), ed_buf.stream_key(), dialect, Some(&edit_xform), false);
+     let (ref_doc2, _, _) = stream_cached_with_transform(ed_buf.as_str(), dialect, Some(&edit_xform));
+     assert_eq!(*ed_doc2.0, *ref_doc2.0);
+@@ -910,3 +910,33 @@ fn verified_cache_wall_clock_trim_evicts_abandoned_trims_quiet_slack_and_protect
+     .join()
+     .unwrap();
+ }
++
++#[test]
++fn table_fact_matches_this_parse_on_cache_hit_append_and_replacement() {
++    let plain = "# Note\n\nLiteral | pipes and a fenced example:\n\n```md\n| A | B |\n| --- | --- |\n| X | Y |\n```\n";
++    let quote = "\n> | A | B |\n> | --- | --- |\n> | X | Y |\n";
++    let list = "\n- Item\n\n  | A | B |\n  | --- | --- |\n  | X | Y |\n";
++    let dialect = Dialect::new().html_as_text(true).autolink_code(true);
++    let full = format!("{plain}{quote}{list}");
++    let id = 0x540A_B1E;
++    let compare = |src: &str, key: StreamSourceKey, want: bool| {
++        let (_, meta, _, has_table) = doc_cached_verified(src, key, dialect, None, false);
++        assert_eq!(has_table, meta.iter().any(|p| p.has_table()));
++        assert_eq!(has_table, want, "source: {src}");
++    };
++    let short_key = StreamSourceKey::new(id, 1, plain.len());
++    compare(plain, short_key, false);
++    compare(plain, short_key, false);
++    let full_key = StreamSourceKey::new(id, 1, full.len());
++    compare(&full, full_key, true);
++    compare(&full, full_key, true);
++    let same_size_plain = full.replace('|', "x");
++    assert_eq!(same_size_plain.len(), full.len());
++    compare(&same_size_plain, StreamSourceKey::new(id, 2, same_size_plain.len()), false);
++    compare(&full, StreamSourceKey::new(id + 1, 2, full.len()), true);
++    for nested in [quote, list] {
++        let (_, meta, has_table) = super::super::doc_cached_with_table_info(nested, dialect, None);
++        assert_eq!(has_table, meta.iter().any(|p| p.has_table()));
++        assert!(has_table, "nested table missing: {nested}");
++    }
++}
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks/estimate.rs b/crates/rune-kit-core/src/markdown/render/blocks/estimate.rs
+index 766e581f..dd53af99 100644
+--- a/crates/rune-kit-core/src/markdown/render/blocks/estimate.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks/estimate.rs
+@@ -497,6 +497,7 @@ pub(in crate::markdown) fn style_estimates_digest(cfg: &Markdown, style: &Markdo
+         style.table_flush_left,
+         style.table_full_width,
+         f32_bits(style.table_min_column),
++        style.table_wrap_long_text,
+         style.table_body.is_some(),
+         style.table_frame.map(|f| f32_bits(f.pad)),
+         style.table_outline.is_some(),
+diff --git a/crates/rune-kit-core/src/markdown/style.rs b/crates/rune-kit-core/src/markdown/style.rs
+index a6e98d34..f9d0b4a4 100644
+--- a/crates/rune-kit-core/src/markdown/style.rs
++++ b/crates/rune-kit-core/src/markdown/style.rs
+@@ -71,6 +71,7 @@ pub struct MarkdownStyle {
+     pub(super) table_row_hover: Option<Color>,
+     pub(super) hover_motion: Option<(Anim, Anim)>,
+     pub(super) table_shrink: TableShrink,
++    pub(super) table_wrap_long_text: bool,
+     pub(super) table_head_fill: Color,
+     pub(super) table_head_text: Color,
+     pub(super) table_head_rule: Option<Color>,
+@@ -266,6 +267,7 @@ impl MarkdownStyle {
+             table_row_hover: None,
+             hover_motion: k.motion.hover,
+             table_shrink: TableShrink::Proportional,
++            table_wrap_long_text: false,
+             table_head_fill: c.layer_01,
+             table_head_text: c.text_base,
+             table_head_rule: None,
+diff --git a/crates/rune-kit-core/src/markdown/style/hash.rs b/crates/rune-kit-core/src/markdown/style/hash.rs
+index 37af542b..652a61bb 100644
+--- a/crates/rune-kit-core/src/markdown/style/hash.rs
++++ b/crates/rune-kit-core/src/markdown/style/hash.rs
+@@ -69,6 +69,7 @@ pub(in crate::markdown) fn hash_style(s: &MarkdownStyle, include_text_width: boo
+             table_row_hover,
+             hover_motion,
+             table_shrink,
++            table_wrap_long_text,
+             table_head_fill,
+             table_head_text,
+             table_head_rule,
+@@ -133,7 +134,7 @@ pub(in crate::markdown) fn hash_style(s: &MarkdownStyle, include_text_width: boo
+         [inline_code_scale, inline_code_weight, inline_code_pad, code_block_pad[0], code_block_pad[1], code_block_radius, table_radius, list_indent, list_gap, strong_weight, table_min_column]
+             .map(f32_bits)
+             .hash(state);
+-        (table_outline, table_rule, table_col_rule, table_row_hover, table_shrink, table_head_fill, table_head_text, table_head_rule, table_head_weight.map(f32_bits), table_tabular, table_font).hash(state);
++        (table_outline, table_rule, table_col_rule, table_row_hover, table_shrink, table_wrap_long_text, table_head_fill, table_head_text, table_head_rule, table_head_weight.map(f32_bits), table_tabular, table_font).hash(state);
+         ([f32_bits(table_pad[0]), f32_bits(table_pad[1])], table_flush_left, table_head_pad.map(|p| p.map(f32_bits)), table_full_width, paragraph_margin.map(f32_bits), heading_margin.map(|m| m.map(f32_bits)), image_margin.map(f32_bits), table_margin.map(f32_bits), code_margin.map(f32_bits), block_margin.map(|m| m.map(f32_bits))).hash(state);
+         table_frame.map(|TableFrame { fill, ring, pad }| (fill, ring, f32_bits(pad))).hash(state);
+         let hashed_text_width = if include_text_width { text_width.map(f32_bits) } else { None };
+diff --git a/crates/rune-kit-core/src/markdown/table.rs b/crates/rune-kit-core/src/markdown/table.rs
+index acd3cac5..781e0a96 100644
+--- a/crates/rune-kit-core/src/markdown/table.rs
++++ b/crates/rune-kit-core/src/markdown/table.rs
+@@ -182,6 +182,16 @@ impl MarkdownStyle {
+         self.table_min_column = pts(points);
+         self
+     }
++
++    /// For ordinary text tables with a known text width, allow a long token
++    /// to wrap before enabling horizontal scroll. Keeps the longest-word
++    /// widths when the capped floors cannot all fit, or a table contains
++    /// inline media, code, math or custom inline boxes.
++    /// Also requires wrap-anywhere. Off by default.
++    pub fn table_wrap_long_text(mut self, on: bool) -> Self {
++        self.table_wrap_long_text = on;
++        self
++    }
+     /// The cells' font (the body font by default). The header takes it at the strong weight,
+     /// and inline code scales from its size. A web table at `font-size: 0.93em` is the body
+     /// style at 0.93 of its size.
+diff --git a/crates/rune-kit-core/src/markdown/table/document.rs b/crates/rune-kit-core/src/markdown/table/document.rs
+index 4cadd7d6..eb92c6df 100644
+--- a/crates/rune-kit-core/src/markdown/table/document.rs
++++ b/crates/rune-kit-core/src/markdown/table/document.rs
+@@ -17,27 +17,27 @@ impl Markdown {
+         &self,
+         src_ref: &str,
+         need_copy_backing: bool,
+-    ) -> (cache::Doc, cache::Meta, Option<cache::Chunks>, Option<CopySourceOwner>, Vec<String>) {
++    ) -> (cache::Doc, cache::Meta, Option<cache::Chunks>, Option<CopySourceOwner>, Vec<String>, bool) {
+         let transform = self.input_transform.as_ref();
+-        let ((blocks, sources, tasks, starts, maps), orig_meta, orig_chunks, copy_snap) =
++        let ((blocks, sources, tasks, starts, maps), orig_meta, orig_chunks, copy_snap, has_table) =
+             match (self.streaming, self.stream_key) {
+                 (true, Some(key)) => {
+-                    let (doc, meta, chunks, snap) =
++                    let (doc, meta, chunks, snap, has_table) =
+                         stream_cached_verified(src_ref, key, self.dialect, transform, need_copy_backing);
+-                    (doc, meta, Some(chunks), snap)
++                    (doc, meta, Some(chunks), snap, has_table)
+                 }
+                 (false, Some(key)) => {
+-                    let (doc, meta, snap) =
++                    let (doc, meta, snap, has_table) =
+                         doc_cached_verified(src_ref, key, self.dialect, transform, need_copy_backing);
+-                    (doc, meta, None, snap)
++                    (doc, meta, None, snap, has_table)
+                 }
+                 (true, None) => {
+-                    let (doc, meta, chunks) = stream_cached_with_transform(src_ref, self.dialect, transform);
+-                    (doc, meta, Some(chunks), None)
++                    let (doc, meta, chunks, has_table) = cache::stream_cached_with_table_info(src_ref, self.dialect, transform);
++                    (doc, meta, Some(chunks), None, has_table)
+                 }
+                 (false, None) => {
+-                    let (doc, meta) = doc_cached_with_transform(src_ref, self.dialect, transform);
+-                    (doc, meta, None, None)
++                    let (doc, meta, has_table) = cache::doc_cached_with_table_info(src_ref, self.dialect, transform);
++                    (doc, meta, None, None, has_table)
+                 }
+             };
+         let (blocks, maps, meta) = match &self.text_links {
+@@ -56,7 +56,7 @@ impl Markdown {
+             starts.iter().map(|at| by_start.get(at).map_or_else(String::new, |&k| k.to_owned())).collect()
+         };
+ 
+-        ((blocks, sources, tasks, starts, maps), meta, chunks, copy_snap.map(CopySourceOwner::Epoch), keys)
++        ((blocks, sources, tasks, starts, maps), meta, chunks, copy_snap.map(CopySourceOwner::Epoch), keys, has_table)
+     }
+ 
+     pub(in crate::markdown) fn renderer<'a>(
+diff --git a/crates/rune-kit-core/src/markdown/table/measure.rs b/crates/rune-kit-core/src/markdown/table/measure.rs
+index 0614e1ac..95d0b1dc 100644
+--- a/crates/rune-kit-core/src/markdown/table/measure.rs
++++ b/crates/rune-kit-core/src/markdown/table/measure.rs
+@@ -605,6 +605,8 @@ impl Renderer<'_> {
+ #[derive(Clone)]
+ pub(super) struct Geometry {
+     pub(super) cols: Rc<Columns>,
++    pub(super) wrap_long_text: bool,
++    pub(super) shape_slack: f32,
+     pub(super) total: f32,
+     pub(super) center: bool,
+     pub(super) ring: Option<Color>,
+@@ -614,7 +616,53 @@ pub(super) struct Geometry {
+     pub(super) dir: Option<rune::Direction>,
+ }
+ 
++/// Keep normal min-content widths if possible. Use the existing capped
++/// floors only when they fit together, retaining intentional overflow for
++/// many columns and the original widths for atomic content.
++/// Only break unusually long unspaced runs up to a measured width ratio.
++/// A pathological token should scroll as before rather than making a cell
++/// thousands of lines high. This uses the existing column metrics (no extra
++/// cell traversal); it does not impose a source-length limit or omit text.
++const MAX_CAPPED_TOKEN_WIDTH_RATIO: f32 = 64.0;
++
++fn excessive_token(whole: f32, capped: f32) -> bool {
++    whole > capped.max(1.0) * MAX_CAPPED_TOKEN_WIDTH_RATIO
++}
++
++fn scroll_floor(cols: &Columns, avail: f32, wrap_long_text: bool) -> &[f32] {
++    if wrap_long_text
++        && cols.fit.iter().sum::<f32>() > avail
++        && cols.min.iter().sum::<f32>() <= avail
++        && cols.fit.iter().zip(&cols.min).all(|(&whole, &capped)| !excessive_token(whole, capped))
++    {
++        &cols.min
++    } else {
++        &cols.fit
++    }
++}
++
++fn scroll_widths(cols: &Columns, avail: f32, full: bool, shrink: TableShrink, wrap_long_text: bool, shape_slack: f32) -> (Vec<f32>, bool) {
++    let floor = scroll_floor(cols, avail, wrap_long_text);
++    let mut widths = auto_layout(&cols.natural, floor, avail, full, shrink);
++    let over = widths.iter().sum::<f32>() > avail + 0.5;
++    if over && wrap_long_text {
++        for (i, width) in widths.iter_mut().enumerate() {
++            if excessive_token(cols.fit[i], cols.min[i]) {
++                // Protect trailing glyphs from tiny shaping/rounding differences on pathological
++                // outliers. Such columns already need horizontal scrolling; ordinary columns
++                // must not inherit extra width or lose the wrap-first layout.
++                *width = width.max(cols.natural[i].max(cols.fit[i]) + shape_slack);
++            }
++        }
++    }
++    (widths, over)
++}
++
+ impl Geometry {
++    pub(super) fn scroll_widths(&self, avail: f32, full: bool, shrink: TableShrink) -> Vec<f32> {
++        scroll_widths(&self.cols, avail, full, shrink, self.wrap_long_text, self.shape_slack).0
++    }
++
+     pub(super) fn widths(&self) -> Option<&[f32]> {
+         self.fixed.as_ref().map(|(w, _)| w.as_slice())
+     }
+@@ -629,6 +677,17 @@ impl Renderer<'_> {
+         let center = top_level && s.prose_center && s.prose_width.is_some();
+         let n = t.align.len().max(t.head.len()).max(1);
+         let cols = self.columns(t, pre_block, pre, head_maps, row_maps, n);
++        // PreBlock summarizes every table cell, including rows that width
++        // measurement only samples. Never squeeze a known atomic inline item
++        // or a caller's decoration just to avoid a horizontal viewport.
++        let shape_slack = self.body_font().size.max(self.head_font().size) * 2.0;
++        let wrap_long_text = s.table_wrap_long_text && self.wrap_anywhere
++            && s.table_min_column >= shape_slack
++            && self.inline_text.is_none() && self.link_pill.is_none()
++            && self.link_favicon.is_none() && self.emoji.is_none()
++            && pre_block.is_some_and(|pb| {
++                pb.flags & (memo::HAS_IMAGE | memo::HAS_INLINE_CODE | memo::HAS_MATH) == 0
++            });
+         let total: f32 = cols.natural.iter().sum();
+         // Without an outline the corners stay square, so the rules run the full width, and no
+         // border inset moves the cells off the text around the table. Either way columns too
+@@ -652,11 +711,42 @@ impl Renderer<'_> {
+                 None => text,
+             };
+             let avail = (target - 2.0 * inset).max(0.0);
+-            let widths = auto_layout(&cols.natural, &cols.fit, avail, s.table_full_width, s.table_shrink);
+-            let over = widths.iter().sum::<f32>() > avail + 0.5;
+-            (widths, over)
++            scroll_widths(&cols, avail, s.table_full_width, s.table_shrink, wrap_long_text, shape_slack)
+         });
+ 
+-        Geometry { cols, total, center, ring, fill, inset, fixed, dir: bidi::table_dir(t) }
++        Geometry { cols, wrap_long_text, shape_slack, total, center, ring, fill, inset, fixed, dir: bidi::table_dir(t) }
++    }
++}
++
++#[cfg(test)]
++mod capped_floor_tests {
++    use super::*;
++
++    #[test]
++    fn capped_text_floor_keeps_existing_fit_and_overflow_where_required() {
++        let cols = Columns {
++            natural: vec![60., 1100., 55.],
++            min: vec![35., 140., 39.],
++            fit: vec![35., 1050., 39.],
++        };
++        assert_eq!(scroll_floor(&cols, 435., true), &cols.min);
++        assert_eq!(scroll_floor(&cols, 1150., true), &cols.fit);
++        assert_eq!(scroll_floor(&cols, 210., true), &cols.fit);
++        assert_eq!(scroll_floor(&cols, 435., false), &cols.fit);
++        let many = Columns { natural: vec![60.; 19], min: vec![34.; 19], fit: vec![44.; 19] };
++        assert_eq!(scroll_floor(&many, 435., true), &many.fit);
++    }
++
++    #[test]
++    fn capped_text_floor_falls_back_before_pathological_wrap_height() {
++        let edge = |token| Columns {
++            natural: vec![60., token, 55.],
++            min: vec![35., 120., 39.],
++            fit: vec![35., token, 39.],
++        };
++        let within = edge(64.0 * 120.0);
++        assert_eq!(scroll_floor(&within, 435., true), &within.min);
++        let outside = edge(64.0 * 120.0 + 1.0);
++        assert_eq!(scroll_floor(&outside, 435., true), &outside.fit);
+     }
+ }
+diff --git a/crates/rune-kit-core/src/markdown/table/plan.rs b/crates/rune-kit-core/src/markdown/table/plan.rs
+index b29fd852..a305c01f 100644
+--- a/crates/rune-kit-core/src/markdown/table/plan.rs
++++ b/crates/rune-kit-core/src/markdown/table/plan.rs
+@@ -49,6 +49,54 @@ fn rows<'a>(doc: &'a cache::Doc, meta: &'a cache::Meta, index: usize) -> Option<
+ }
+ 
+ impl Markdown {
++    /// Locate the windowed body row containing an original source byte in a verified preview.
++    /// The stream key, dialect and top-level block start must belong to the currently rendered
++    /// revision. Returns `None` on a cache miss or for a header/non-virtual body; never reparses.
++    pub fn cached_windowed_table_body_row(
++        src: &str,
++        key: StreamSourceKey,
++        dialect: Dialect,
++        outer_start: usize,
++        source_byte: usize,
++    ) -> Option<usize> {
++        let (blocks, _, _, starts, maps) = cache::preview_cached_doc(src, key, dialect)?;
++        let i = starts.partition_point(|&start| start <= source_byte).checked_sub(1)?;
++        if starts.get(i).copied()? != outer_start {
++            return None;
++        }
++        let Block::Table(table) = blocks.get(i)? else { return None };
++        if table.rows.len() <= WINDOW_TABLE_MIN_ROWS {
++            return None;
++        }
++        let BlockMap::Table(map) = maps.get(i)? else { return None };
++        map.rows.iter().position(|row| {
++            row.iter().any(|cell| cell.0.iter().any(|span| span.src().contains(&source_byte)))
++        })
++    }
++
++    /// Selector for a virtual body row, relative to the preview scroll scope, using the same
++    /// wrappers and virtual-row key as the table renderer. `fixed_scroll_width` must correspond
++    /// to the current table layout created with a known text width and horizontal scrolling.
++    pub fn windowed_table_body_row_selector(
++        outer: &str,
++        row: usize,
++        style: &MarkdownStyle,
++        fixed_scroll_width: bool,
++    ) -> String {
++        let card = style.table_body.is_some();
++        let suffix = match (card, fixed_scroll_width) {
++            (false, false) => "/vrows/",
++            (false, true) => "/scroll/vrows/",
++            (true, false) => "/tb/tbc/vrows/",
++            (true, true) => "/scroll/tbc/vrows/",
++        };
++        let mut selector = String::with_capacity(outer.len() + suffix.len() + 22);
++        selector.push_str(outer);
++        selector.push_str(suffix);
++        super::window::with_table_row_key(card, row, &mut |key| selector.push_str(key));
++        selector
++    }
++
+     /// Resolve the top-level block at `block_index` (zero-based) for row-at-a-time
+     /// rendering. Returns `None` for a non-table block or an out-of-range index.
+     /// Uses the same source, dialect, transforms and link handlers as [`Self::render`].
+@@ -56,7 +104,7 @@ impl Markdown {
+     /// prose before scrolling long words.
+     pub fn table_plan(self, block_index: usize, style: &MarkdownStyle) -> Option<TablePlan> {
+         let src = self.src.as_str();
+-        let (doc, meta, _, _, keys) = self.prepare_document(src, false);
++        let (doc, meta, _, _, keys, _) = self.prepare_document(src, false);
+         let data = rows(&doc, &meta, block_index)?;
+         let key = if keys.is_empty() {
+             format!("b{block_index}")
+@@ -345,8 +393,11 @@ impl TablePlan {
+         } else if p.cfg.scroll_wide && s.text_width.is_none() {
+             self.column_widths()
+         } else {
+-            let floor = if p.cfg.scroll_wide { &g.cols.fit } else { &g.cols.min };
+-            solved = auto_layout(&g.cols.natural, floor, available, s.table_full_width, s.table_shrink);
++            solved = if p.cfg.scroll_wide {
++                g.scroll_widths(available, s.table_full_width, s.table_shrink)
++            } else {
++                auto_layout(&g.cols.natural, &g.cols.min, available, s.table_full_width, s.table_shrink)
++            };
+             &solved
+         };
+         let last = row_idx + 1 == rows.rows.len();
+diff --git a/crates/rune-kit-core/src/markdown/table/window.rs b/crates/rune-kit-core/src/markdown/table/window.rs
+index 1e13e1e4..03511716 100644
+--- a/crates/rune-kit-core/src/markdown/table/window.rs
++++ b/crates/rune-kit-core/src/markdown/table/window.rs
+@@ -20,7 +20,7 @@ const MIRROR_CACHE_BYTES: usize = 2 << 20;
+ /// Stack-formats a windowed table body row key (`"r{i}"` in card mode, `"vr{i}"` otherwise) and
+ /// passes it to `emit` without allocating (at most 22 UTF-8 bytes on 64-bit targets).
+ #[inline]
+-fn with_table_row_key(card: bool, mut index: usize, emit: &mut dyn FnMut(&str)) {
++pub(super) fn with_table_row_key(card: bool, mut index: usize, emit: &mut dyn FnMut(&str)) {
+     const _: () = assert!(usize::BITS <= 64);
+     let mut buf = [0u8; 24];
+     let mut start = buf.len();

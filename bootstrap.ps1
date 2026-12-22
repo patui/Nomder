@@ -34,6 +34,7 @@ $expected = @()
 $ready = @()
 $pending = @()
 $upgrade = $null
+$tableUpgrade = $null
 $pieces = @()
 foreach ($line in $lock[1..($lock.Count - 1)]) {
     $fields = @($line -split "`t")
@@ -51,6 +52,12 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
         $expected += " M $path"
         $ready += $piece
         $upgrade = Join-Path $PSScriptRoot 'patches/rune-verified-preview-find-dialect-upgrade.patch'
+    } elseif ($piece -ceq 'rune-adaptive-tables.patch' -and
+              $path -ceq 'crates/rune-kit-core/src/markdown/cache.rs' -and
+              $blob -ceq +known+) {
+        $expected += " M $path"
+        $pending += $piece
+        $tableUpgrade = Join-Path $PSScriptRoot 'patches/rune-adaptive-tables-upgrade.patch'
     } elseif ($blob -ceq $base) {
         $pending += $piece
     } else {
@@ -61,10 +68,17 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
 if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
     Refuse-Rune 'unexpected staged, untracked or modified files'
 }
+if ($null -ne $tableUpgrade -and $expected -cnotcontains ' M crates/rune-kit-core/src/markdown/find.rs') {
+    Refuse-Rune 'only the legacy Rune Find cache is applied'
+}
 $patches = @()
 foreach ($piece in ($pending | Sort-Object -Unique)) {
     if ($ready -ccontains $piece) { Refuse-Rune "only part of $piece is applied" }
-    $patches += Join-Path $PSScriptRoot "patches/$piece"
+    if ($piece -ceq 'rune-adaptive-tables.patch' -and $null -ne $tableUpgrade) {
+        $patches += $tableUpgrade
+    } else {
+        $patches += Join-Path $PSScriptRoot "patches/$piece"
+    }
 }
 if ($null -ne $upgrade) { $patches += $upgrade }
 if ($patches.Count -gt 0) {

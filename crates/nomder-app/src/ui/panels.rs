@@ -111,7 +111,14 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         && let Some(range) = hits[index].first()
         && let Some(row) = super::preview::row_key_at(d, range.start)
     {
-        tx.scroll_center_highlight_in(format!("scroll-{}", d.id), row, mark);
+        let scope = format!("scroll-{}", d.id);
+        if let Some(target) = super::preview::table_find_target(s, d, range.start, &row) {
+            // Reveal the precise nested row in this transaction. The outer table frame can
+            // already be visible while a distant body row is not mounted.
+            tx.scroll_center_highlight_in_instant(scope, target, mark);
+        } else {
+            tx.scroll_center_highlight_in(scope, row, mark);
+        }
     } else {
         tx.scroll_into_view(mark);
     }

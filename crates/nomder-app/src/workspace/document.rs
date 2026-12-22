@@ -143,6 +143,8 @@ impl Drop for LargeReader {
 
 #[derive(Default)]
 pub(crate) struct ReadingPosition {
+    // Whole logical points for the mounted preview, indexed by full/split.
+    pub(crate) body_widths: [Option<u32>; 2],
     pub(crate) snapshot: Option<ReadingSnapshot>,
     pub(crate) needs_restore: bool,
     pub(crate) session: Option<nomder_core::session::Reading>,
@@ -161,6 +163,7 @@ pub(crate) struct ReadingSnapshot {
     pub(crate) page: Option<usize>,
     pub(crate) layout: PreviewLayout,
     pub(crate) typography: u64,
+    pub(crate) body_width: Option<u32>,
     pub(crate) anchor: Option<rune::ScrollAnchor>,
 }
 
