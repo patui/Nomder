@@ -67,10 +67,12 @@ impl State {
     pub(super) fn select_existing(&mut self, id: Option<u64>) {
         debug_assert!(id.is_none_or(|id| self.docs.iter().any(|d| d.id == id)));
         if self.selection.id != id {
-            if let Some(reading) = self.active_doc_mut()
-                .and_then(|d| d.large.as_mut())
-                .and_then(|r| r.continuous.as_mut())
+            if let Some(d) = self.active_doc_mut()
+                && let Some(reading) = d.large.as_mut().and_then(|r| r.continuous.as_mut())
             {
+                if reading.engine.screen.is_some() {
+                    d.reading_position.resume_continuous = d.reading_position.continuous.is_some();
+                }
                 reading.leave_active();
             }
             self.conflict_actions.cancel_reload();

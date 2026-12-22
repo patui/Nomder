@@ -13,6 +13,7 @@ use rune_kit::Kit;
 
 pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     if s.pending_close.is_some()
+        || s.settings.is_open()
         || has_child(s)
         || s.viewing_image.is_some()
         || s.viewing_diagram.is_some()
@@ -33,6 +34,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
             .filter(|d| d.mode.editor())
             .map(|d| d.scroll_sync.positions[0].offset),
     };
+    s.remember_continuous_route(tx);
     if !s.settings.open(origin) {
         return;
     }

@@ -66,6 +66,30 @@ impl Source {
     pub fn modified(&self) -> Option<SystemTime> { self.baseline.modified().ok() }
     pub fn bom(&self) -> bool { self.start == 3 }
 
+    /// Durable Linux/Unix opening witness, not a process generation or hashed
+    /// guess. No other platform silently treats len + mtime as stable identity.
+    /// A reopened source is validated normally and its semantic read rechecks
+    /// that same snapshot before an anchor can be used.
+    pub fn bookmark_revision(&self) -> Option<crate::continuous_bookmark::Revision> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            use std::time::UNIX_EPOCH;
+            let stat = &self.baseline;
+            Some(crate::continuous_bookmark::Revision {
+                file_len: stat.len(),
+                modified_ns: u64::try_from(stat.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos()).ok()?,
+                device: stat.dev(),
+                inode: stat.ino(),
+                change_seconds: stat.ctime(),
+                change_nanos: u32::try_from(stat.ctime_nsec()).ok()?,
+            })
+        }
+        #[cfg(not(unix))]
+        { None }
+    }
+
+
     fn validate(&self, file: &File) -> Result<()> {
         let observed = file_metadata(file)?;
         let named = self.path.metadata().map_err(|_| CHANGED.to_owned())?;

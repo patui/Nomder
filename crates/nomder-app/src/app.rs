@@ -50,12 +50,16 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         changed |= crate::workspace::continuous_viewport::poll(s, tx);
     }
     changed |= s.restore_session_reading(tx);
+    if s.continuous_preview {
+        s.restore_continuous_position(tx);
+    }
     for d in &mut s.docs {
         let Some(r) = &mut d.large else { continue };
         if r.find.as_ref().is_some_and(|f| Some(d.id) != active || !s.find_open || f.query != s.query.text) {
             r.find = None;
             cancelled_find = true;
         }
+        changed |= r.clear_inactive_continuous_find_cursor(s.find_open.then_some(s.query.text.as_str()));
         if r.hit.as_ref().is_some_and(|(q,_)| !s.find_open || q != &s.query.text) {
             r.hit = None;
             changed = true;
@@ -85,18 +89,8 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     {
         match result {
             Ok(Some((page, pos))) => {
-                s.go_to_page(Some(page + 1), tx);
-                if s.status.is_empty() && let Some(d) = s.active_doc_mut()
-                    && let Some(r) = &mut d.large && r.current == page {
-                    if r.page_has_hit_prefix(pos, &query) {
-                        r.hit = Some((query, pos));
-                        // Wait for the new page to mount before revealing its source hit.
-                        r.reveal_hit = true;
-                        tx.wake_after(Duration::from_millis(32));
-                        s.status = format!("Match on page {}; file byte {}", page + 1, pos + 1);
-                    } else {
-                        s.status = "Search result no longer matches this file. Reload and retry.".into();
-                    }
+                if !s.queue_continuous_find(page, pos, &query, tx) {
+                    s.show_disk_find_page(page, pos, query, tx);
                 }
             }
             Ok(None) => s.status = "No match in file.".into(),
@@ -146,7 +140,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     if polling_due {
         s.last_check = now;
-        changed |= s.persist_session();
+        if !s.capture_continuous_position(true, tx) {
+            changed |= s.persist_session();
+        }
         flush_window_geometry(s, tx);
         changed |= if let Some(batch) = &batch {
             // Let debounced writes settle even if the fallback tick lands in a
@@ -356,7 +352,9 @@ fn desktop_presentation(app: App<State>) -> App<State> {
 }
 
 fn finish_window(s: &mut State, tx: &mut Tx) {
-    s.persist_session();
+    if !s.capture_continuous_position(true, tx) {
+        s.persist_session();
+    }
     s.history.shutdown();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);

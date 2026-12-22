@@ -252,6 +252,7 @@ impl State {
                     caret: d.saved_caret(),
                     pinned: d.pinned,
                     reading: saved_reading(d),
+                    continuous: d.reading_position.continuous.filter(|_| d.path.is_some() && d.mode == Mode::Preview),
                 })
             })
             .collect();
@@ -295,9 +296,15 @@ impl State {
     /// Restore only the visible document. Keep the provisional first screen
     /// while the existing bounded disk index finds the saved page.
     pub(crate) fn restore_session_reading(&mut self, tx: &mut Tx) -> bool {
+        let continuous = self.continuous_preview;
         let Some(d) = self.active_doc_mut().filter(|d| d.mode.preview()) else {
             return false;
         };
+        if continuous && d.reading_position.resume_continuous {
+            // Let the exact source bookmark win; keep the legacy page record
+            // until successful entry, in case this reader cannot resume it.
+            return false;
+        }
         let Some(reading) = d.reading_position.session else {
             return false;
         };
@@ -435,6 +442,8 @@ impl Document {
 pub(super) fn apply_tab(d: &mut Document, tab: &Tab) {
     d.pinned = tab.pinned;
     d.reading_position.session = tab.reading;
+    d.reading_position.continuous = tab.continuous;
+    d.reading_position.resume_continuous = tab.continuous.is_some();
     if d.large.is_none() {
         d.mode = match tab.view {
             View::Preview if d.draft_key.is_some() => Mode::Editor,

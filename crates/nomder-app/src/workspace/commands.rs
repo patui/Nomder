@@ -40,6 +40,7 @@ impl State {
             return;
         }
         d.reading_position.session = None;
+        d.reading_position.cancel_continuous();
         let id = d.id;
         self.status.clear();
         self.search_index = None;

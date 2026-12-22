@@ -32,6 +32,9 @@ pub(crate) struct LargeReader {
     pub(crate) jump: TextEdit,
     pub(crate) find: Option<DiskFind>,
     pub(crate) hit: Option<(String, u64)>,
+    // Source Find's cursor is independent of the view used to show it.
+    pub(super) continuous_find_cursor: Option<(String, u64)>,
+    pub(super) find_request: u64,
     pub(crate) reveal_hit: bool,
     pub(crate) continuous: Option<super::continuous::Reading>,
 }
@@ -62,7 +65,11 @@ impl LargeReader {
             return Err("Search query is longer than one page".into());
         }
         if let Some(error) = &self.index_error { return Err(error.clone()); }
-        let anchor = self.hit.as_ref().filter(|(q, _)| q == query).map(|(_, offset)| *offset);
+        let anchor = self.continuous_find_cursor.as_ref()
+            .or(self.hit.as_ref())
+            .filter(|(q, _)| q == query)
+            .map(|(_, offset)| *offset);
+        self.find_request = self.find_request.wrapping_add(1);
         self.find = None;
         let (sender, inbox) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -76,6 +83,28 @@ impl LargeReader {
         })?;
         self.find = Some(DiskFind { query: query.to_owned(), inbox, stop, waiting_for_page: None });
         Ok(())
+    }
+
+    pub(crate) fn invalidate_disk_find(&mut self) {
+        self.find_request = self.find_request.wrapping_add(1);
+        self.find = None;
+        self.continuous_find_cursor = None;
+    }
+
+    pub(crate) fn is_continuous_find_cursor(&self, query: &str, byte: u64) -> bool {
+        self.continuous_find_cursor.as_ref()
+            .is_some_and(|(current, offset)| current == query && *offset == byte)
+    }
+
+    pub(crate) fn clear_inactive_continuous_find_cursor(&mut self, query: Option<&str>) -> bool {
+        if self.continuous_find_cursor.as_ref()
+            .is_some_and(|(current, _)| query != Some(current.as_str()))
+        {
+            self.continuous_find_cursor = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// Extend the known page prefix without waiting for the entire file.
@@ -148,6 +177,15 @@ pub(crate) struct ReadingPosition {
     pub(crate) snapshot: Option<ReadingSnapshot>,
     pub(crate) needs_restore: bool,
     pub(crate) session: Option<nomder_core::session::Reading>,
+    pub(crate) continuous: Option<nomder_core::continuous_bookmark::Bookmark>,
+    pub(crate) resume_continuous: bool,
+}
+
+impl ReadingPosition {
+    pub(crate) fn cancel_continuous(&mut self) {
+        self.continuous = None;
+        self.resume_continuous = false;
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -436,6 +474,15 @@ impl Document {
     }
 
     pub(crate) fn replace_disk(&mut self, disk: Disk) {
+        // Reload always starts a new reader generation. Initial hydration can
+        // keep a bookmark only when the newly opened source matches exactly.
+        if self.resident()
+            || self.reading_position.continuous.is_some_and(|saved| {
+                !saved.matches(disk.source.as_ref().and_then(|source| source.bookmark_revision()))
+            })
+        {
+            self.reading_position.cancel_continuous();
+        }
         self.modified = disk.modified;
         self.len = disk.len;
         self.bom = disk.bom;
@@ -511,7 +558,7 @@ impl Document {
                 pages: vec![first], source, text: disk.text,
                 index_error, worker, cancel,
                 current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
-                continuous,
+                continuous_find_cursor: None, find_request: 0, continuous,
             });
             self.saved = String::new();
             self.replace_editor(TextEdit::new(""));
@@ -538,7 +585,7 @@ impl Document {
         }
         reader.hit = None;
         reader.reveal_hit = false;
-        reader.find = None;
+        reader.invalidate_disk_find();
         reader.current = page;
         reader.jump = TextEdit::new((page + 1).to_string());
         self.refresh_page_outline();
@@ -698,7 +745,7 @@ mod tests {
             pages: vec![first.0], source, text: first.1, index_error: None,
             worker: Some(index_rx), cancel: Arc::new(AtomicBool::new(false)),
             current: 0, jump: TextEdit::new("1"), find: None, hit: None, reveal_hit: false,
-            continuous: None,
+            continuous_find_cursor: None, find_request: 0, continuous: None,
         };
         let request = |reader: &mut LargeReader, position| {
             let (tx, inbox) = mpsc::channel();

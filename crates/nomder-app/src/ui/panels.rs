@@ -44,6 +44,14 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                 })
                 .on_input_change(|s: &mut State, _| {
                     s.search_index = None;
+                    if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut())
+                        && r.continuous.as_ref().is_some_and(|view| view.engine.screen.is_some())
+                    {
+                        r.invalidate_disk_find();
+                        if s.status == SEARCHING_DISK {
+                            s.status.clear();
+                        }
+                    }
                 }),
         )
         .child(
@@ -63,6 +71,14 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
         .child(button("close-find", "×", s.dark, |s, _| {
             s.find_open = false;
             s.query = TextEdit::new("");
+            if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut())
+                && r.continuous.as_ref().is_some_and(|view| view.engine.screen.is_some())
+            {
+                r.invalidate_disk_find();
+                if s.status == SEARCHING_DISK {
+                    s.status.clear();
+                }
+            }
             s.preview_search.clear();
             s.search_index = None;
         }))

@@ -2,7 +2,7 @@ use super::{controls::button, preview, preview_style, theme::rgb, typography};
 use crate::workspace::{
     State,
     continuous::PlanStatus,
-    continuous_viewport::{row_key, scroll_key},
+    continuous_viewport::{FIND_MARK, row_key, scroll_key},
 };
 use nomder_core::{
     preview_style::Style,
@@ -131,7 +131,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
                     return el().min_h(28.);
                 };
                 let Some(source) = screen.bytes.get(&index) else {
-                    return col().w_full().h(estimate(&units[index], percent)).child(
+                    return col().w_full().h(estimate(&units[index], percent)).no_scroll_anchor().child(
                         text("Loading section…")
                             .font(type_::LABEL)
                             .color(t.text_secondary),
@@ -145,7 +145,17 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
                 if screen.anchor.index == index
                     && let Some(mark) = screen.anchor.mark.clone()
                 {
-                    md = md.highlights([mark]);
+                    if let Some(query) = &screen.find_query {
+                        if s.find_open && s.query.text.as_str() == query.as_str()
+                            && s.active_doc().and_then(|d| d.large.as_ref())
+                                .is_some_and(|r| r.is_continuous_find_cursor(query, screen.anchor.byte))
+                        {
+                            let active = rune_kit::markdown::Highlight::current().key(FIND_MARK);
+                            md = md.highlights([(mark, active)]);
+                        }
+                    } else {
+                        md = md.highlights([mark]);
+                    }
                 }
                 col()
                     .w_full()
@@ -165,6 +175,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
             .key(scroll_key(doc, epoch))
             .role("region")
             .label("Read-only continuous document")
+            .focusable(true)
             .w_full()
             .h_full()
             .min_w(0.)
@@ -174,8 +185,11 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
                 stick_bottom: false,
             })
             .child(list)
+            .on_mount(move |s: &mut State, tx| s.reapply_continuous_route(doc, epoch, tx))
             .on_scroll_offset_state(move |s: &mut State, pos, tx| {
-                s.note_continuous_scroll(doc, epoch, f64::from(pos.offset[1]));
+                if s.note_continuous_scroll(doc, epoch, pos) {
+                    s.capture_continuous_position(false, tx);
+                }
                 tx.live_only();
             })
             .scroll_bar_styled(

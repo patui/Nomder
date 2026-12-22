@@ -52,6 +52,7 @@ fn tab(target: Target, i: usize) -> Tab {
             page_start: None,
             anchor: Some(((i + 4) as u32, -8)),
         }),
+        continuous: None,
     }
 }
 

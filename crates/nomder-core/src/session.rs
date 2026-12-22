@@ -1,5 +1,6 @@
 //! Open tab identities and selection, never document contents.
 use crate::{
+    continuous_bookmark::{Bookmark, WIRE_BYTES as BOOKMARK_BYTES},
     files::{markdown_path, replace},
     recent::{decode_path, encode_path, state_dir},
 };
@@ -15,6 +16,7 @@ const MAGIC_V2: &[u8] = b"Nomder open tabs v2";
 const MAGIC_V3: &[u8] = b"Nomder open tabs v3";
 const MAGIC: &[u8] = b"Nomder open tabs v4";
 const MAGIC_V5: &[u8] = b"Nomder open tabs v5";
+const MAGIC_V6: &[u8] = b"Nomder open tabs v6";
 const READING_BYTES: usize = 45;
 const MAX_TABS: usize = 256;
 const MAX_PATH: usize = 64 * 1024;
@@ -31,24 +33,26 @@ enum Format {
     #[default]
     V4,
     V5,
+    V6,
 }
 impl Format {
     fn magic(self) -> &'static [u8] {
         match self {
             Self::V4 => MAGIC,
             Self::V5 => MAGIC_V5,
+            Self::V6 => MAGIC_V6,
         }
     }
     fn tab_limit(self) -> usize {
         match self {
             Self::V4 => MAX_TABS,
-            Self::V5 => EXPANDED_TAB_CAPACITY,
+            Self::V5 | Self::V6 => EXPANDED_TAB_CAPACITY,
         }
     }
     fn byte_limit(self) -> usize {
         match self {
             Self::V4 => MAX_FILE,
-            Self::V5 => MAX_FILE_V5,
+            Self::V5 | Self::V6 => MAX_FILE_V5,
         }
     }
 }
@@ -156,6 +160,8 @@ pub struct Tab {
     pub caret: u32,
     pub pinned: bool,
     pub reading: Option<Reading>,
+    /// Opt-in, read-only continuous location. Independent of the editable/page anchor.
+    pub continuous: Option<Bookmark>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -194,7 +200,8 @@ impl Policy {
     fn max_read_format(self) -> Format {
         match self {
             Self::Legacy => Format::V4,
-            Self::ExplicitV5 | Self::Managed => Format::V5,
+            Self::ExplicitV5 => Format::V5,
+            Self::Managed => Format::V6,
         }
     }
 }
@@ -230,8 +237,9 @@ impl Session {
     }
 
     /// One authoritative file, preserving user profiles from all prior
-    /// versions. Stay on V4 until it cannot encode the session, atomically
-    /// promote in place, and never fall back to an older snapshot.
+    /// versions. Stay on V4 until expansion is necessary. V6 is used only
+    /// after recording an opt-in continuous location (or reading a V6 profile).
+    /// Promote atomically in place and never fall back to an older snapshot.
     pub fn load_managed(file: PathBuf) -> Self {
         Self::load_policy(file, Policy::Managed)
     }
@@ -259,7 +267,9 @@ impl Session {
                 .read_to_end(&mut bytes)
                 .map_err(|_| INVALID_PROFILE)?;
             let last = decode_format(&bytes, allowed).ok_or(INVALID_PROFILE)?;
-            let format = if bytes.starts_with(MAGIC_V5) {
+            let format = if bytes.starts_with(MAGIC_V6) {
+                Format::V6
+            } else if bytes.starts_with(MAGIC_V5) {
                 Format::V5
             } else {
                 Format::V4
@@ -307,7 +317,7 @@ impl Session {
     /// Expanded sessions may contain large numbers of cold named tabs. The
     /// application can restore their labels without touching their paths.
     pub fn expanded(&self) -> bool {
-        self.format == Format::V5
+        self.format != Format::V4
     }
 
     pub fn save(&mut self, snapshot: Snapshot) -> Result<(), String> {
@@ -321,20 +331,23 @@ impl Session {
             return Ok(());
         }
         let parent = file.parent().ok_or("Missing session directory")?;
-        let data = match encode(&snapshot, self.format) {
+        let mut format = self.format;
+        if self.policy == Policy::Managed && snapshot.tabs.iter().any(|tab| tab.continuous.is_some()) {
+            format = Format::V6;
+        }
+        let data = match encode(&snapshot, format) {
             Ok(data) => data,
             Err(EncodeError::Count | EncodeError::Bytes)
-                if self.policy == Policy::Managed && self.format == Format::V4 =>
+                if self.policy == Policy::Managed && format == Format::V4 =>
             {
-                let data =
-                    encode(&snapshot, Format::V5).map_err(|error| error.message(Format::V5))?;
-                // A directory-sync error can follow a successful replacement.
-                // Once promotion has been attempted, a retry must not downgrade.
-                self.format = Format::V5;
-                data
+                format = Format::V5;
+                encode(&snapshot, format).map_err(|error| error.message(format))?
             }
-            Err(error) => return Err(error.message(self.format)),
+            Err(error) => return Err(error.message(format)),
         };
+        // A directory-sync error can follow a successful replacement. Once
+        // promotion has been attempted, a retry must not downgrade.
+        self.format = format;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         replace(file, &data, false, || {
             if self.policy == Policy::Managed {
@@ -395,8 +408,14 @@ fn encode(snapshot: &Snapshot, format: Format) -> Result<Vec<u8>, EncodeError> {
             Target::Untitled(_) => return Err(EncodeError::Invalid),
         };
         let reading = tab.reading.filter(|reading| reading.valid());
+        let continuous = tab.continuous;
+        if continuous.is_some() && (format != Format::V6 || raw.is_none() || tab.view != View::Preview) {
+            return Err(EncodeError::Invalid);
+        }
         let record_bytes = raw.as_ref().map_or(32, |raw| 12 + raw.len())
-            + if reading.is_some() { READING_BYTES } else { 0 };
+            + if reading.is_some() { READING_BYTES } else { 0 }
+            + usize::from(format == Format::V6)
+            + if continuous.is_some() { BOOKMARK_BYTES } else { 0 };
         if record_bytes > format.byte_limit() - data.len() {
             return Err(EncodeError::Bytes);
         }
@@ -427,6 +446,12 @@ fn encode(snapshot: &Snapshot, format: Format) -> Result<Vec<u8>, EncodeError> {
         } else {
             data.push(0);
         }
+        if format == Format::V6 {
+            data.push(u8::from(continuous.is_some()));
+            if let Some(bookmark) = continuous {
+                data.extend_from_slice(&bookmark.encode());
+            }
+        }
     }
     Ok(data)
 }
@@ -437,7 +462,7 @@ fn unique_targets(tabs: &[Tab], format: Format) -> bool {
     tabs.iter().all(|tab| {
         seen.insert(&tab.target)
             && match tab.target {
-                Target::Untitled(key) if format == Format::V5 => draft_ids.insert(key.id),
+                Target::Untitled(key) if format != Format::V4 => draft_ids.insert(key.id),
                 _ => true,
             }
     })
@@ -458,7 +483,11 @@ fn decode(bytes: &[u8]) -> Option<Snapshot> {
 }
 
 fn decode_format(data: &[u8], allowed: Format) -> Option<Snapshot> {
-    let (mut bytes, version) = if allowed == Format::V5
+    let (mut bytes, version) = if allowed == Format::V6
+        && let Some(body) = data.strip_prefix(MAGIC_V6)
+    {
+        (body, 6)
+    } else if allowed != Format::V4
         && let Some(body) = data.strip_prefix(MAGIC_V5)
     {
         (body, 5)
@@ -471,7 +500,11 @@ fn decode_format(data: &[u8], allowed: Format) -> Option<Snapshot> {
     } else {
         (data.strip_prefix(MAGIC_V1)?, 1)
     };
-    let format = if version == 5 { Format::V5 } else { Format::V4 };
+    let format = match version {
+        6 => Format::V6,
+        5 => Format::V5,
+        _ => Format::V4,
+    };
     if data.len() > format.byte_limit() {
         return None;
     }
@@ -553,12 +586,32 @@ fn decode_format(data: &[u8], allowed: Format) -> Option<Snapshot> {
         } else {
             None
         };
+        let continuous = if version == 6 {
+            let (&flag, rest) = bytes.split_first()?;
+            bytes = rest;
+            match flag {
+                0 => None,
+                1 => {
+                    let (record, rest) = bytes.split_at_checked(BOOKMARK_BYTES)?;
+                    bytes = rest;
+                    if view == View::Preview && matches!(&target, Target::Named(_)) {
+                        Bookmark::decode(record)
+                    } else {
+                        None
+                    }
+                }
+                _ => return None,
+            }
+        } else {
+            None
+        };
         tabs.push(Tab {
             target,
             view,
             caret,
             pinned,
             reading,
+            continuous,
         });
     }
     if !bytes.is_empty() || !unique_targets(&tabs, format) {
@@ -573,6 +626,62 @@ fn decode_format(data: &[u8], allowed: Format) -> Option<Snapshot> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_continuous_bookmark_promotes_only_when_present_and_preserves_legacy_anchors() {
+        let root = std::env::temp_dir().join(format!("nomder-session-v6-{}", std::process::id()));
+        let file = root.join("open-tabs-v6-test");
+        let source = Target::Named(root.join("large.md"));
+        let editor = Target::Named(root.join("ordinary.md"));
+        let ordinary = Reading {
+            offset_q: 110, width_q: 480, fraction: 7_500, layout: 1,
+            file_len: 90, source_stamp: 7, page_start: None, anchor: Some((42, -11)),
+        };
+        let prior = [
+            Tab {
+                target: editor, view: View::Split, caret: 61, pinned: true,
+                reading: Some(ordinary), continuous: None,
+            },
+            Tab {
+                target: source.clone(), view: View::Preview, caret: 0, pinned: false,
+                reading: None, continuous: None,
+            },
+        ];
+        let initial = Snapshot::new(prior.clone().into_iter(), Some(&source));
+        let mut store = Session::load_managed(file.clone());
+        store.save(initial.clone()).unwrap();
+        assert!(fs::read(&file).unwrap().starts_with(MAGIC));
+        let mark = Bookmark::new(
+            crate::continuous_bookmark::Revision {
+                file_len: 100 * 1024 * 1024,
+                modified_ns: 1234, device: 4, inode: 78,
+                change_seconds: 12, change_nanos: 7,
+            },
+            71 * 1024 * 1024 + 13,
+            -40.25,
+        ).unwrap();
+        let mut tabs = prior;
+        tabs[1].continuous = Some(mark);
+        let promoted = Snapshot::new(tabs.clone().into_iter(), Some(&source));
+        store.save(promoted.clone()).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        assert!(bytes.starts_with(MAGIC_V6));
+        assert!(decode_format(&bytes, Format::V5).is_none());
+        assert_eq!(Session::load_managed(file.clone()).snapshot(), &promoted);
+        assert!(Session::load_managed(file.clone()).expanded());
+
+        let mut local_corruption = bytes.clone();
+        // Clear the bookmark's inner version. This fixed-length optional
+        // field can be rejected without losing the rest of the valid session.
+        local_corruption[bytes.len() - BOOKMARK_BYTES] = 0;
+        assert_eq!(decode_format(&local_corruption, Format::V6), Some(initial.clone()));
+        assert!(decode_format(&bytes[..bytes.len() - 1], Format::V6).is_none());
+
+        store.save(initial.clone()).unwrap();
+        assert!(fs::read(&file).unwrap().starts_with(MAGIC_V6));
+        assert_eq!(Session::load_managed(file).snapshot(), &initial);
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn closing_the_first_open_tab_can_record_an_initial_empty_session() {
@@ -600,6 +709,7 @@ mod tests {
                 view: View::Split,
                 caret: 512,
                 reading: None,
+                continuous: None,
             }),
             Some(&Target::Named(paths[0].clone())),
         );
@@ -641,6 +751,7 @@ mod tests {
             caret: 0,
             pinned: false,
             reading: None,
+            continuous: None,
         });
         let snapshot = Snapshot::new(tabs.into_iter(), Some(&draft));
         store.save(snapshot.clone()).unwrap();
@@ -663,6 +774,7 @@ mod tests {
                     view: View::Split,
                     caret: i as u32,
                     reading: None,
+                    continuous: None,
                 }),
                 paths.last().cloned().map(Target::Named).as_ref(),
             );
@@ -698,6 +810,7 @@ mod tests {
                 caret: 0,
                 pinned: false,
                 reading: None,
+                continuous: None,
             }),
             paths.last().cloned().map(Target::Named).as_ref(),
         );
@@ -737,6 +850,7 @@ mod tests {
                 caret: 1,
                 pinned: false,
                 reading: None,
+                continuous: None,
             }
         );
         assert_eq!(
@@ -747,6 +861,7 @@ mod tests {
                 caret: 2,
                 pinned: false,
                 reading: None,
+                continuous: None,
             }
         );
     }
@@ -774,6 +889,7 @@ mod tests {
                 caret: 27,
                 pinned: true,
                 reading: None,
+                continuous: None,
             }]
         );
     }
@@ -800,6 +916,7 @@ mod tests {
                 caret: 8,
                 pinned: true,
                 reading: Some(reading),
+                continuous: None,
             }]
             .into_iter(),
             Some(&target),

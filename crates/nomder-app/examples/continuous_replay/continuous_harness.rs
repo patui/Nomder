@@ -176,7 +176,8 @@ impl Control {
     }
 
     fn snapshot(&self, state: &State) -> Option<Value> {
-        let r = state.active_doc()?.large.as_ref()?;
+        let d = state.active_doc()?;
+        let r = d.large.as_ref()?;
         let semantic = r.continuous.as_ref()?;
         let screen = semantic.engine.screen.as_ref();
         let mut obj = json!({
@@ -193,6 +194,29 @@ impl Control {
             "last_seek":self.last_seek.as_deref(),
             "last_discarded":self.last_discarded.as_deref(),
         });
+        if let Some(screen) = screen
+            && let Some(query) = &screen.find_query
+            && state.find_open && state.query.text.as_str() == query.as_str()
+            && r.is_continuous_find_cursor(query, screen.anchor.byte)
+            && let Some(span) = &screen.anchor.mark
+        {
+            let start = screen.anchor.byte;
+            obj["visible_find"] = json!({
+                "start": start,
+                "end": start + (span.end - span.start) as u64,
+                "mark_key":crate::workspace::continuous_viewport::FIND_MARK,
+            });
+        }
+        obj["bookmark_pending"] = json!(d.reading_position.resume_continuous);
+        if let Some(anchor) = d.reading_position.continuous
+            && screen.is_some()
+        {
+            obj["reading_anchor"] = json!({
+                "kind": "actual-visible-unit",
+                "byte": anchor.byte(),
+                "local_offset": anchor.local_offset(),
+            });
+        }
         if let PlanStatus::Compatibility(why) = semantic.status {
             obj["reason"] = json!(format!("{why:?}").to_ascii_lowercase());
         }

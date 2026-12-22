@@ -84,6 +84,7 @@ impl State {
         let source_focus=d.mode.editor();
         let offset=source_focus.then_some(d.scroll_sync.positions[0].offset);
         let is_large=!d.editable();
+        self.remember_continuous_route(tx);
         let binding=self.history.route(id,&path);
         let view=&mut self.history.workbench;
         view.dismiss();

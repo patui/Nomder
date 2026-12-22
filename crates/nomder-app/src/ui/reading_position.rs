@@ -57,14 +57,20 @@ pub(super) fn viewport(
     .on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
         let selection = s.selection();
+        let continuous = s.continuous_preview;
         let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
             return;
         };
+        if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
+            d.reading_position.cancel_continuous();
+        }
         if pos.offset[1] > 0.5 && pos.source != ScrollSource::None {
             // Reading or explicitly navigating the provisional page wins over a queued bookmark.
             d.reading_position.session = None;
         }
-        d.apply_session_reading(pos, Some(layout), tx);
+        if !continuous || !d.reading_position.resume_continuous {
+            d.apply_session_reading(pos, Some(layout), tx);
+        }
         observe(d, selection, layout, typography, body_width, pos, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
     })

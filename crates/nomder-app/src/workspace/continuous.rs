@@ -1,7 +1,7 @@
 //! Read-only continuous preview: the paging worker owns the single source scan.
 use nomder_core::{
     disk_pages::{Page, Source},
-    semantic_windows::{Fallback, Plan, Scan, Unit},
+    semantic_windows::{Fallback, Outline, Plan, Scan, Unit},
 };
 use std::{
     rc::Rc,
@@ -27,17 +27,20 @@ pub(crate) struct Reading {
     pub(crate) epoch: u64,
     pub(crate) status: PlanStatus,
     pub(crate) engine: super::continuous_viewport::Engine,
+    pub(crate) outline: Option<Outline>,
     stop: Arc<AtomicBool>,
-    inbox: Option<mpsc::Receiver<Plan>>,
+    inbox: Option<mpsc::Receiver<CollectedPlan>>,
 }
 
 /// The existing physical page worker feeds this sidecar instead of opening a
 /// second full-document scanner. No semantic prefix can reach the UI.
+pub(crate) type CollectedPlan = (Plan, Option<Outline>);
+
 pub(super) struct Collector {
     inner: Option<Scan>,
     rejected: Option<Fallback>,
     stop: Arc<AtomicBool>,
-    out: mpsc::Sender<Plan>,
+    out: mpsc::Sender<CollectedPlan>,
 }
 
 impl Reading {
@@ -49,11 +52,14 @@ impl Reading {
                 epoch: NEXT_EPOCH.fetch_add(1, Ordering::Relaxed),
                 status: PlanStatus::Planning,
                 engine: Default::default(),
+                outline: None,
                 stop: Arc::clone(&stop),
                 inbox: Some(inbox),
             },
             Collector {
-                inner: Some(Scan::for_range(u64::from(source.bom()) * 3..source.len())),
+                inner: Some(Scan::for_range_with_outline(
+                    u64::from(source.bom()) * 3..source.len(),
+                )),
                 rejected: None,
                 stop,
                 out,
@@ -65,20 +71,25 @@ impl Reading {
         self.inbox.is_some()
     }
 
-    pub(super) fn take_plan(&mut self) -> Option<Plan> {
+    pub(super) fn take_plan(&mut self) -> Option<CollectedPlan> {
         let inbox = self.inbox.as_ref()?;
         let plan = match inbox.try_recv() {
             Ok(plan) => plan,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Plan::Compatibility(Fallback::Coverage),
+            Err(mpsc::TryRecvError::Disconnected) => (Plan::Compatibility(Fallback::Coverage), None),
         };
         self.inbox = None;
         Some(plan)
     }
 
-    pub(super) fn install_plan(&mut self, plan: Plan) {
+    pub(super) fn install_plan(&mut self, (plan, outline): CollectedPlan) {
+        debug_assert!(matches!(self.status, PlanStatus::Planning));
+        self.outline = None;
         self.status = match plan {
-            Plan::Ready(units) if !units.is_empty() => PlanStatus::Indexed(Rc::from(units)),
+            Plan::Ready(units) if !units.is_empty() => {
+                self.outline = outline;
+                PlanStatus::Indexed(Rc::from(units))
+            }
             Plan::Ready(_) => PlanStatus::Compatibility(Fallback::Coverage),
             Plan::Compatibility(why) => PlanStatus::Compatibility(why),
         };
@@ -121,13 +132,13 @@ impl Collector {
             return;
         }
         let result = if !source_complete {
-            Plan::Compatibility(Fallback::Coverage)
+            (Plan::Compatibility(Fallback::Coverage), None)
         } else if let Some(why) = self.rejected {
-            Plan::Compatibility(why)
+            (Plan::Compatibility(why), None)
         } else if let Some(scan) = self.inner {
-            scan.finish()
+            scan.finish_with_outline()
         } else {
-            Plan::Compatibility(Fallback::Coverage)
+            (Plan::Compatibility(Fallback::Coverage), None)
         };
         let _ = self.out.send(result);
     }
@@ -151,7 +162,11 @@ mod tests {
         let pending = reader
             .take_plan()
             .expect("plan now received, but not published");
-        assert!(matches!(pending, Plan::Ready(units) if units.len() == 2));
+        let (plan, outline) = pending;
+        assert!(matches!(plan, Plan::Ready(units) if units.len() == 2));
+        assert!(matches!(outline, Some(Outline::Complete(headings))
+            if headings.len() == 2 && headings[0].byte == 0 && headings[1].title.as_ref() == "Last"));
+        assert!(reader.outline.is_none());
         reader.leave_active();
         assert!(matches!(reader.status, PlanStatus::Paused));
         assert!(!reader.awaiting_plan());

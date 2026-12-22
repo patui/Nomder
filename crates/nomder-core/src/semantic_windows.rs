@@ -11,6 +11,9 @@ pub const MAX_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_UNIT_BYTES: usize = 128 * 1024;
 pub const MAX_UNITS: usize = 32_768;
 const MAX_COLUMNS: usize = 16;
+const MAX_OUTLINE_HEADINGS: usize = 8_192;
+const MAX_OUTLINE_TITLE_BYTES: usize = 1024;
+const MAX_OUTLINE_ALL_TITLE_BYTES: usize = 512 * 1024;
 const _: () = assert!(MAX_UNITS * mem::size_of::<Unit>() <= 1024 * 1024);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +46,47 @@ pub enum Fallback {
 pub enum Plan {
     Ready(Vec<Unit>),
     Compatibility(Fallback),
+}
+
+/// A validated heading in the exact source whose semantic plan completed.
+#[derive(Debug, Eq, PartialEq)]
+pub struct HeadingRef {
+    pub byte: u64,
+    pub level: u8,
+    pub title: Box<str>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum Outline {
+    Complete(Vec<HeadingRef>),
+    BudgetExceeded,
+}
+
+struct OutlineBuilder {
+    index: Outline,
+    title_bytes: usize,
+}
+
+impl OutlineBuilder {
+    fn new() -> Self {
+        Self { index: Outline::Complete(Vec::new()), title_bytes: 0 }
+    }
+
+    fn heading(&mut self, byte: u64, level: u8, title: &str) {
+        let Outline::Complete(items) = &mut self.index else { return };
+        let title = title.trim_end();
+        let next_bytes = self.title_bytes + title.len();
+        if items.len() == MAX_OUTLINE_HEADINGS
+            || title.len() > MAX_OUTLINE_TITLE_BYTES
+            || next_bytes > MAX_OUTLINE_ALL_TITLE_BYTES
+        {
+            // No silently truncated table of contents, and no persistent prefix.
+            self.index = Outline::BudgetExceeded;
+            return;
+        }
+        items.push(HeadingRef { byte, level, title: title.into() });
+        self.title_bytes = next_bytes;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -80,6 +124,7 @@ pub struct Scan {
     line: String,
     block: Block,
     units: Vec<Unit>,
+    outline: Option<OutlineBuilder>,
     fallback: Option<Fallback>,
 }
 
@@ -94,8 +139,17 @@ impl Scan {
             line: String::with_capacity(MAX_LINE_BYTES),
             block: Block::Idle,
             units: Vec::new(),
+            outline: None,
             fallback: (source.end < source.start).then_some(Fallback::Coverage),
         }
+    }
+
+    /// Collect Outline metadata while reading the *same* semantic source spans.
+    /// Until the exact stream finishes, neither outline nor plan may be published.
+    pub fn for_range_with_outline(source: Range<u64>) -> Self {
+        let mut scan = Self::for_range(source);
+        scan.outline = Some(OutlineBuilder::new());
+        scan
     }
 
     pub fn push(&mut self, start: u64, text: &str) -> Result<(), Fallback> {
@@ -105,6 +159,7 @@ impl Scan {
         if let Err(why) = self.push_inner(start, text) {
             self.fallback = Some(why);
             self.units.clear();
+            self.outline = None;
             self.line.clear();
             return Err(why);
         }
@@ -257,8 +312,11 @@ impl Scan {
                 marker,
                 width,
             };
-        } else if heading(line) {
+        } else if let Some((level, title)) = heading(line) {
             self.emit(start, end, Kind::Heading)?;
+            if let Some(outline) = &mut self.outline {
+                outline.heading(start, level, title);
+            }
         } else if let Some(columns) = table_columns(line, literal) {
             self.block = Block::NeedTableDelimiter { start, columns };
         } else if list_item(line) {
@@ -287,17 +345,23 @@ impl Scan {
         Ok(())
     }
 
-    pub fn finish(mut self) -> Plan {
+    pub fn finish(self) -> Plan {
+        self.finish_with_outline().0
+    }
+
+    /// Display metadata is optional. Its memory budget must not disable an otherwise
+    /// safely planned continuous document. An incompatible source has no outline.
+    pub fn finish_with_outline(mut self) -> (Plan, Option<Outline>) {
         if let Some(why) = self.fallback {
-            return Plan::Compatibility(why);
+            return (Plan::Compatibility(why), None);
         }
         if self.cursor != self.expected_end {
-            return Plan::Compatibility(Fallback::Coverage);
+            return (Plan::Compatibility(Fallback::Coverage), None);
         }
         if !self.line.is_empty()
             && let Err(why) = self.flush_line()
         {
-            return Plan::Compatibility(why);
+            return (Plan::Compatibility(why), None);
         }
         let end = match self.block {
             Block::Idle => Ok(()),
@@ -308,8 +372,8 @@ impl Scan {
             Block::Fence { .. } => Err(Fallback::OpenFence),
         };
         match end {
-            Ok(()) => Plan::Ready(self.units),
-            Err(why) => Plan::Compatibility(why),
+            Ok(()) => (Plan::Ready(self.units), self.outline.map(|outline| outline.index)),
+            Err(why) => (Plan::Compatibility(why), None),
         }
     }
 }
@@ -362,9 +426,11 @@ fn list_item(text: &str) -> bool {
     text.strip_prefix("- ").is_some_and(plain_line)
 }
 
-fn heading(text: &str) -> bool {
+fn heading(text: &str) -> Option<(u8, &str)> {
     let n = prefix_width(text.as_bytes(), b'#');
-    (1..=6).contains(&n) && text[n..].strip_prefix(' ').is_some_and(plain_line)
+    if !(1..=6).contains(&n) { return None; }
+    let title = text[n..].strip_prefix(' ')?;
+    plain_line(title).then_some((n as u8, title))
 }
 
 fn prefix_width(bytes: &[u8], marker: u8) -> usize {
@@ -416,3 +482,46 @@ fn delimiter(cell: &str) -> bool {
 #[cfg(test)]
 #[path = "semantic_windows_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod outline_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn uses_the_validated_units_and_late_compatibility_never_publishes_titles() {
+        let text = "# Intro\n\n````text\n### Not a heading\n````\n\n## 最后一节";
+        let base = 3;
+        let mut scan = Scan::for_range_with_outline(base..base + text.len() as u64);
+        // The live pager may complete a heading only on the next chunk.
+        let mid = text.find("Intro").unwrap() + 2;
+        scan.push(base, &text[..mid]).unwrap();
+        scan.push(base + mid as u64, &text[mid..]).unwrap();
+        let (plan, outline) = scan.finish_with_outline();
+        assert!(matches!(plan, Plan::Ready(ref units) if units.len() == 3));
+        let Some(Outline::Complete(outline)) = outline else { panic!("missing outline") };
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].byte, base);
+        assert_eq!(outline[0].title.as_ref(), "Intro");
+        assert_eq!(outline[1].byte, base + text.find("## 最后一节").unwrap() as u64);
+        assert_eq!(outline[1].level, 2);
+
+        let text = "# Intro\n\n[late reference]: ./not-opened.md\n";
+        let mut rejected = Scan::for_range_with_outline(0..text.len() as u64);
+        assert!(rejected.push(0, text).is_err());
+        assert!(matches!(rejected.finish_with_outline(), (Plan::Compatibility(_), None)));
+    }
+
+    #[test]
+    fn optional_bounded_outline_can_fail_without_disabling_continuous_units() {
+        let text = format!("# A{}\n", "y".repeat(MAX_OUTLINE_TITLE_BYTES));
+        let mut scan = Scan::for_range_with_outline(0..text.len() as u64);
+        scan.push(0, &text).unwrap();
+        assert!(matches!(
+            scan.finish_with_outline(),
+            (Plan::Ready(ref units), Some(Outline::BudgetExceeded)) if units.len() == 1
+        ));
+        let mut ordinary = Scan::for_range(0..text.len() as u64);
+        ordinary.push(0, &text).unwrap();
+        assert!(matches!(ordinary.finish_with_outline(), (Plan::Ready(_), None)));
+    }
+}

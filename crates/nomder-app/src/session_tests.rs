@@ -308,6 +308,7 @@ fn expanded_session_restores_a_thousand_named_headers_without_probing_unselected
             caret: if i == 500 { 5 } else { 0 },
             pinned: i < 12,
             reading: (i == 500).then_some(reading),
+            continuous: None,
         }),
         Some(&Target::Named(active.clone())),
     );
@@ -371,6 +372,7 @@ fn expanded_session_checks_aliases_only_when_activated_and_does_not_open_a_secon
         caret: 4,
         pinned: false,
         reading: None,
+        continuous: None,
     });
     Session::load_v5(path.clone()).save(Snapshot::new(
         tabs, Some(&Target::Named(original.clone())),
@@ -434,7 +436,7 @@ fn expanded_session_preserves_recovered_named_edits_and_closed_draft_tombstones(
         Target::Untitled(live),
     ];
     Session::load_v5(file.clone()).save(Snapshot::new(entries.into_iter().map(|target| Tab {
-        target, view: View::Preview, caret: 1, pinned: false, reading: None,
+        target, view: View::Preview, caret: 1, pinned: false, reading: None, continuous: None,
     }), Some(&target))).unwrap();
     let mut state = State { session: Session::load_managed(file), ..Default::default() };
     state.load_drafts_at(&fixture.0).unwrap();
@@ -466,6 +468,7 @@ fn expanded_tab_strip_keeps_real_targets_reachable_without_mounting_1000_nodes()
         caret: 0,
         pinned: i < 10,
         reading: None,
+        continuous: None,
     });
     Session::load_managed(path.clone()).save(Snapshot::new(
         entries, Some(&Target::Named(last.clone())),

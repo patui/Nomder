@@ -107,7 +107,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let editor = || editor::pane(s, &k, p.reading);
         let reading = || continuous::pane(s, &k, p.reading)
             .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
-        if outline::shown(s) && !continuous::active(s) {
+        if outline::shown(s) {
             body = body
                 .child(outline::pane(s, &p, cx.window_size().0))
                 .child(el().w(1.).h_full().fill(divider));
