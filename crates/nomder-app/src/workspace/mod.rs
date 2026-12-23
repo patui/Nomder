@@ -7,6 +7,7 @@ pub(crate) mod continuous;
 pub(crate) mod continuous_viewport;
 mod document;
 mod large_jobs;
+mod links;
 mod file_watch;
 pub(crate) mod folder_tree;
 pub(crate) mod formatting;
@@ -122,6 +123,9 @@ pub(crate) struct State {
     pub(crate) remote_images_enabled: bool,
     pub(crate) continuous_preview: bool,
     pub(crate) continuous_wake: Option<rune::Waker>,
+    pub(crate) link_history: links::LinkHistory,
+    pub(crate) pending_anchor: Option<links::PendingAnchor>,
+    pub(crate) pending_top: Option<u64>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -187,6 +191,9 @@ impl Default for State {
             remote_images_enabled: true,
             continuous_preview: false,
             continuous_wake: None,
+            link_history: Default::default(),
+            pending_anchor: None,
+            pending_top: None,
         }
     }
 }

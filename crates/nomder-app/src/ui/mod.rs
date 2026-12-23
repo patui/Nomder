@@ -288,6 +288,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         None
     };
+    let link_back = s.can_go_back_link();
     if let Some(message) = warning {
         let status = row()
             .key("workspace-status")
@@ -298,6 +299,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .fill(t.bg)
             .child(text(message).font(type_::LABEL).color(t.text))
             .child(el().grow(1.));
+        let status = if link_back {
+            status.child(button("link-back", "← Back", s.dark, |s, tx| {
+                s.back_link(tx);
+            }))
+        } else {
+            status
+        };
         content = content.child(if s.session_warning.as_deref() == Some(message) {
             status
         } else {
@@ -305,6 +313,25 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 s.status.clear()
             }))
         });
+    } else if link_back {
+        content = content.child(
+            row()
+                .key("workspace-status")
+                .w_full()
+                .h(30.)
+                .px(12.)
+                .gap(8.)
+                .items_center()
+                .fill(t.bg)
+                .child(button("link-back", "← Back", s.dark, |s, tx| {
+                    s.back_link(tx);
+                }))
+                .child(
+                    text("Back to the position before the link jump (Alt+Left)")
+                        .font(type_::LABEL)
+                        .color(t.text_secondary),
+                ),
+        );
     }
     // The Files pane starts directly below the title bar. Tabs, document actions and
     // the document share one keyed right-hand column, so they expand together when

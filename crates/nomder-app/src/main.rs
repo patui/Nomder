@@ -36,3 +36,6 @@ mod outline_tests;
 
 #[cfg(test)]
 mod conflict_tests;
+
+#[cfg(test)]
+mod link_tests;

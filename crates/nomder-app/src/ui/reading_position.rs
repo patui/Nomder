@@ -43,6 +43,8 @@ pub(super) fn viewport(
         if has_table { tx.local_only(); } else { tx.live_only(); }
     }).on_mount(move |s: &mut State, tx| {
         s.note_preview_mount(id, true);
+        s.apply_pending_anchor(id, tx);
+        s.apply_pending_top(id, tx);
         tx.live_only();
     })
     .on_unmount(move |s: &mut State, tx| {
@@ -71,7 +73,12 @@ pub(super) fn viewport(
         if !continuous || !d.reading_position.resume_continuous {
             d.apply_session_reading(pos, Some(layout), tx);
         }
-        observe(d, selection, layout, typography, body_width, pos, tx);
+        let link_jump = s.pending_anchor.as_ref().is_some_and(|p| p.doc == id) || s.pending_top == Some(id);
+        let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
+            return;
+        };
+        // An internal link jump decides the position; a tab's saved position must not override it.
+        observe(d, selection, layout, typography, body_width, pos, link_jump, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
         tx.chain_step(|tx|super::outline::observe_position(s,id,pos,tx));
     })
@@ -84,13 +91,14 @@ fn observe(
     typography: u64,
     body_width: Option<u32>,
     pos: ScrollPos,
+    link_jump: bool,
     tx: &mut Tx,
 ) {
     let id = d.id;
     let page = d.large.as_ref().map(|reader| reader.current);
     let revision = d.preview_revision;
     let virtualized = preview::windowed(d);
-    let restore = std::mem::take(&mut d.reading_position.needs_restore);
+    let restore = std::mem::take(&mut d.reading_position.needs_restore) && !link_jump;
     let previous = d
         .reading_position
         .snapshot
