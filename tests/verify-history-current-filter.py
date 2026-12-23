@@ -22,7 +22,7 @@ def run(exe,out,red):
         ui.rpc('input',{'events':[dict(t=0,type='tap',button='secondary',key=tab['key'])]})
         tap(ui,'tab-create-snapshot');replace(ui,'history-snapshot-name',NAMED);tap(ui,'history-create-apply')
         wait(lambda:not node(ui,'history-snapshot-name'),'named capture dialog still open')
-        tap(ui,'mode-history');wait(lambda:text_(ui,NAMED) and text_(ui,'Original on disk') and len(rows(ui)) >= 3,'actual history rows not present')
+        tap(ui,'tab-local-history');wait(lambda:text_(ui,NAMED) and text_(ui,'Original on disk') and len(rows(ui)) >= 3,'actual history rows not present')
         wait(lambda:any(re.fullmatch(r'\d+ changes?',n.get('text') or '') for n in ui.tree()) and not text_(ui,'Comparing versions'),'history comparison not settled');ui.rpc('wait',{'idle':True,'timeout':12},timeout=16)
         before=rows(ui);tree=ui.tree(); clock=[n.get('text') for n in tree if re.fullmatch(r'\d\d:\d\d:\d\d(?: UTC)?',n.get('text') or '')]
         days=[n.get('text') for n in tree if re.fullmatch(r'\d\d [A-Za-z]{3} \d{4}(?: UTC)?',n.get('text') or '')]

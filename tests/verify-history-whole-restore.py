@@ -12,7 +12,7 @@ def normal_exit(ui):
         if ui.proc.poll() not in (None,0):raise
     assert ui.proc.wait(timeout=12)==0
 def open_old(ui):
-    c.tap(ui,"mode-history");c.wait(lambda:c.rows(ui),"no versions")
+    c.tap(ui,"tab-local-history");c.wait(lambda:c.rows(ui),"no versions")
     c.replace(ui,"history-search","Original on disk")
     c.wait(lambda:c.rows(ui) and c.text_(ui,"Original on disk") and not c.text_(ui,"Searching"),"filtered timeline")
     old=min(c.rows(ui),key=lambda k:int(k.rsplit("-",1)[1]));c.tap(ui,old)
@@ -28,7 +28,7 @@ def main():
         with c.inspector.Inspector(a.binary.resolve(),t/"capture",[doc],state=state,autosave=True,size=(1720,1020)) as ui:
             c.tap(ui,"mode-editor");c.replace(ui,"input",after)
             c.wait(lambda:doc.read_bytes()==bom+after.encode(),"seed autosave")
-            c.tap(ui,"mode-history");c.wait(lambda:len(c.rows(ui))==1 and c.text_(ui,"Original on disk"),"original historical snapshot missing or current duplicate still shown")
+            c.tap(ui,"tab-local-history");c.wait(lambda:len(c.rows(ui))==1 and c.text_(ui,"Original on disk"),"original historical snapshot missing or current duplicate still shown")
             c.tap(ui,"history-back");normal_exit(ui)
         with c.inspector.Inspector(a.binary.resolve(),t/"manual",[doc],state=state,autosave=False,size=(1720,1020)) as ui:
             c.tap(ui,"mode-editor");c.replace(ui,"input",dirty);open_old(ui)
@@ -41,7 +41,7 @@ def main():
             c.key(ui,"s",cmd=True);c.wait(lambda:doc.read_bytes()==bom+before.encode(),"wrong raw bytes from original")
             c.key(ui,"z",cmd=True);c.key(ui,"s",cmd=True);c.wait(lambda:doc.read_bytes()==bom+dirty.encode(),"single Undo did not return unsaved text")
             c.key(ui,"z",cmd=True,shift=True);c.key(ui,"s",cmd=True);c.wait(lambda:doc.read_bytes()==bom+before.encode(),"single Redo did not restore")
-            c.tap(ui,"mode-history");c.replace(ui,"history-search","Before restore")
+            c.tap(ui,"tab-local-history");c.replace(ui,"history-search","Before restore")
             c.wait(lambda:len(c.rows(ui))==1 and c.text_(ui,dirty),"durable safety snapshot is not the dirty working copy")
             c.tap(ui,"history-back");normal_exit(ui)
             records.append("dirty whole restore; explicit confirmation, cancel, native one-step undo and redo; byte-exact BOM/CRLF")
@@ -62,7 +62,7 @@ def main():
         # Exact selected old version includes BOM; a no-BOM working document must not get silently converted.
         doc.write_bytes(b"no bom")
         with c.inspector.Inspector(a.binary.resolve(),t/"encoding",[doc],state=state,autosave=False,size=(1720,1020)) as ui:
-            c.tap(ui,"mode-history");c.replace(ui,"history-search","Original on disk")
+            c.tap(ui,"tab-local-history");c.replace(ui,"history-search","Original on disk")
             c.wait(lambda:c.rows(ui) and c.text_(ui,"Original on disk"),"missing prior encoding")
             old=min(c.rows(ui),key=lambda k:int(k.rsplit("-",1)[1]));c.tap(ui,old)
             c.wait(lambda:c.text_(ui,"BOM differs"),"no stated encoding limitation")

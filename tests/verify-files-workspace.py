@@ -118,7 +118,7 @@ def run(binary, output, theme="light"):
             assert live(ui, key="input"), "opening the current file changed the Split mode"
             ui.tap("outline-direct")
             ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
-            rect = ordered(ui, ["workspace-sidebar", f"editor-scroll-{doc}", f"scroll-{doc}", f"outline-panel-{doc}"])
+            rect = ordered(ui, ["workspace-sidebar", f"outline-panel-{doc}", f"editor-scroll-{doc}", f"scroll-{doc}"])
             tree = eventually(lambda: live(ui, key="files-panel"), "Files pane not visible")["rect"]
             outline = eventually(lambda: live(ui, key=f"outline-panel-{doc}"), "Outline must reuse the Files column")["rect"]
             print("logical layout", rect, "Files", tree, "Outline", outline, flush=True)
@@ -236,7 +236,10 @@ def routes(binary, output):
             ui.tap("settings-back")
             settings_y = remounted("Settings")
 
-            ui.tap("mode-history")
+            if live(ui,key="mode-history"):ui.tap("mode-history") # historical baseline
+            else:
+                ui.rpc("input",{"events":[dict(t=0,type="tap",button="secondary",key=f"select-{doc}")]})
+                ui.tap("tab-local-history")
             eventually(lambda: live(ui, key="history-sidebar"), "History rail did not enter Local history")
             assert not live(ui, key="continuous-view"), "History did not unmount the workspace"
             ui.tap("workspace-toggle")

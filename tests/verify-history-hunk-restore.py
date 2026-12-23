@@ -22,7 +22,7 @@ def seed(binary,root,old):
         assert doc.read_bytes()==old;w.normal_exit(ui)
     return doc
 def choose(ui):
-    c.tap(ui,"mode-history");c.wait(lambda:c.rows(ui),"empty timeline");c.replace(ui,"history-search","Original for hunk proof")
+    c.tap(ui,"tab-local-history");c.wait(lambda:c.rows(ui),"empty timeline");c.replace(ui,"history-search","Original for hunk proof")
     c.wait(lambda:len(c.rows(ui))==1 and c.text_(ui,"Original for hunk proof"),"not the named version")
     c.tap(ui,next(iter(c.rows(ui))))
     c.wait(lambda:c.node(ui,"history-native-diff") and not c.text_(ui,"Comparing versions"),"native old/current diff not mounted")

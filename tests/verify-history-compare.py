@@ -18,7 +18,19 @@ def wait(read,why):
     raise AssertionError(why)
 def key(ui,key,**mods):ui.rpc('input',{'events':[dict(t=0,type='key',name=key,**mods)]})
 def node(ui,key):return next((n for n in ui.tree() if n.get('key')==key),None)
-def tap(ui,k):wait(lambda:node(ui,k),'no key '+k);ui.tap(k)
+def open_history(ui):
+    if node(ui,"mode-history"): # old released binary during red comparison only
+        ui.tap("mode-history");return
+    import re
+    tree=ui.tree()
+    ids={m.group(1) for n in tree if (m:=re.match(r"^(?:editor-scroll|scroll|continuous-scroll)-(\d+)(?:-\d+)?$",n.get("key") or ""))}
+    assert len(ids)==1,("active document not found",ids)
+    ui.rpc("input",{"events":[dict(t=0,type="tap",button="secondary",key="select-"+next(iter(ids)))]})
+    wait(lambda:node(ui,"tab-local-history"),"no tab history command")
+    ui.tap("tab-local-history")
+def tap(ui,k):
+    if k=="mode-history" or k=="tab-local-history":open_history(ui);return
+    wait(lambda:node(ui,k),'no key '+k);ui.tap(k)
 def replace(ui,k,value):
     tap(ui,k);key(ui,'a',cmd=True)
     # The inspector limits a single input request to 4096 expanded events.
@@ -28,7 +40,11 @@ def replace(ui,k,value):
 def rows(ui):return {e['key']:e for e in ui.tree() if (e.get('key') or '').startswith('history-item-')}
 def text_(ui,needle):return any(needle in (n.get('text') or '') for n in ui.tree())
 def paint(ui,out,stem):
-    p=(out/(stem+'.png')).resolve();ui.rpc('snap',{'path':str(p),'rect':[0,0,*ui.size]})
+    import shutil
+    p=(out/(stem+'.png')).resolve();capture=(ui.folder/(stem+'.png')).resolve()
+    # Inspector deliberately confines framebuffer writes to its own working dir.
+    ui.rpc('snap',{'path':str(capture),'rect':[0,0,*ui.size]})
+    if capture!=p:shutil.copyfile(capture,p)
     tree=ui.tree();(out/(stem+'.json')).write_text(json.dumps(tree,ensure_ascii=False),'utf-8')
     im=Image.open(p).convert('RGB')
     # Inspector gives physical pixels (DPI2 on this Vulkan host), tree uses logical points.
@@ -54,7 +70,7 @@ def main():
                 replace(ui,'input',txt)
                 wait(lambda:doc.read_text()==txt,'actual autosave timeout')
             tap(ui,'mode-split');editor,et=paint(ui,out,'editor');visual.pair(Image.open(a.editor_reference).convert('RGB'),editor,out/'editor')
-            original=hashfile(doc);tap(ui,'mode-history');wait(lambda:len(rows(ui))>=3,'actual historical changes missing after hiding current duplicate')
+            original=hashfile(doc);tap(ui,'tab-local-history');wait(lambda:len(rows(ui))>=3,'actual historical changes missing after hiding current duplicate')
             ids=sorted(rows(ui),key=lambda k:int(k.rsplit('-',1)[1]))
             tap(ui,ids[0]);wait(lambda:node(ui,'history-native-diff') or text_(ui,'changes'),'real Rune diff not visible')
             wait(lambda:text_(ui,'changes') and not text_(ui,'Comparing versions…'),'diff still pending')
@@ -82,7 +98,7 @@ def main():
                     ui.rpc('input',{'events':[dict(t=0,type='tap',button='secondary',key=tab['key'])]})
                     tap(ui,'tab-create-snapshot');replace(ui,'history-snapshot-name','Beyond head old')
                     tap(ui,'history-create-apply');wait(lambda:not node(ui,'history-snapshot-name'),'named exact long receipt missing')
-            tap(ui,'mode-history');wait(lambda:len(rows(ui))>=5,'new revisions missing')
+            tap(ui,'tab-local-history');wait(lambda:len(rows(ui))>=5,'new revisions missing')
             replace(ui,'history-search','Beyond head old')
             wait(lambda:len(rows(ui))==1,'exact old long snapshot missing');tap(ui,next(iter(rows(ui))))
             wait(lambda:text_(ui,'BEYOND_HEAD_OLD') and text_(ui,'BEYOND_HEAD_NEW'),'comparison truncated beyond 8 KiB or not drawn')
@@ -93,7 +109,7 @@ def main():
                 ui.rpc('input',{'events':[dict(t=0,type='tap',button='secondary',key=tab['key'])]})
                 tap(ui,'tab-create-snapshot');replace(ui,'history-snapshot-name',f'Scroll proof {n:02d}')
                 tap(ui,'history-create-apply');wait(lambda:not node(ui,'history-snapshot-name'),'snapshot receipt not durable')
-            tap(ui,'mode-history');wait(lambda:node(ui,'history-timeline-rows') and rows(ui),'virtual row stack missing')
+            tap(ui,'tab-local-history');wait(lambda:node(ui,'history-timeline-rows') and rows(ui),'virtual row stack missing')
             viewport=node(ui,'history-timeline')['rect'];x,y,w,h=viewport
             def visible_ids():
                 return {k for k,i in rows(ui).items() if i['rect'][1]+i['rect'][3]>y+1 and i['rect'][1]<y+h-1}

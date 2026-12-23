@@ -106,7 +106,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let show_files = workspace_visible && s.folders.shown;
     let show_outline = outline::shown(s);
     let sidebar_width = if show_files { files::width(width) + 1. } else { 0. };
-    let outline_width = if show_outline { (width * 0.28).clamp(140., 238.) + 1. } else { 0. };
+    let doc_width = (width - sidebar_width).max(1.);
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
     if let Some(d) = d {
         let editor = || editor::pane(s, &k, p.reading);
@@ -130,13 +130,25 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .h_full()
                 .min_w(0.),
         };
+        // The document owns its own Outline. It must not occupy the Files
+        // workspace or the title/tab bar; the collapsed control is an overlay
+        // in the document margin, rather than a permanently reserved rail.
+        let document = if show_outline {
+            row().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
+                .child(outline::pane(s, &p, doc_width))
+                .child(el().w(1.).h_full().fill(divider))
+                .child(document)
+        } else {
+            col().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
+                .child(document)
+                .child(outline::toggle_button(s, &p, false).absolute(2., 3.))
+        };
         body = body.child(if d.editable() && d.mode.editor() {
-            let band = formatting_toolbar::toolbar(s, &k, &p, (width - sidebar_width - outline_width).max(0.), &mut overlays);
+            let band = formatting_toolbar::toolbar(s, &k, &p, doc_width, &mut overlays);
             slash::show(s, cx, &k, &mut overlays);
             col().key("format-document").grow(1.).h_full().min_h(0.).min_w(0.)
                 .child(band).child(document)
         } else {
-            // Pure Preview and disk/continuous readers keep the original viewport route.
             document
         });
     } else if s.active_id().is_some() {
@@ -181,7 +193,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
-    if show_outline { body = body.child(el().w(1.).h_full().fill(divider)).child(outline::pane(s, &p, width)); }
     s.remote_images.borrow_mut().end();
     let mut content = col().key("workspace-content")
         .grow(1.).h_full().min_w(0.).min_h(0.)

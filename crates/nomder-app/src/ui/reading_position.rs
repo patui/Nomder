@@ -73,6 +73,7 @@ pub(super) fn viewport(
         }
         observe(d, selection, layout, typography, body_width, pos, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
+        tx.chain_step(|tx|super::outline::observe_position(s,id,pos,tx));
     })
 }
 
@@ -149,6 +150,7 @@ fn observe(
                 if s.selection() != selection {
                     return;
                 }
+                let highlight=super::outline::shown(s) && matches!(pos.source,ScrollSource::Direct|ScrollSource::Momentum);
                 if let Some(d) = s
                     .active_doc_mut()
                     .filter(|d| d.id == id && d.preview_revision == revision)
@@ -156,6 +158,11 @@ fn observe(
                     && (saved.position.offset[1] - pos.offset[1]).abs() < 0.5
                 {
                     saved.anchor = anchors.into_iter().next();
+                    let key=saved.anchor.as_ref().map(|anchor|anchor.key().to_owned());
+                    let byte=key.as_deref().and_then(|key|scroll_sync::block_byte(d,key));
+                    tx.chain_step(|tx|{
+                        if highlight&&byte.is_some_and(|byte|super::outline::mark_byte(d,byte as u64)){tx.local_only()}else{tx.live_only()}
+                    });
                 }
             },
         );

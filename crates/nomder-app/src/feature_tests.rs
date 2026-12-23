@@ -2103,10 +2103,10 @@ fn overflow_omits_document_copy_without_disabling_editor_copy() {
     rt.click("more");
     settle(&mut rt);
     assert!(rt.state.menu);
-    for retained in ["save-as", "show-find", "outline", "settings"] {
+    for retained in ["save-as", "show-find", "settings"] {
         assert!(rt.find(retained).is_some(), "missing menu item {retained}");
     }
-    for removed in ["copy-menu", "copy-markdown", "copy-rich"] {
+    for removed in ["copy-menu", "copy-markdown", "copy-rich", "outline", "mode-history"] {
         assert!(rt.find(removed).is_none(), "unexpected menu item {removed}");
     }
     assert!(board.content().is_none());

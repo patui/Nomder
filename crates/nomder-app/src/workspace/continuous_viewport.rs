@@ -650,6 +650,8 @@ impl State {
             format!("{}/continuous-view", scroll_key(id, epoch)),
             4,
             move |s: &mut State, anchors, tx| {
+                let outline_visible=crate::ui::outline::shown(s);
+                let mut outline_changed=false;
                 if s.selection() == selection && !s.continuous_route_hidden()
                     && let Some(d) = s.active_doc_mut().filter(|d| d.id == id)
                     && let Some(reader) = d.large.as_ref()
@@ -660,10 +662,13 @@ impl State {
                     && let Some(bookmark) = frame_bookmark(&reader.source, epoch, units, screen, &anchors)
                 {
                     d.reading_position.continuous = Some(bookmark);
+                    if outline_visible&&d.reading_position.outline_follow{
+                        d.reading_position.outline_follow=false;
+                        outline_changed=crate::ui::outline::mark_byte(d,bookmark.byte());
+                    }
                 }
-                if !persist || !s.persist_session() {
-                    tx.live_only();
-                }
+                let saved=persist&&s.persist_session();
+                if outline_changed{tx.local_only()}else if !saved{tx.live_only()}
             },
         );
         true
@@ -700,6 +705,7 @@ impl State {
 
     pub(crate) fn note_continuous_scroll(&mut self, id: u64, epoch: u64, pos: ScrollPos) -> bool {
         if self.continuous_route_hidden() { return false; }
+        let outline_visible=crate::ui::outline::shown(self);
         let Some(d) = self.active_doc_mut().filter(|d| d.id == id) else {
             return false;
         };
@@ -712,6 +718,10 @@ impl State {
             return false;
         };
         let Some(screen) = &mut r.engine.screen else { return false };
+        if matches!(pos.source,ScrollSource::Direct|ScrollSource::Momentum){
+            if outline_visible {d.reading_position.outline_follow=true;}
+            else {d.reading_position.outline_follow=false;d.reading_position.outline_heading=None;}
+        }
         screen.note_route_scroll(pos)
     }
 

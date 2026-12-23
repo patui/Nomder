@@ -204,15 +204,19 @@ fn more_find_shows_and_focuses_rendered_search_from_editor() {
     );
 }
 #[test]
-fn more_outline_toggles_and_heading_is_clickable() {
+fn document_outline_toggles_and_heading_is_clickable_without_duplicate_more_action() {
     let f = Fixture::new();
     let a = f.file("A.md", "# Title\n\n## Child");
     let mut rt = runtime(&[a]);
-    more(&mut rt, "outline");
+    rt.click("more");settle(&mut rt);
+    assert!(rt.find("outline").is_none());
+    rt.click("more");settle(&mut rt);
+    rt.click("outline-direct");settle(&mut rt);
     assert!(rt.state.outline);
     assert!(rt.find("toc-1-1").is_some());
-    rt.click("toc-1-1");
-    more(&mut rt, "outline");
+    rt.click("toc-1-1");settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().reading_position.outline_heading.map(|(_,_,i)|i),Some(1));
+    rt.click("outline-direct");settle(&mut rt);
     assert!(!rt.state.outline);
     assert!(rt.find("toc-1-1").is_none());
 }

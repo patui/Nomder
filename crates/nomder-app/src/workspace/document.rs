@@ -179,6 +179,9 @@ pub(crate) struct ReadingPosition {
     pub(crate) session: Option<nomder_core::session::Reading>,
     pub(crate) continuous: Option<nomder_core::continuous_bookmark::Bookmark>,
     pub(crate) resume_continuous: bool,
+    // The outline marker is bound to the same document revision and optional continuous epoch.
+    pub(crate) outline_heading: Option<(u64,Option<u64>,usize)>,
+    pub(crate) outline_follow: bool,
 }
 
 impl ReadingPosition {

@@ -325,7 +325,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         }
         builder.render_str_with_table_width(&style, d.preview_source(), body_width.map(|w| w as f32))
     };
-    if split && !windowed {
+    if (split || super::outline::shown(s)) && !windowed {
         scroll_sync::observe_blocks(&mut md, d);
     }
     let content = col()
@@ -334,7 +334,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         .pt(if split { 27. } else { 48. })
         .pb(35.)
         .child(md);
-    let content = if split {
+    let content = if split || super::outline::shown(s) {
         scroll_sync::observe_content(content, d)
     } else {
         content
@@ -351,6 +351,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_anchor()
         .fill(reading_bg)
         .child(content);
     let layout = if disk_hit.is_some() {

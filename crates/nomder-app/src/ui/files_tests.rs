@@ -127,8 +127,10 @@ fn keyboard_activation_uses_the_tab_opener_and_history_returns_to_the_same_files
     assert_eq!(active_path(&rt), Some(note.as_path()));
     let active = rt.state.active_id();
     let all_tabs = open_ids(&rt);
-    rt.click("mode-history");
-    settle(&mut rt);
+    assert!(rt.find("mode-history").is_none());
+    let (x,y)=rt.find(&format!("select-{}",active.unwrap())).unwrap();
+    rt.secondary_down(x,y);rt.secondary_up(x,y);settle(&mut rt);
+    rt.click("tab-local-history");settle(&mut rt);
     assert!(rt.state.history.workbench.open());
     rt.click("workspace-toggle");
     settle(&mut rt);

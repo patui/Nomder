@@ -3,7 +3,7 @@
 use super::theme::Palette;
 use crate::workspace::{Document, Mode, State, continuous_viewport::scroll_key};
 use nomder_core::{outline::Heading, semantic_windows::{HeadingRef, Outline}};
-use rune::{Chord, ChordKey, ChordMod, Color, El, ScrollSpec, Tx, col, el, text, tok};
+use rune::{Chord, ChordKey, ChordMod, Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, tok};
 use std::borrow::Cow;
 
 pub(crate) const OPEN: Chord = Chord::new(ChordKey::Char('o')).with(ChordMod::Primary);
@@ -34,7 +34,7 @@ pub(super) fn available(s: &State) -> bool {
     s.active_doc().is_some_and(|doc| rows(doc).epoch().is_some() || !doc.literal_page())
 }
 
-pub(super) fn shown(s: &State) -> bool {
+pub(crate) fn shown(s: &State) -> bool {
     s.outline && available(s) && s.active_doc().is_some_and(|doc| doc.mode.preview())
 }
 
@@ -75,6 +75,7 @@ pub(crate) fn focus(s: &mut State, tx: &mut Tx) {
     } else {
         Origin::Preview
     };
+    hold_visible_heading(s,tx);
     s.outline_nav.origin = Some((id, origin));
     s.outline = true;
     s.menu = false;
@@ -96,6 +97,7 @@ pub(super) fn toggle(s: &mut State, tx: &mut Tx) {
         return;
     }
     if shown(s) {
+        hold_visible_heading(s,tx);
         return_to_document(s, tx);
         s.outline = false;
     } else {
@@ -107,6 +109,27 @@ pub(crate) fn leave_focus(s: &mut State, tx: &mut Tx) -> bool {
     !blocked(s) && shown(s) && return_to_document(s, tx)
 }
 
+// Preserve a visible, revision-matched heading across width reflow. When
+// reading between headings, the viewport's native first-visible anchor owns
+// the position instead; never force a hidden chapter to the top.
+fn hold_visible_heading(s:&State,tx:&mut Tx){
+    let Some(doc)=s.active_doc().filter(|d| d.mode.preview()&&!super::preview::windowed(d))else{return};
+    // Full-preview geometry was not tracked while the outline was hidden.
+    if !shown(s)&&doc.mode!=Mode::Split{return}
+    let source=rows(doc);
+    if source.epoch().is_some(){return}
+    let Some((revision,epoch,index))=doc.reading_position.outline_heading else{return};
+    if revision!=doc.preview_revision||epoch.is_some()||index>=source.len(){return}
+    let Some(snapshot)=doc.reading_position.snapshot.as_ref().filter(|p|p.revision==revision)else{return};
+    let geometry=&doc.scroll_sync.preview;
+    let Some(origin)=geometry.content_y.get()else{return};
+    let Some(y)=geometry.block_y.borrow().get(&crate::workspace::BlockId::Heading(index)).copied()else{return};
+    let pos=snapshot.position;
+    let rel=y-origin-pos.offset[1];
+    if rel>=-1.&&rel<=pos.viewport[1]{
+        tx.keep_on_screen(format!("heading-{}-{index}",doc.id));
+    }
+}
 fn return_to_document(s: &mut State, tx: &mut Tx) -> bool {
     let Some(doc) = s.active_doc() else {
         return false;
@@ -131,6 +154,29 @@ fn return_to_document(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
+static OUTLINE_ICON: Icon = Icon {
+    name: "nomder-document-outline", view: 24.,
+    body: r#"<path d="M8 5h12M8 12h12M8 19h12M4 5h.01M4 12h.01M4 19h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+static COLLAPSE_ICON: Icon = Icon {
+    name: "nomder-document-outline-collapse", view: 24.,
+    body: r#"<path d="M6 12h13M10 8l-4 4 4 4M3 5v14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+pub(super) fn width(document_width: f32) -> f32 {
+    if document_width.is_finite() { (document_width * 0.24).clamp(100., 218.) } else { 218. }
+}
+pub(super) fn toggle_button(s: &State, p: &Palette, expanded: bool) -> El {
+    let theme = tok::theme(s.dark);
+    let label = if expanded { "Hide Outline" } else { "Show Outline" };
+    row().key("outline-direct").role("button").label(label).focusable(true)
+        .tab_always(true).press_on_return().keeps_text_selection().expanded(expanded)
+        .help(format!("{label} · {} to focus", shortcut_label()))
+        .w(23.).h(23.).items_center().justify_center().radius(5.)
+        .fill(p.sidebar).hover(theme.hover).press(theme.press).cursor(rune::Cursor::Pointer)
+        .child(icon(if expanded { &COLLAPSE_ICON } else { &OUTLINE_ICON }, 15.).color(p.chrome))
+        .disabled(!available(s)).on_press(toggle)
+}
+
 pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
     let theme = tok::theme(s.dark);
     let doc = s.active_doc().expect("outline requires an active tab");
@@ -139,9 +185,9 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
     let count = source.len();
     let epoch = source.epoch();
     let title = if doc.large.is_some() && epoch.is_none() {
-        "ON THIS PAGE"
+        "On this page"
     } else {
-        "CONTENTS"
+        "Outline"
     };
 
     let group = col()
@@ -155,7 +201,7 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
             .growth(rune::GrowthSpec::default())
             .virtual_rows(
                 count,
-                32.,
+                26.,
                 |_: &State, i| Cow::Owned(format!("outline-row-{i}")),
                 move |s: &State, i| {
                     let Some(doc) = s.active_doc().filter(|doc| doc.id == id) else {
@@ -168,7 +214,7 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
                     col().w_full().child(heading(doc, current, i, s.dark))
                 },
             )
-            .virtual_rows_version((epoch, doc.preview_revision))
+            .virtual_rows_version((epoch, doc.preview_revision, doc.reading_position.outline_heading))
     } else if count > 0 {
         group.children((0..count).map(|i| heading(doc, source, i, s.dark)))
     } else {
@@ -179,18 +225,14 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
         ))
     };
 
-    let width = if window_width.is_finite() {
-        (0.28 * window_width).clamp(140., 238.)
-    } else {
-        238.
-    };
+    let width = width(window_width);
     col()
         .key(format!("outline-panel-{id}"))
         .w(width)
         .h_full()
         .fill(p.sidebar)
-        .padding(12.)
-        .gap(8.)
+        .padding(6.)
+        .gap(5.)
         .on_focus_within_change(move |s: &mut State, inside, tx| {
             if inside && s.active_id() == Some(id) {
                 s.outline_nav.within = Some(id);
@@ -200,9 +242,9 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
             tx.live_only();
         })
         .child(
-            text(title)
-                .font(tok::type_::LABEL)
-                .color(theme.text_secondary),
+            row().w_full().h(25.).items_center()
+                .child(text(title).font(tok::type_::LABEL).color(theme.text_secondary).grow(1.))
+                .child(toggle_button(s, p, true)),
         )
         .child(
             col()
@@ -238,6 +280,14 @@ impl Rows<'_> {
         }
     }
 
+    fn at_byte(self,byte:u64)->Option<usize>{
+        let n=match self{
+            Self::Page(h)=>h.partition_point(|head|head.offset as u64<=byte),
+            Self::Whole{headings:Some(h),..}=>h.partition_point(|head|head.byte<=byte),
+            Self::Whole{headings:None,..}=>0,
+        };
+        (self.len()>0).then_some(n.saturating_sub(1))
+    }
     fn empty_label(self) -> &'static str {
         match self {
             Self::Whole { headings: None, .. } => "Document outline is unavailable for this file. Paged preview still has a page outline.",
@@ -258,6 +308,61 @@ fn rows(doc: &Document) -> Rows<'_> {
     Rows::Page(&doc.outline)
 }
 
+fn mark(doc:&mut Document,index:usize)->bool{
+    let source=rows(doc);
+    if index>=source.len(){return false}
+    let next=Some((doc.preview_revision,source.epoch(),index));
+    doc.reading_position.outline_follow=false;
+    if doc.reading_position.outline_heading==next{return false}
+    doc.reading_position.outline_heading=next;true
+}
+pub(crate) fn mark_byte(doc:&mut Document,byte:u64)->bool{
+    rows(doc).at_byte(byte).is_some_and(|i|mark(doc,i))
+}
+fn active_heading(doc:&Document,source:Rows<'_>)->Option<usize>{
+    doc.reading_position.outline_heading
+        .filter(|(revision,epoch,index)|*revision==doc.preview_revision&&*epoch==source.epoch()&&*index<source.len())
+        .map(|(_,_,index)|index)
+        .or_else(||{
+            let byte=if source.epoch().is_some(){
+                doc.reading_position.continuous.map(|b|b.byte())
+            }else{
+                doc.reading_position.snapshot.as_ref().filter(|p|p.revision==doc.preview_revision)
+                    .and_then(|p|p.anchor.as_ref()).and_then(|a|super::scroll_sync::block_byte(doc,a.key())).map(|b|b as u64)
+            };
+            byte.and_then(|byte|source.at_byte(byte))
+        })
+        .or_else(||(source.len()>0).then_some(0))
+}
+// Non-windowed rendered headings share the existing split-scroll geometry.
+// Observe only when Outline is visible rather than paying for the index on
+// every frame of ordinary focused reading.
+pub(super) fn observe_position(s:&mut State,id:u64,pos:rune::ScrollPos,tx:&mut Tx){
+    let visible=shown(s);
+    let direct=matches!(pos.source,rune::ScrollSource::Direct|rune::ScrollSource::Momentum);
+    let Some(doc)=s.active_doc_mut().filter(|d|d.id==id)else{tx.live_only();return};
+    if !visible{
+        if direct {doc.reading_position.outline_heading=None;}
+        tx.live_only();return
+    }
+    if super::preview::windowed(doc){
+        if direct&&pos.offset[1]<=0.5&&mark(doc,0){tx.local_only()}else{tx.live_only()}
+        return
+    }
+    if doc.large.as_ref().is_some_and(|r|r.continuous.is_some()){tx.live_only();return}
+    if !direct&&doc.reading_position.outline_heading.is_some(){tx.live_only();return}
+    use crate::workspace::BlockId;
+    let target={
+        let geometry=&doc.scroll_sync.preview;
+        geometry.content_y.get().and_then(|origin|{
+            geometry.block_y.borrow().iter().filter_map(|(id,y)|match id{
+                BlockId::Heading(index) if *y-origin<=pos.offset[1]+56.=>Some(*index),
+                _=>None,
+            }).max()
+        })
+    };
+    if target.is_some_and(|i|mark(doc,i)){tx.local_only()}else{tx.live_only()}
+}
 fn row_without_headings(key: String, label: &'static str, color: Color) -> El {
     el().key(key)
         .role("group")
@@ -279,10 +384,13 @@ fn heading(doc: &Document, source: Rows<'_>, index: usize, dark: bool) -> El {
     };
     let id = doc.id;
     let revision = doc.preview_revision;
-    el().w_full()
-        .px(8. + (level.saturating_sub(1).min(4) as f32) * 10.)
-        .py(6.)
-        .radius(5.)
+    let active=active_heading(doc,source)==Some(index);
+    let fg=if active { if dark { super::theme::rgb(174,198,246) } else { super::theme::rgb(43,83,155) } } else {theme.text};
+    let bg=if active { if dark { super::theme::rgb(46,56,72) } else { super::theme::rgb(230,236,248) } } else {Color::TRANSPARENT};
+    col().w_full().min_w(0.)
+        .pl(6. + (level.saturating_sub(1).min(4) as f32) * 10.).pr(5.)
+        .h(26.).justify_center()
+        .radius(4.).fill(bg).a11y_selected(active)
         .hover(theme.hover)
         .cursor(rune::Cursor::Pointer)
         .role("button")
@@ -294,14 +402,18 @@ fn heading(doc: &Document, source: Rows<'_>, index: usize, dark: bool) -> El {
         .child(
             text(title.to_owned())
                 .font(tok::type_::LABEL)
-                .color(theme.text),
+                .color(fg).truncate().w_full(),
         )
         .on_press(move |s: &mut State, tx: &mut Tx| {
             if let Some((epoch, byte)) = seek {
+                if let Some(d)=s.active_doc_mut().filter(|d|d.id==id&&d.preview_revision==revision&&rows(d).epoch()==Some(epoch)){
+                    mark(d,index);
+                }
                 s.activate_continuous_heading(id, epoch, byte, tx);
             } else if let Some(d) = s.active_doc_mut().filter(|d|
                 d.id == id && d.preview_revision == revision && rows(d).epoch().is_none()
             ) {
+                mark(d,index);
                 d.reading_position.cancel_continuous();
                 tx.scroll_into_view_in(format!("scroll-{id}"), format!("heading-{id}-{index}"));
             }

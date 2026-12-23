@@ -32,7 +32,16 @@ def rename(ui,name,target=None):
 def ids(ui):
     return {n['key'][len('history-item-'):] for n in ui.tree() if (n.get('key') or '').startswith('history-item-')}
 def history_rows(ui,nav,timeout=10):
-    tap(ui,nav);await_(lambda:visible(ui,'history-sidebar'),'no actual history route')
+    if nav=='tab-local-history':
+        if visible(ui,'mode-history'):tap(ui,'mode-history') # historical binary
+        else:
+            import re
+            active_ids={m.group(1) for n in ui.tree() if (m:=re.match(r"^(?:editor-scroll|scroll|continuous-scroll)-(\d+)(?:-\d+)?$",n.get("key") or ""))}
+            assert len(active_ids)==1,("active document not found",active_ids)
+            input_(ui,type='tap',button='secondary',key='select-'+next(iter(active_ids)))
+            tap(ui,'tab-local-history')
+    else:tap(ui,nav)
+    await_(lambda:visible(ui,'history-sidebar'),'no actual history route')
     # Explicit loaded/empty states avoid treating a still-loading timeline as empty.
     return await_(lambda: ('ready',ids(ui)) if ids(ui) or any(n.get('text')=='No matching versions' for n in ui.tree()) else None,'timeline never became ready',timeout)[1]
 def leave(ui):tap(ui,'history-back');await_(lambda:not visible(ui,'history-sidebar'),'return to editor failed')
@@ -47,7 +56,7 @@ def write_autosaved(ui,path,body):
     await_(lambda:path.read_bytes()==body.encode(),'autosave did not persist source')
 def main():
     q=argparse.ArgumentParser(description=__doc__);q.add_argument('--binary',required=True,type=P)
-    q.add_argument('--history-key',default='mode-history',help='actual History toolbar/rail key in the integrated App')
+    q.add_argument('--history-key',default='tab-local-history',help='actual History tab context command')
     q.add_argument('--evidence',type=P,required=True);args=q.parse_args()
     exe=args.binary.resolve();nav=args.history_key;events=[]
     with tempfile.TemporaryDirectory(prefix='nomder-real-history-rename-') as t:
