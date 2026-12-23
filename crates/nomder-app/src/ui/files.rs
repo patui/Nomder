@@ -38,7 +38,7 @@ fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El {
-    let current = if s.dark { super::theme::rgb(44, 61, 91) } else { super::theme::rgb(223, 234, 255) };
+    let current = if s.dark { super::theme::rgb(46, 56, 72) } else { super::theme::rgb(230, 236, 248) };
     let mut style = TreeStyle::from_kit(k).gap(4.).radius(4.).label(k.ty.ui,k.c.text_base,k.c.text_base);
     style.row_height = 24.;
     style.indent = 10.;
@@ -82,7 +82,7 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
             .child(create_button(s,k,"files-new-markdown","New Markdown file",&NEW_NOTE,false))
             .child(create_button(s,k,"files-new-folder","New folder",&NEW_FOLDER,true))
             .child(folder_menu(s,k,overlays)));
-    let frame = col().key("files-tree-frame").w_full().grow(1.).min_h(0.).radius(6.).border(1., k.c.border_base);
+    let frame = col().key("files-tree-frame").w_full().grow(1.).min_h(0.).radius(6.).border(1., p.divider);
     if s.folders.tree.is_empty() {
         pane = pane.child(frame.px(5.).py(5.).child(
             text(if s.folders.notice.is_some() { "" } else { "No folder open" })

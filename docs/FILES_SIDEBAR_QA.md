@@ -44,3 +44,11 @@ Actual 1440×900 screenshot geometry: sidebar [0,34,248,866], tab bar [249,34,11
 ## Multi-root, import and context validation (2026-12-23)
 
 Exact ordinary Linux Release ELF SHA-256 `8305f44b231fb2b63e6dfa337493366abeb8e74236e47024963286c4cdfa9cf7`. Workspace regression: 403 passed, 0 failed, 3 existing skips. Real native notification and watcher-disabled polling lanes both passed additive duplicate-safe roots, nested lazy expansion and restart restoration, external additions in both trees, import of a 75 KB UTF-8/BOM/CRLF document with exact source/destination hashes, collision and invalid UTF-8 protection with persistent partial-report UI, folder-specific native context creation, file rename, cancellable Trash confirmation, and project detach without touching source bytes or document tabs. The actual screenshot geometry retains the aligned Files/tab layout. No claim about physical GPU or Windows/macOS real devices.
+
+## Neutral workspace palette (2026-12-23)
+
+The titlebar, tab strip, Files and Outline share a neutral background instead of mixing subtly different white and cool-gray surfaces. Light: `#F7F7F7` chrome, `#FFFFFF` reading canvas, `#E6E6E6` separator/tree frame, `#E6ECF8` selected row. Dark: `#2A2B2D` chrome, `#1E1F22` reading canvas, `#38393B` separator and subdued dark-blue selection. The existing tree frame remains visible but understated.
+
+Real 1440×900 ordinary-app captures from baseline and candidate both include two project roots, a selected Markdown row and actual rendered technical content. `tests/verify-workspace-palette.py` checks actual frame colors (four solid samples), document bytes and tab identity. Candidate Linux Release ELF SHA-256 `c6bce743328b9b4022082b97cbcdc685380dec5c9779d7773a7b835deff1ab99`; all four captures and exact expected candidate background samples passed. This is visual/software-Vulkan correctness, not a physical display performance claim.
+
+Workspace regression: 403 passed, 0 failed, 3 existing skips; dark wide/narrow and 18 MiB continuous reading through Settings and History retained y=653.
