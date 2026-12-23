@@ -43,6 +43,7 @@ impl State {
             && !self.history.workbench.open()
             && !self.file_picker_is_open()
             && self.pending_close.is_none()
+            && !self.folders.trash_running
             && self.tab_rename.is_none()
             && self.history.naming.is_none()
             && self.viewing_image.is_none()

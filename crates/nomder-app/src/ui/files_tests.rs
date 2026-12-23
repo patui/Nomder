@@ -276,3 +276,104 @@ fn file_tree_context_targets_clicked_row_and_trash_requires_confirmation(){
     context(&mut rt,&root);rt.click("files-context-remove-root");settle(&mut rt);
     assert!(rt.state.folders.tree.is_empty()&&a.exists()&&f.0.join("Renamed.md").exists());
 }
+
+#[test]
+fn clean_open_file_can_move_to_trash_and_only_success_closes_the_tab(){
+    let f=Fixture::new();let a=f.file("Keep.md","# Keep");let b=f.file("Open.md","# Open");
+    let c=f.file("Unopened.md","# Unopened");
+    let mut rt=runtime(&[a.clone(),b.clone()]);settle(&mut rt);
+    rt.update(|s,tx|{s.set_workspace_visible(true);s.folders.begin(f.0.clone(),tx);});
+    until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
+    let root=rt.state.folders.tree.children(None).next().unwrap().to_owned();
+    let b_row=child(&rt,Some(&root),"Open.md").unwrap();
+    fn context(rt:&mut Runtime<State>,id:&str){
+        let (x,y)=rt.find(id).unwrap();rt.secondary_down(x,y);rt.secondary_up(x,y);settle(rt);
+        assert!(rt.state.folders.context.is_some());
+    }
+    let initial=open_ids(&rt);
+    context(&mut rt,&b_row);rt.click("files-context-trash");settle(&mut rt);
+    assert!(rt.state.folders.trash.is_some());
+    rt.click("files-trash-cancel");settle(&mut rt);
+    assert!(rt.take_trash_requests().is_empty());assert_eq!(open_ids(&rt),initial);
+    context(&mut rt,&b_row);rt.click("files-context-trash");settle(&mut rt);
+    rt.click("files-trash-apply");settle(&mut rt);
+    let req=rt.take_trash_requests().pop().expect("system trash request");
+    assert_eq!(req.paths,vec![b.clone()]);assert!(rt.state.folders.trash_running);
+    assert!(rt.find("files-trash-progress-dialog").is_some());
+    key(&mut rt,Key::Escape);settle(&mut rt);
+    assert!(rt.find("files-trash-progress-dialog").is_some()&&rt.state.folders.trash_running);
+    assert_eq!(open_ids(&rt),initial);
+    rt.update(|s,_|s.open(&[c.clone()]));assert_eq!(open_ids(&rt),initial);
+    assert!(rt.complete_trash(req.id,Err(rune::TrashError::Failed("denied".into()))));settle(&mut rt);
+    assert_eq!(open_ids(&rt),initial);assert!(b.exists());
+    context(&mut rt,&b_row);rt.click("files-context-trash");settle(&mut rt);
+    rt.click("files-trash-apply");settle(&mut rt);
+    let req=rt.take_trash_requests().pop().expect("system trash request");
+    // The headless Rune runtime does not touch disk: simulate the system moving
+    // only this fixture, then deliver its explicit successful receipt.
+    let held=f.0.join("trash-held.bin");
+    fs::rename(&b,&held).unwrap();
+    assert!(rt.complete_trash(req.id,Ok(())));settle(&mut rt);
+    assert!(!rt.state.folders.trash_running);
+    assert!(!rt.state.docs.iter().any(|d|d.path.as_ref()==Some(&b)));
+    assert!(rt.state.docs.iter().any(|d|d.path.as_ref()==Some(&a)));
+    assert_eq!(fs::read_to_string(held).unwrap(),"# Open");
+    assert!(!b.exists());assert_eq!(fs::read_to_string(a).unwrap(),"# Keep");
+    until(&mut rt,|rt|child(rt,Some(&root),"Open.md").is_none());
+}
+
+#[test]
+fn dirty_or_externally_changed_open_file_cannot_be_trashed(){
+    let f=Fixture::new();let a=f.file("Dirty.md","# Original");
+    let mut rt=runtime(&[a.clone()]);settle(&mut rt);
+    rt.update(|s,tx|{s.set_workspace_visible(true);s.folders.begin(f.0.clone(),tx);});until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
+    let root=rt.state.folders.tree.children(None).next().unwrap().to_owned();
+    let row=child(&rt,Some(&root),"Dirty.md").unwrap();
+    rt.click("mode-editor");settle(&mut rt);
+    rt.update(|s,_|{s.active_doc_mut().unwrap().editor_mut().insert(" Unsaved");});
+    settle(&mut rt);
+    let (x,y)=rt.find(&row).unwrap();rt.secondary_down(x,y);rt.secondary_up(x,y);settle(&mut rt);
+    rt.click("files-context-trash");settle(&mut rt);
+    assert!(rt.state.folders.trash.is_none());assert!(rt.take_trash_requests().is_empty());
+    assert!(rt.state.active_doc().unwrap().dirty());assert_eq!(fs::read_to_string(a).unwrap(),"# Original");
+}
+
+#[test]
+fn trash_folder_refuses_dirty_descendants_and_nested_workspace_roots(){
+    let f=Fixture::new();
+    let project=f.0.join("Project");let sub=project.join("Sub");
+    fs::create_dir_all(&sub).unwrap();
+    let a=sub.join("A.md");let b=sub.join("B.md");
+    fs::write(&a,"# A").unwrap();fs::write(&b,"# B").unwrap();
+    let mut rt=runtime(&[a.clone(),b.clone()]);settle(&mut rt);
+    rt.update(|s,tx|{s.set_workspace_visible(true);s.folders.begin(project.clone(),tx);});
+    until(&mut rt,|rt|child(rt,None,"Project").is_some());
+    let root=child(&rt,None,"Project").unwrap();
+    let row=child(&rt,Some(&root),"Sub").unwrap();
+    rt.click("mode-editor");settle(&mut rt);
+    rt.update(|s,_|{
+        let d=s.docs.iter_mut().find(|d|d.path.as_ref()==Some(&b)).unwrap();
+        d.editor_mut().insert(" Unsaved");
+    });settle(&mut rt);
+    let context=|rt:&mut Runtime<State>|{
+        let (x,y)=rt.find(&row).unwrap();rt.secondary_down(x,y);rt.secondary_up(x,y);settle(rt);
+        assert!(rt.state.folders.context.is_some());
+    };
+    context(&mut rt);rt.click("files-context-trash");settle(&mut rt);
+    assert!(rt.state.folders.trash.is_none());assert!(rt.take_trash_requests().is_empty());
+    key(&mut rt,Key::Escape);settle(&mut rt);
+    rt.update(|s,_|{
+        let d=s.docs.iter_mut().find(|d|d.path.as_ref()==Some(&b)).unwrap();
+        d.editor_mut().undo();assert!(!d.dirty());
+    });settle(&mut rt);
+    context(&mut rt);rt.click("files-context-trash");settle(&mut rt);
+    assert!(rt.state.folders.trash.is_some());rt.click("files-trash-cancel");settle(&mut rt);
+    assert!(rt.take_trash_requests().is_empty());
+    rt.update(|s,tx|s.folders.begin(sub.clone(),tx));
+    until(&mut rt,|rt|rt.state.folders.root_count()==2);
+    context(&mut rt);rt.click("files-context-trash");settle(&mut rt);
+    assert!(rt.state.folders.trash.is_none());assert!(rt.take_trash_requests().is_empty());
+    assert_eq!(fs::read_to_string(a).unwrap(),"# A");
+    assert_eq!(fs::read_to_string(b).unwrap(),"# B");
+    assert_eq!(rt.state.folders.root_count(),2);
+}

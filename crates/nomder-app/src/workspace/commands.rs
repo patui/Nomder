@@ -94,6 +94,7 @@ impl State {
     }
 
     pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
+        if self.folders.trash_running {return true;}
         self.persist_session();
         self.menu = false;
         self.recent_menu = false;

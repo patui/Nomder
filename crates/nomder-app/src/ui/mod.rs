@@ -197,11 +197,24 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     s.remote_images.borrow_mut().end();
+    // Treat the tabs and document as one surface, rather than drawing a
+    // freestanding vertical divider at the edge of the Files sidebar.
+    // Clip only the shallow tab bar: the scrolling document keeps its normal
+    // native viewport and does not require a whole-window rounded clip.
+    let workspace_radius = 12.;
+    let bar = if show_files {
+        let corners = [workspace_radius - 1., 0., 0., 0.];
+        bar.fill(reading_bg).corners(corners).clip_corners(corners)
+    } else { bar };
     let mut content = col().key("workspace-content")
         .grow(1.).h_full().min_w(0.).min_h(0.)
         .fill(reading_bg)
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
+    if show_files {
+        content = content.corners([workspace_radius, 0., 0., 0.])
+            .border_sides([1., 0., 0., 1.], divider).border_layout();
+    }
     if d.is_some_and(|d| d.large.is_some()) {
         if !continuous::active(s) {
             content = content.child(panels::large_reader(s));
@@ -299,10 +312,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut shell = row().key("workspace-shell").w_full().grow(1.).min_h(0.);
     if show_files {
         shell = shell.child(col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.)
-            .child(files::pane(s, &k, &p, &mut overlays)))
-            .child(el().w(1.).h_full().fill(divider));
+            .child(files::pane(s, &k, &p, &mut overlays)));
     }
-    let root = col().w_full().h_full().fill(reading_bg)
+    let root = col().w_full().h_full().fill(if show_files { p.top } else { reading_bg })
         .child(window::titlebar(s, cx, &p))
         .child(shell.child(content));
     let root = root.on_drop_files(|s: &mut State, files, tx| {

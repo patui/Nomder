@@ -202,6 +202,9 @@ fn init() -> State {
     s
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    // An in-flight filesystem move must finish before the editor or another
+    // application shortcut can act on the same path.
+    if s.folders.trash_running { return true; }
     // The modal owns the keyboard, not the document or application shortcuts.
     if s.insertion_dialog().is_some() || s.folders.create_dialog_open() || s.folders.trash.is_some() { return false; }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }

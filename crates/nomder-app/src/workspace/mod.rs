@@ -218,6 +218,7 @@ impl State {
     }
 
     pub(crate) fn open(&mut self, paths: &[PathBuf]) {
+        if self.folders.trash_running { return; }
         self.open_batch(paths, true);
     }
 
@@ -366,6 +367,34 @@ impl State {
             }
             self.persist_session();
         }
+    }
+
+    /// Complete a confirmed system Trash transaction without auto-saving or
+    /// discarding a changed editor. IDs *and* paths come from the pre-dispatch
+    /// snapshot; a replacement or newly opened document cannot be closed.
+    pub(crate) fn close_trashed_clean_tabs(&mut self, affected:&[(u64,PathBuf)]) -> bool {
+        let prior=self.active_id();
+        let mut closed=false;
+        let mut kept=false;
+        for i in (0..self.docs.len()).rev(){
+            let d=&self.docs[i];
+            if !affected.iter().any(|(id,path)| d.id==*id&&d.path.as_ref()==Some(path)){continue}
+            if d.dirty(){
+                // Defensive: the modal blocks normal input, but do not close
+                // or write anything if another source transaction changed it.
+                self.docs[i].disk_changed=true;
+                if self.autosave { let _=self.auto_commit(i); }
+                kept=true;
+                continue
+            }
+            self.remove_draft_at(i);
+            closed|=self.close_inner(i);
+        }
+        if closed {
+            if self.active_id()!=prior{self.hydrate_active();}
+            self.persist_session();
+        }
+        kept
     }
 
     fn close_inner(&mut self, i: usize) -> bool {

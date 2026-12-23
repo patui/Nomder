@@ -38,7 +38,7 @@ fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El {
-    let current = if s.dark { super::theme::rgb(46, 56, 72) } else { super::theme::rgb(230, 236, 248) };
+    let current = if s.dark { super::theme::rgb(52, 54, 57) } else { super::theme::rgb(233, 234, 235) };
     let mut style = TreeStyle::from_kit(k).gap(4.).radius(4.).label(k.ty.ui,k.c.text_base,k.c.text_base);
     style.row_height = 24.;
     style.indent = 10.;
@@ -82,7 +82,8 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
             .child(create_button(s,k,"files-new-markdown","New Markdown file",&NEW_NOTE,false))
             .child(create_button(s,k,"files-new-folder","New folder",&NEW_FOLDER,true))
             .child(folder_menu(s,k,overlays)));
-    let frame = col().key("files-tree-frame").w_full().grow(1.).min_h(0.).radius(6.).border(1., p.divider);
+    // Keep the virtual tree bounded, but do not draw a nested card around it.
+    let frame = col().key("files-tree-frame").w_full().grow(1.).min_h(0.);
     if s.folders.tree.is_empty() {
         pane = pane.child(frame.px(5.).py(5.).child(
             text(if s.folders.notice.is_some() { "" } else { "No folder open" })
@@ -104,8 +105,9 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
             .child(button("files-action-dismiss","×",s.dark,|s,_|s.folders.action_notice=None)));
     }
     if let Some(menu)=context_menu(s,k,overlays){pane=pane.child(menu);}
-    pane.child(el().h(1.).w_full().fill(p.divider))
-        .child(row().w_full().items_center().gap(3.)
+    // Whitespace separates the footer from the tree; only the main workspace
+    // boundary draws a divider.
+    pane.child(row().w_full().items_center().gap(3.)
             .child(icon(&glyphs::FOLDER_OPEN, 14.).color(k.c.icon_muted).a11y_hidden())
             .child(button("files-open-folder", "Add folder…", s.dark, open_folder)
                 .label("Add folder").help("Add a local project folder without moving files"))
@@ -117,11 +119,18 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
 
 #[derive(Clone,Copy)]
 enum Action{Open,Rename,NewNote,NewFolder,Import,CopyPath,Reveal,RemoveRoot,Trash}
+fn matches_trash(path:&std::path::Path, directory:bool, candidate:&std::path::Path)->bool{
+    if directory { candidate.starts_with(path) } else { candidate==path }
+}
+fn trash_has_unsaved_or_conflict(s:&State,id:&str)->bool{
+    let Some(node)=s.folders.tree.get(id)else{return true};
+    s.docs.iter().any(|d|d.path.as_ref().is_some_and(|p|matches_trash(&node.path,node.dir,p))
+        && (d.dirty()||d.disk_changed))
+}
 fn can_trash(s:&State,id:&str)->bool{
     let Some(node)=s.folders.tree.get(id)else{return false};
     !s.folders.is_root(id)&&!s.folders.trash_running&&!s.folders.create_dialog_open()&&
-        !s.folders.root_is_nested_under(&node.path)&&!s.docs.iter().filter_map(|d|d.path.as_ref()).any(|p|
-            if node.dir{p.starts_with(&node.path)}else{p==&node.path})
+        !s.folders.root_is_nested_under(&node.path)&&!trash_has_unsaved_or_conflict(s,id)
 }
 fn context_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->Option<El>{
     let (id,point)=s.folders.context.as_ref()?;
@@ -149,7 +158,7 @@ fn context_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->Option<El>{
         menu=menu.separator().item(action("files-context-remove-root","Remove from Workspace",Action::RemoveRoot).disabled(!s.folders.can_remove_root()));
     }else{
         let enabled=can_trash(s,id);
-        menu=menu.separator().item(action("files-context-trash",if enabled{"Move to Trash…"}else{"Move to Trash… (item in use)"},Action::Trash).disabled(!enabled));
+        menu=menu.separator().item(action("files-context-trash",if enabled{"Move to Trash…"}else if trash_has_unsaved_or_conflict(s,id){"Move to Trash… (unsaved changes or conflict)"}else{"Move to Trash… (item in use)"},Action::Trash).disabled(!enabled));
     }
     Some(menu.on_close(|s:&mut State|s.folders.context=None).build(k,overlays))
 }
@@ -179,19 +188,29 @@ fn perform_action(s:&mut State,id:&str,action:Action,tx:&mut Tx){
             Err(e)=>s.folders.action_notice=Some(e),
         },
         Action::Trash=>{
-            if !can_trash(s,id){s.folders.action_notice=Some("Close affected tabs or remove nested project roots first.".into());return}
+            if !can_trash(s,id){s.folders.action_notice=Some("Save unsaved changes or resolve file conflicts first; remove nested project roots from the workspace.".into());return}
             if let Err(e)=s.folders.prepare_trash(id){s.folders.action_notice=Some(e);}
         }
     }
 }
 
 pub(super) fn trash_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
+    if s.folders.trash_running {
+        Dialog::new("files-trash-progress","Moving to Trash…").width(380.).fit().open(true)
+            .click_outside(false).close_button(false).close_disabled(true).on_close(|_:&mut State|{})
+            .child(text("Waiting for the system Trash to finish.").font(k.ty.ui).w_full().wrap())
+            .build(k,overlays);
+        return;
+    }
     let Some(prompt)=s.folders.trash.as_ref()else{return};
     let explanation=if prompt.directory{"This folder and its contents will be moved to the system Trash."}else{"This file will be moved to the system Trash."};
+    let count=s.docs.iter().filter(|d|d.path.as_ref().is_some_and(|p|matches_trash(&prompt.path,prompt.directory,p))).count();
+    let closure=if count==0{String::new()}else{format!("{count} open tab{} will close only after the move succeeds.",if count==1{""}else{"s"})};
     Dialog::new("files-trash-confirm","Move to Trash?").width(420.).fit().body_padded(true).open(true).click_outside(false)
         .focus_return("workspace-files-tree").on_close_tx(|s:&mut State,_|s.folders.trash=None)
         .child(col().gap(8.).child(text(explanation).font(k.ty.ui).color(k.c.text_base).w_full().wrap())
-            .child(text(prompt.path.display().to_string()).font(k.ty.small).color(k.c.text_muted).w_full().wrap()))
+            .child(text(prompt.path.display().to_string()).font(k.ty.small).color(k.c.text_muted).w_full().wrap())
+            .child(text(closure).font(k.ty.small).color(k.c.text_base).w_full().wrap()))
         .footer(row().gap(7.)
             .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large)
                 .on_press(|s:&mut State|s.folders.trash=None).build(k).key("files-trash-cancel"))
@@ -201,13 +220,24 @@ pub(super) fn trash_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
 }
 fn confirm_trash(s:&mut State,tx:&mut Tx){
     if !s.folders.trash_node().is_some_and(|id|can_trash(s,id)){
-        s.folders.trash=None;s.folders.action_notice=Some("The selected item is in use. Close affected tabs first.".into());return
+        s.folders.trash=None;s.folders.action_notice=Some("Save or resolve changes in affected tabs before moving to Trash.".into());return
     }
+    let directory=s.folders.trash.as_ref().is_some_and(|p|p.directory);
     let (root,path)=match s.folders.verified_trash(){Ok(result)=>result,Err(e)=>{s.folders.action_notice=Some(e);return}};
+    let affected=s.docs.iter().filter_map(|d|d.path.as_ref().filter(|p|matches_trash(&path,directory,p))
+        .map(|p|(d.id,p.clone()))).collect::<Vec<_>>();
+    s.dismiss_source_insert();s.dismiss_slash();
     s.folders.trash_running=true;
     let destination=path.clone();
     if let Err(e)=tx.trash_paths([path],move|s:&mut State,result,tx|{
+        let success=result.is_ok();
         s.folders.finish_trash(&root,&destination,result.map_err(|e|e.to_string()),tx);
+        tx.cancel_quit();
+        if success{
+            let kept=s.close_trashed_clean_tabs(&affected);
+            if kept { s.folders.action_notice=Some("Moved to Trash; unsaved edits were kept as an open conflict.".into()); }
+            s.reveal_active_tab(tx);
+        }
     }){
         s.folders.trash_running=false;s.folders.action_notice=Some(e.to_string());
     }
