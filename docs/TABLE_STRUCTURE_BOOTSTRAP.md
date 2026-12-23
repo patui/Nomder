@@ -1,6 +1,6 @@
-# Experimental source table commands: preparing Rune
+# Native Source table commands: preparing Rune
 
-The `table-structure-edit` Cargo feature remains off by default. The normal
+The `table-structure-edit` Cargo feature is enabled by default after its Linux safety review. The normal
 Nomder bootstrap must nevertheless prepare and validate the same exact Rune
 source tree in both feature configurations. The feature flag controls the
 editor commands, not the dependency checkout's identity.
@@ -11,12 +11,14 @@ On Linux with the same pinned dependencies as ordinary Nomder development:
 
 ```sh
 bash bootstrap.sh --prepare-only
-cargo build --locked --release --bin nomder --features table-structure-edit
+cargo build --locked --release --bin nomder
+# Fallback build without the structural commands:
+cargo build --locked --release --bin nomder --no-default-features
 ```
 
 On Windows the equivalent preparation entry point is
 `./bootstrap.ps1 -PrepareOnly`; these instructions do not attest a Windows
-build. Omitting the feature leaves the existing native editor unchanged.
+build. Using `--no-default-features` leaves the existing native editor unchanged.
 
 The table patch applies **after** the existing `patches/rune.lock`.
 The base lock still contains the same 30 records and pinned upstream commit.
@@ -56,3 +58,15 @@ guard acceptance and refusal in the corresponding scratch checkouts.
 This only verifies source preparation. Plan safety, command focus,
 undo/redo, persistence and real software-GPU UI behavior still have separate
 tests, such as `tests/table-structure/verify-source-menu.py`.
+
+## Default-mode safety review (2026-12-23)
+
+The baseline ordinary Release showed a valid rendered table but no table-structure command. The default-feature candidate enabled the existing implementation only, without changing the Rune patch lock or save transaction. Real 1020px light and 580px dark replays verified row and column movement, one-step Undo/Redo, explicit cancel and exact BOM/CRLF Save. The narrow test now navigates physical source graphemes rather than visual wrapped rows: the original test selected a delimiter, correctly exposing a disabled row-move command, not an editor mutation failure.
+
+```sh
+python3 -B tests/table-structure/verify-default-safety.py /path/to/nomder --output new-safety-evidence
+```
+
+Actual Linux software-Vulkan safety scenarios verified same-size and late external replacements with manual Save refusal, ordinary autosave and hard-stop recovery, detached recovery after an external replacement before the autosave deadline, the original snapshot in Local History, Find/Outline after row movement, 512 KiB source command refusal and no editing controls on both large-file reader paths above 16 MiB. This is functional/safety acceptance, not specialized throughput or a physical GPU benchmark. Windows and other platforms remain separately tested.
+
+Exact ordinary candidate ELF `7667bb34bf4e97271c948fc87f48d732b4fae8768c6d1160cad577c9ec7d73ab`. Full Linux default workspace 415 passed / 0 failed / 3 existing skips; fallback `--no-default-features` 409 passed / 0 failed / 3 existing skips. A fallback regression initially saw an image gallery test click before the decoded geometry was committed; the test now waits for readiness and mounted image geometry, with no production image/cache changes. Both modes were rerun successfully. The native table tests additionally verify exact reversed selection on Undo, live IME and secondary-caret refusal. Real toolbar/Files/History whole and hunk restore/rename replays passed on the same product ELF.

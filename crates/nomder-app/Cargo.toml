@@ -6,8 +6,9 @@ rust-version.workspace = true
 description = "A native Markdown workspace"
 
 [features]
+default = ["table-structure-edit"]
 continuous-replay = []
-# Native table-source editing (opt-in until the later default-mode review).
+# Native table-source editing; --no-default-features keeps the fallback build.
 table-structure-edit = []
 
 [[example]]

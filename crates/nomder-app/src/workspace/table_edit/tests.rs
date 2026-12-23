@@ -179,3 +179,36 @@ fn every_enabled_table_menu_route_is_one_reversible_source_edit() {
         assert_eq!(rt.state.active_doc().unwrap().editor().text, expected, "{key} redo");
     }
 }
+
+#[test]
+fn table_actions_refuse_extra_carets_and_live_ime_without_rewriting_source() {
+    let f = Fixture::new();
+    let path = f.file("table-ime.md", TABLE);
+    let mut rt = runtime(&[path.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let original = TABLE.find("first").unwrap();
+    locate(&mut rt, original, original);
+    rt.update(|s, tx| {
+        let id = s.active_id().unwrap();
+        let edit = s.active_doc_mut().unwrap().editor_mut();
+        assert!(edit.add_caret(TABLE.find("second").unwrap()));
+        assert!(edit.has_extra_carets());
+        s.toggle_table_menu(id, tx);
+        assert!(s.table_menu().is_none());
+        let edit = s.active_doc_mut().unwrap().editor_mut();
+        assert_eq!(edit.text, TABLE);
+        assert!(edit.has_extra_carets());
+        edit.clear_extra_carets();
+        edit.set_caret(original);
+        edit.ime(&rune::Ime::Preedit("かな".into(), None, Vec::new()));
+        assert!(edit.is_composing());
+        s.toggle_table_menu(id, tx);
+        assert!(s.table_menu().is_none());
+        let edit = s.active_doc().unwrap().editor();
+        assert_eq!(edit.text, TABLE);
+        assert!(edit.is_composing());
+        assert!(!edit.has_history());
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), TABLE);
+}

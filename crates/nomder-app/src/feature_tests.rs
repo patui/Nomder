@@ -2190,9 +2190,16 @@ fn wait_for_preview_images(rt: &mut rune::Runtime<State>, count: usize) {
             })
             .count();
         if ready >= count {
-            return;
+            // Decode can complete on the worker after the final virtual frame
+            // in settle(). A ready handle is not yet a committed hit target.
+            // Commit again and prove the real decoded geometry before clicking.
+            settle(rt);
+            let mounted = rt.elements().into_iter()
+                .filter(|e| e.role == "image" && e.rect[2] > 16. && e.rect[3] > 16.)
+                .count();
+            if mounted >= count { return; }
         }
-        assert!(std::time::Instant::now() < deadline, "preview images did not decode");
+        assert!(std::time::Instant::now() < deadline, "preview images did not decode and mount");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
@@ -2204,6 +2211,7 @@ fn click_preview_image(rt: &mut rune::Runtime<State>, index: usize) {
         .filter(|e| e.role == "image")
         .collect();
     let image = images.get(index).expect("decoded preview image");
+    assert!(image.rect[2] > 16. && image.rect[3] > 16., "decoded image geometry is not yet a hit target: {:?}", image.rect);
     rt.pointer_down(image.rect[0] + 8., image.rect[1] + 8.);
     rt.pointer_up(image.rect[0] + 8., image.rect[1] + 8.);
     settle(rt);

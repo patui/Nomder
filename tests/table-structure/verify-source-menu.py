@@ -48,10 +48,14 @@ def shortcut(ui, name, **mods):
 
 def open_from_cell(ui, line):
     shortcut(ui, "Home", ctrl=True)
-    for _ in range(line):
-        shortcut(ui, "Down")
-    for _ in range(3):
-        shortcut(ui, "Right")
+    # Down moves a *visual* line, not a physical Markdown table row once the
+    # source pane is narrow enough to wrap its header. Traverse the actual
+    # text graphemes from the start instead (CRLF is one logical newline).
+    source = node(ui, "input")["text"].replace("\r\n", "\n")
+    offset = sum(len(part) + 1 for part in source.split("\n")[:line]) + 3
+    response = ui.rpc("input", {"events": [{"t": i * 0.001, "type": "key", "name": "Right"} for i in range(offset)],
+                                "awaitFrame": True, "timeout": 20}, timeout=26)
+    assert response.get("dispatched") and response.get("presented"), response
     shortcut(ui, "F10", shift=True)
 
 
@@ -96,7 +100,7 @@ def main():
             assert source_is(ui, BEFORE) and doc.read_bytes() == original
             result = "valid baseline display, structure command absent"
         else:
-            wait(lambda: node(ui, "table-move-row-down"), "no real table menu after Shift+F10")
+            wait(lambda: (n := node(ui, "table-move-row-down")) and not n.get("disabled"), "no enabled row-move command at the requested physical body row")
             event(ui, type="tap", key="table-move-row-down")
             wait(lambda: source_is(ui, AFTER_ROW), "native move did not mutate the raw editor")
             assert doc.read_bytes() == original, "structure action wrote the original file"
