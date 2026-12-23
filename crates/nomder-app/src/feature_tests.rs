@@ -2562,3 +2562,157 @@ fn runtime_lru_frees_an_old_pinned_reader_but_protects_redo_and_media() {
     assert_eq!(fs::read_to_string(reader).unwrap(), source);
     assert_eq!(fs::read_to_string(history).unwrap(), "# Original saved text");
 }
+
+/// Mounted preview block row that contains the preview viewport's top edge
+/// (or the first row starting below it when the top edge falls in a gap).
+fn top_reading_row(rt: &Runtime<State>) -> Option<String> {
+    let top = rt.elements().iter().find(|e| e.key.as_deref() == Some("scroll-1"))?.rect[1];
+    let mut rows: Vec<(String, f32, f32)> = rt
+        .elements()
+        .iter()
+        .filter_map(|e| {
+            let k = e.key.as_deref()?;
+            (k.starts_with("heading-1-") || k.starts_with("scroll-block-1-"))
+                .then(|| (k.to_owned(), e.rect[1], e.rect[3]))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    rows.iter()
+        .rev()
+        .find(|(_, y, h)| *y <= top + 1. && y + h > top + 1.)
+        .or_else(|| rows.iter().find(|(_, y, _)| *y >= top - 1.))
+        .map(|(k, _, _)| k.clone())
+}
+
+fn settle_reading(rt: &mut Runtime<State>) {
+    for _ in 0..4 {
+        settle(rt);
+    }
+}
+
+fn switch_mode_row(rt: &mut Runtime<State>, mode: &str) -> Option<String> {
+    rt.click(mode);
+    settle_reading(rt);
+    top_reading_row(rt)
+}
+
+fn find_matches(rt: &mut Runtime<State>, query: &str, next: usize) {
+    chord(rt, 'f', false);
+    key(rt, Key::Text(query.into()));
+    settle_reading(rt);
+    for _ in 0..next {
+        rt.click("next");
+        settle_reading(rt);
+    }
+}
+
+fn code_frame_height(rt: &Runtime<State>) -> Option<f32> {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("copy-frame-code-1-0"))
+        .map(|e| e.rect[3])
+}
+
+#[test]
+fn find_in_preview_keeps_the_reading_anchor_across_split_preview_switches() {
+    let f = Fixture::new();
+    let mut source = long_rich_fixture();
+    // Put a wrappable code fence right after the section Find lands on.
+    let marker = "## Section 210\n\n";
+    let at = source.find(marker).unwrap() + marker.len();
+    source.insert_str(at, &format!("```txt\n{}\n```\n\n", "wrap-me-long-token ".repeat(40)));
+    let path = f.file("long.md", &source);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    settle(&mut rt);
+    assert!(rt.find("vblocks").is_some());
+    find_matches(&mut rt, "Section 2", 12);
+    // Wrap the code block next to the match; the per-block state must survive the switches.
+    let plain_h = code_frame_height(&rt).expect("code fence next to the match is not mounted");
+    rt.update(|_, tx| tx.focus("wrap-code-1-0", true));
+    settle(&mut rt);
+    key(&mut rt, Key::Enter);
+    settle_reading(&mut rt);
+    let wrapped_h = code_frame_height(&rt);
+    assert!(wrapped_h.is_some_and(|h| h > plain_h + 15.), "wrap did not change the code block height");
+    // Split and Preview lay the wrapped block out at different widths, so remember each height.
+    let mut wrapped_heights: [Option<f32>; 2] = [wrapped_h, None];
+    let wrapped = top_reading_row(&rt);
+    assert!(wrapped.is_some());
+    let selection = rt.state.selection();
+    for mode in ["mode-split", "mode-preview", "mode-split", "mode-preview"] {
+        let row = switch_mode_row(&mut rt, mode);
+        assert_eq!(row, wrapped, "top block changed after {mode}");
+        let slot = &mut wrapped_heights[usize::from(rt.state.docs[1].mode == Mode::Split)];
+        let expected_h = *slot.get_or_insert_with(|| code_frame_height(&rt).expect("code frame"));
+        assert_eq!(code_frame_height(&rt), Some(expected_h), "wrapped code block lost its wrap after {mode}");
+        assert_eq!(rt.state.selection(), selection, "selection changed after {mode}");
+        assert_eq!(rt.state.docs[1].editor().text, source, "source changed after {mode}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), source);
+}
+
+#[test]
+fn find_in_split_keeps_the_reading_anchor_across_preview_split_switches() {
+    let f = Fixture::new();
+    let source = long_rich_fixture();
+    let mut rt = runtime(&[f.file("long.md", &source)]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    assert!(rt.find("vblocks").is_some());
+    find_matches(&mut rt, "Section 2", 6);
+    let found = top_reading_row(&rt);
+    assert!(found.is_some());
+    for mode in ["mode-preview", "mode-split", "mode-preview"] {
+        let row = switch_mode_row(&mut rt, mode);
+        assert_eq!(row, found, "top block changed after {mode}");
+    }
+    assert_eq!(rt.state.docs[1].editor().text, source);
+}
+
+#[test]
+fn find_at_document_boundaries_keeps_the_reading_anchor_across_mode_switches() {
+    let f = Fixture::new();
+    let source = long_rich_fixture();
+    // Tail match.
+    let mut rt = runtime(&[f.file("tail.md", &source)]);
+    settle(&mut rt);
+    find_matches(&mut rt, "OMEGA-UNIQUE", 1);
+    let tail = top_reading_row(&rt);
+    assert!(tail.is_some());
+    assert!(rt.find("md-mark-0").is_some());
+    for mode in ["mode-split", "mode-preview"] {
+        let row = switch_mode_row(&mut rt, mode);
+        assert_eq!(row, tail, "top block changed after tail {mode}");
+        assert!(rt.find("md-mark-0").is_some(), "tail match left the viewport after {mode}");
+    }
+    // First match at the very top stays at the top.
+    let mut rt = runtime(&[f.file("head.md", &source)]);
+    settle(&mut rt);
+    find_matches(&mut rt, "Section 000", 1);
+    assert_eq!(rt.scroll_offset_f64("scroll-1").unwrap().1, 0.);
+    for mode in ["mode-split", "mode-preview", "mode-split"] {
+        rt.click(mode);
+        settle_reading(&mut rt);
+        assert_eq!(rt.scroll_offset_f64("scroll-1").unwrap().1, 0., "top moved after {mode}");
+        expect_text(&rt, "Section 000");
+    }
+}
+
+#[test]
+fn wheel_scrolled_windowed_preview_keeps_the_reading_anchor_across_mode_switches() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("long.md", &long_rich_fixture())]);
+    settle(&mut rt);
+    let (x, y) = rt.find("scroll-1").unwrap();
+    for _ in 0..40 {
+        rt.wheel(x, y, -1000.);
+        settle(&mut rt);
+    }
+    settle_reading(&mut rt);
+    let before = top_reading_row(&rt);
+    assert!(before.as_deref().is_some_and(|k| k != "heading-1-0"));
+    for mode in ["mode-split", "mode-preview", "mode-split"] {
+        let row = switch_mode_row(&mut rt, mode);
+        assert_eq!(row, before, "top block changed after {mode}");
+    }
+}
