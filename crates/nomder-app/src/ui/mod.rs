@@ -379,7 +379,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let root = root.on_drop_files(|s: &mut State, files, tx| {
-        settings::open_files(s, files, tx);
+        if s.settings.is_open() {
+            settings::open_files(s, files, tx);
+        } else {
+            s.drop_files(files, tx);
+        }
     });
     #[cfg(any(target_os = "windows", test))]
     file_associations::dialog(s, &k, &mut overlays);

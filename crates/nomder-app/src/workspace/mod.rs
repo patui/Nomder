@@ -8,6 +8,7 @@ pub(crate) mod continuous_viewport;
 mod document;
 mod large_jobs;
 mod links;
+mod image_assets;
 mod file_watch;
 pub(crate) mod folder_tree;
 pub(crate) mod formatting;

@@ -28,6 +28,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 false
             }
         })
+        .on_input_paste(move |s: &mut State, content, tx| s.paste_image(id, content, tx))
         .on_input_press(|s: &mut State, _, _| {
             s.dismiss_slash();
             false
