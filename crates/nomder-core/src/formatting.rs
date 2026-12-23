@@ -1,5 +1,9 @@
 //! Explicit source-byte Markdown formatting. Never derive offsets from rendered text.
 pub mod insert;
+mod caret;
+pub use caret::plan_caret;
+mod list_enter;
+pub use list_enter::plan_list_enter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 

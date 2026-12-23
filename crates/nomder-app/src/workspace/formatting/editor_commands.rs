@@ -99,6 +99,27 @@ impl State {
         self.dispatch_editor_command(spec, Invocation::Slash(target, slot), tx);
     }
 
+    /// A contextual Enter command, not an unconditional replacement of the
+    /// native editor's Enter. The same Target and undo transaction apply.
+    pub(crate) fn run_list_enter(&mut self, expected: u64, tx: &mut Tx) -> bool {
+        if self.menu || self.recent_menu || self.tab_context.is_some() || self.formatting.menu.is_some() { return false; }
+        #[cfg(feature = "table-structure-edit")]
+        if self.table_menu().is_some() { return false; }
+        let Some(target) = self.format_target() else { return false; };
+        if target.id != expected || target.caret[0] != target.caret[1] { return false; }
+        let Some(doc) = self.active_doc() else { return false; };
+        let editor = doc.editor();
+        if doc.disk_changed || editor.is_secure() || editor.is_rich() { return false; }
+        let Some(patch) = formatting::plan_list_enter(&editor.text, target.caret[0]) else { return false; };
+        let new_len = editor.text.len() - patch.range.len() + patch.replacement.len() + usize::from(doc.bom) * 3;
+        if new_len as u64 > nomder_core::files::MAX_BYTES { return false; }
+        if let Some(budget) = editor.input_budget()
+            && budget.measure(&editor.text[..patch.range.start]) + budget.measure(&editor.text[patch.range.end..])
+                + budget.measure(&patch.replacement) > budget.max() { return false; }
+        self.apply_format_patch(target, patch, tx);
+        true
+    }
+
     fn dispatch_editor_command(&mut self, spec: Spec, invocation: Invocation, tx: &mut Tx) {
         // The slash token is a specialized proven selection, not a second
         // editor or writer. It must retain its existing exact replacement guard.

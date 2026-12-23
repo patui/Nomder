@@ -1,6 +1,6 @@
 //! Native Markdown source transactions for the format toolbar and Source shortcuts.
 use super::{Mode, State, selection::Selection};
-use nomder_core::formatting::{Action, Patch, Rejection, plan};
+use nomder_core::formatting::{Action, Patch, Rejection, plan, plan_caret};
 
 pub(crate) mod insert;
 pub(crate) mod slash;
@@ -95,7 +95,10 @@ impl State {
         {
             selection = word;
         }
-        let plan = match plan(&editor.text, selection, action) {
+        let proposal = if selection[0] == selection[1] {
+            plan_caret(&editor.text, selection[0], action)
+        } else { plan(&editor.text, selection, action) };
+        let plan = match proposal {
             Ok(Some(plan)) => plan,
             Ok(None) => {
                 self.formatting.notice = None;

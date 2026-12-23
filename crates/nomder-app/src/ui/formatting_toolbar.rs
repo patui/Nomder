@@ -24,6 +24,8 @@ pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> 
     }
     #[cfg(feature = "table-structure-edit")]
     if table::source_key(s, id, ev, tx) { return true; }
+    if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.logo
+        && s.run_list_enter(id, tx) { return true; }
     let Some(spec) = ev.edit_command().and_then(commands::shortcut) else { return false; };
     if s.active_doc().is_some_and(|d| d.editor().is_composing()) { return false; }
     s.run_editor_command(id, spec, tx);

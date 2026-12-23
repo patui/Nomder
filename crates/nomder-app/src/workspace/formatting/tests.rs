@@ -48,7 +48,7 @@ fn an_old_menu_cannot_modify_a_tab_after_switching_away_and_back() {
 }
 
 #[test]
-fn no_selection_only_expands_a_native_word_and_never_clears_secondary_carets() {
+fn no_selection_inserts_a_starter_or_expands_a_native_word_and_preserves_secondary_carets() {
     let fixture = Fixture::new();
     let source = fixture.file("words.md", "Alpha Bravo");
     let mut rt = runtime(&[source]);
@@ -58,7 +58,11 @@ fn no_selection_only_expands_a_native_word_and_never_clears_secondary_carets() {
     rt.update(|s, tx| {
         s.active_doc_mut().unwrap().editor_mut().set_caret(5);
         s.format_source(id, Action::Bold, tx);
-        assert_eq!(s.active_doc().unwrap().editor().text, "Alpha Bravo");
+        let editor=s.active_doc_mut().unwrap().editor_mut();
+        assert_eq!(editor.text, "Alpha**text** Bravo");
+        assert_eq!(&editor.text[editor.range().0..editor.range().1], "text");
+        editor.undo();
+        assert_eq!(editor.text,"Alpha Bravo");
         s.active_doc_mut().unwrap().editor_mut().set_caret(2);
         s.format_source(id, Action::Bold, tx);
         let editor = s.active_doc_mut().unwrap().editor_mut();
@@ -90,4 +94,27 @@ fn pure_preview_never_mounts_format_wrapper_or_hidden_toolbar() {
     settle(&mut rt);
     assert!(rt.find("format-document").is_none());
     assert!(rt.find("markdown-format-toolbar").is_none());
+}
+
+#[test]
+fn list_enter_is_one_undo_and_falls_back_for_ineligible_editor_contexts() {
+    let fixture=Fixture::new();
+    let source=fixture.file("list.md","- First\r\n- [x] Done");
+    let mut rt=runtime(&[source.clone()]);
+    rt.click("mode-editor");settle(&mut rt);
+    let id=rt.state.active_id().unwrap();
+    rt.update(|s,tx|{
+        let len=s.active_doc().unwrap().editor().text.len();
+        s.active_doc_mut().unwrap().editor_mut().set_caret(len);
+        assert!(s.run_list_enter(id,tx));
+        let editor=s.active_doc_mut().unwrap().editor_mut();
+        assert_eq!(editor.text,"- First\r\n- [x] Done\r\n- [ ] ");
+        editor.undo();assert_eq!(editor.text,"- First\r\n- [x] Done");
+        editor.set_selection(2,7);
+        assert!(!s.run_list_enter(id,tx));
+        let doc=s.active_doc_mut().unwrap();doc.editor_mut().set_caret(len);doc.disk_changed=true;
+        assert!(!s.run_list_enter(id,tx));
+        assert_eq!(s.active_doc().unwrap().editor().text,"- First\r\n- [x] Done");
+    });
+    assert_eq!(std::fs::read(source).unwrap(),b"- First\r\n- [x] Done");
 }
