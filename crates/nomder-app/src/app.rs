@@ -190,8 +190,15 @@ fn init() -> State {
     };
     if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
     (s.show_reading_workspace,s.show_edit_workspace)=s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
+    crate::app_log::app_log!(crate::app_log::Level::Info, "settings", "settings_loaded",
+        "autosave" => crate::app_log::Value::Flag(s.autosave),
+        "remote_images" => crate::app_log::Value::Flag(s.remote_images_enabled));
     s.load_drafts();
     s.restore_session();
+    crate::app_log::app_log!(crate::app_log::Level::Info, "session", "session_restored",
+        "tabs" => crate::app_log::Value::Count(s.docs.len() as u64),
+        "unavailable_tabs" => crate::app_log::Value::Count(s.unavailable_tabs.len() as u64),
+        "warning" => crate::app_log::Value::Flag(s.session_warning.is_some()));
     let paths: Vec<_> = std::env::args_os()
         .skip(1)
         .map(PathBuf::from)
@@ -290,6 +297,8 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             } else {
                 d.editor_mut().undo();
             }
+            crate::op_log::operation(crate::app_log::Level::Info, if ev.mods.shift { "redo" } else { "undo" },
+                &[("trigger", crate::app_log::Value::Code("shortcut")), ("mode", crate::app_log::Value::Code("preview"))]);
             d.refresh_markdown();
             let id = d.id;
             s.search_index = None;
@@ -305,8 +314,12 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 pub(crate) fn run() {
     crate::diagnostics::init();
+    crate::app_log::init();
+    crate::app_log::app_log!(crate::app_log::Level::Info, "app", "startup",
+        "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")));
     if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/nomder.png").as_slice()) {
         eprintln!("{e}");
+        crate::app_log::app_log!(crate::app_log::Level::Warn, "app", "app_icon_failed");
     }
     build().run();
 }
@@ -394,9 +407,12 @@ fn finish_window(s: &mut State, tx: &mut Tx) {
     s.history.shutdown();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);
+    crate::app_log::shutdown();
 }
 fn flush_window_geometry(s: &mut State, _: &mut Tx) {
     if let Err(err) = s.window_geometry.flush() {
         eprintln!("Could not save Nomder window geometry: {err}");
+        crate::app_log::app_log!(crate::app_log::Level::Warn, "settings", "window_geometry_save_failed",
+            "reason" => crate::app_log::Value::Code(crate::app_log::classify(&err)));
     }
 }

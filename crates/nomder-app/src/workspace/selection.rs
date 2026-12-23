@@ -67,6 +67,8 @@ impl State {
     pub(super) fn select_existing(&mut self, id: Option<u64>) {
         debug_assert!(id.is_none_or(|id| self.docs.iter().any(|d| d.id == id)));
         if self.selection.id != id {
+            crate::op_log::operation(crate::app_log::Level::Info, "tab_switch", &[
+                ("tabs", crate::app_log::Value::Count(self.docs.len() as u64))]);
             self.dismiss_source_insert();
             self.dismiss_slash();
             #[cfg(feature = "table-structure-edit")]

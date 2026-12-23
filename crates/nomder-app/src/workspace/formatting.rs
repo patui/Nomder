@@ -98,10 +98,15 @@ impl State {
         let proposal = if selection[0] == selection[1] {
             plan_caret(&editor.text, selection[0], action)
         } else { plan(&editor.text, selection, action) };
+        // selection may have been widened to the word around the caret.
+        let planner = if selection[0] == selection[1]
+            && matches!(action, Action::Bold | Action::Italic | Action::Strike | Action::Code)
+        { "plan_caret" } else { "plan" };
         let plan = match proposal {
             Ok(Some(plan)) => plan,
             Ok(None) => {
                 self.formatting.notice = None;
+                crate::op_log::planned(planner, "noop", None, None);
                 tx.focus("input", false);
                 return;
             }
@@ -111,22 +116,30 @@ impl State {
                     Rejection::Unsupported => "This selection cannot be formatted safely.",
                     Rejection::TooLarge => "Select a smaller range to format.",
                 };
+                let detail = crate::op_log::refusal_detail(&editor.text, selection, action, error);
                 self.formatting.notice = Some((expected, notice));
+                crate::op_log::planned(planner, "rejected", Some(crate::op_log::rejection_name(error)), Some(detail));
                 tx.focus("input", false);
                 return;
             }
         };
+        crate::op_log::planned(planner, "planned", None, None);
         self.apply_format_patch(target, plan, tx);
     }
 
     fn apply_format_patch(&mut self, target: Target, plan: Patch, tx: &mut Tx) {
+        let pending = crate::op_log::take_pending();
         let expected = target.id;
-        if self.format_target() != Some(target) { return; }
+        if self.format_target() != Some(target) {
+            if pending.is_some() { crate::op_log::planned("", "rejected", Some("stale_target"), Some("stale_target")); }
+            return;
+        }
         let doc = self.active_doc().expect("verified source");
         let editor = doc.editor();
         let new_len = editor.text.len() - plan.range.len() + plan.replacement.len() + usize::from(doc.bom) * 3;
         if new_len as u64 > nomder_core::files::MAX_BYTES {
             self.formatting.notice = Some((expected, "Formatting would exceed the document editing limit."));
+            if pending.is_some() { crate::op_log::planned("", "rejected", Some("too_large"), Some("document_limit")); }
             return;
         }
         if let Some(budget) = editor.input_budget()
@@ -136,6 +149,7 @@ impl State {
                 + budget.measure(&plan.replacement) > budget.max()
         {
             self.formatting.notice = Some((expected, "Formatting would exceed the editor's input limit."));
+            if pending.is_some() { crate::op_log::planned("", "rejected", Some("too_large"), Some("input_limit")); }
             return;
         }
         let editor = self.active_doc_mut().expect("same source").editor_mut();
@@ -152,6 +166,9 @@ impl State {
         if editor.content_revision() != prior {
             self.formatting.notice = None;
             self.note_source_change(expected, tx);
+            if pending.is_some() { crate::op_log::planned("", "applied", None, None); }
+        } else if pending.is_some() {
+            crate::op_log::planned("", "noop", Some("editor_selection_refused"), Some("editor_selection_refused"));
         }
         tx.focus("input", false);
     }

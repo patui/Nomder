@@ -188,6 +188,8 @@ impl State {
                 if error.protects_source() {
                     self.flag_save_conflict(i);
                 }
+                crate::app_log::app_log!(crate::app_log::Level::Warn, "files", if error.protects_source() { "save_conflict" } else { "save_failed" },
+                    "reason" => crate::app_log::Value::Code(crate::app_log::classify(&error.to_string())));
                 return Err(error.to_string());
             }
         };
@@ -202,6 +204,9 @@ impl State {
         d.autosave_due = None;
         d.autosave_note = None;
         d.disk_changed = false;
+        crate::app_log::app_log!(crate::app_log::Level::Info, "files", "save_ok",
+            "same_file" => crate::app_log::Value::Flag(same_file),
+            "bytes" => crate::app_log::Value::Count(len));
         self.remove_draft_at(i);
         self.image_handles.borrow_mut().clear();
         if !same_file {
@@ -259,6 +264,7 @@ impl State {
                 self.begin_conflict_copy(tx);
             } else {
                 let i = self.active_index().expect("active conflicted document");
+                crate::app_log::app_log!(crate::app_log::Level::Warn, "files", "save_blocked_by_conflict");
                 self.status = self.finish_manual_save(i, Err(super::conflict::PROTECTED_SOURCE.into()));
             }
             return;
@@ -327,7 +333,13 @@ impl State {
             self.status = READ_ONLY.into();
             return;
         }
+        let from = d.mode;
         d.sync_mode(mode);
+        if from != mode {
+            crate::op_log::operation(crate::app_log::Level::Info, "mode_switch", &[
+                ("from", crate::app_log::Value::Code(crate::op_log::mode_name(from))),
+                ("to", crate::app_log::Value::Code(crate::op_log::mode_name(mode)))]);
+        }
         self.search_index = None;
         if mode.editor() {
             tx.focus("input", false);

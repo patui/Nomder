@@ -188,6 +188,12 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
 pub(crate) const SEARCHING_DISK: &str = "Searching file source…";
 
 pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
+    let options = s.find_options();
+    crate::op_log::operation(crate::app_log::Level::Info, "find_step", &[
+        ("forward", crate::app_log::Value::Flag(forward)),
+        ("query_len", crate::app_log::Value::Count(s.query.text.chars().count() as u64)),
+        ("match_case", crate::app_log::Value::Flag(options.match_case)),
+        ("whole_word", crate::app_log::Value::Flag(options.whole_word))]);
     let q = s.query.text.clone();
     let options = s.find_options();
     if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut()) {
