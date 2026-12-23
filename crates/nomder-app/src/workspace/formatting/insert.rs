@@ -290,7 +290,7 @@ impl State {
                     Ok(relative) => local_file(d.path.as_deref(), &relative, kind).map(|()| relative),
                     Err(outside) => {
                         if outside_document_folder(base, &chosen) {
-                            match super::super::image_assets::planned_asset_destination(&chosen) {
+                            match super::super::image_assets::planned_asset_destination(base, &chosen) {
                                 Ok(shown) => {
                                     staged = Some(StagedImage { source: chosen.clone(), shown: shown.clone() });
                                     Ok(shown)

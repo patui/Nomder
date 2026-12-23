@@ -10,7 +10,6 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Extensions Nomder's local preview image resolver accepts.
@@ -89,36 +88,30 @@ pub(crate) fn image_markdown(relative: &str) -> String {
     }
 }
 
-/// `pasted-YYYYMMDD-HHMMSS` in UTC.
-pub(crate) fn pasted_stem(now: SystemTime) -> String {
-    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    // Civil-from-days (Howard Hinnant).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!(
-        "pasted-{y:04}{m:02}{d:02}-{:02}{:02}{:02}",
-        rem / 3600,
-        rem % 3600 / 60,
-        rem % 60
-    )
+/// First 8 lowercase hex characters of the SHA-256 of the image bytes.
+pub(crate) fn short_content_hash(bytes: &[u8]) -> String {
+    let hex = rune_sha::hex_lower_32(&rune_sha::sha256(bytes));
+    String::from_utf8_lossy(&hex[..8]).into_owned()
 }
 
-fn candidate(stem: &str, ext: &str, n: u32) -> String {
+/// `<stem>-<8hex>.<ext>`; on a rare hash-prefix collision `<stem>-<8hex>-n.<ext>`.
+fn candidate(stem: &str, hash: &str, ext: &str, n: u32) -> String {
     if n == 0 {
-        format!("{stem}.{ext}")
+        format!("{stem}-{hash}.{ext}")
     } else {
-        format!("{stem}-{n}.{ext}")
+        format!("{stem}-{hash}-{n}.{ext}")
     }
+}
+
+/// `true` when `path` is a regular file (not a symlink) whose bytes equal `bytes`.
+fn same_regular_file(path: &Path, bytes: &[u8]) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() != bytes.len() as u64 {
+        return false;
+    }
+    fs::read(path).is_ok_and(|existing| existing == bytes)
 }
 
 /// Ensure `<doc_dir>/assets` exists as a real directory inside the document folder.
@@ -153,11 +146,23 @@ fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Create `assets/<stem>[-n].<ext>` without overwriting; returns the file name used.
+/// Store `bytes` as `assets/<stem>-<8hex>[-n].<ext>` without overwriting; returns
+/// the file name used. An existing regular file with the same name and identical
+/// bytes is reused instead of writing a duplicate.
 fn store_new(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<String, String> {
+    let hash = short_content_hash(bytes);
     for n in 0..MAX_COLLISIONS {
-        let name = candidate(stem, ext, n);
-        match write_new(&dir.join(&name), bytes) {
+        let name = candidate(stem, &hash, ext, n);
+        let path = dir.join(&name);
+        if same_regular_file(&path, bytes) {
+            return Ok(name);
+        }
+        match write_new(&path, bytes) {
+            Err(e)
+                if e.kind() == io::ErrorKind::AlreadyExists && same_regular_file(&path, bytes) =>
+            {
+                return Ok(name);
+            }
             Ok(()) => return Ok(name),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Could not save {name} to assets: {e}")),
@@ -195,10 +200,34 @@ fn existing_asset(doc_dir: &Path, source: &Path) -> Option<String> {
     linked_image_in(doc_dir, &relative).map(|_| relative)
 }
 
+/// Name that `store_new` would use for `bytes` in `dir` (the `assets` folder),
+/// without writing anything.
+fn planned_name(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> String {
+    let hash = short_content_hash(bytes);
+    let usable_dir = fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_dir());
+    for n in 0..MAX_COLLISIONS {
+        let name = candidate(stem, &hash, ext, n);
+        if !usable_dir {
+            return name;
+        }
+        let path = dir.join(&name);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return name,
+            _ if same_regular_file(&path, bytes) => return name,
+            _ => continue,
+        }
+    }
+    candidate(stem, &hash, ext, 0)
+}
+
 /// Validate an external image chosen in Insert image and return the destination
-/// spelling to preview (`assets/<sanitized name>`). Nothing is written: the copy
-/// happens only when the user confirms Insert.
-pub(crate) fn planned_asset_destination(source: &Path) -> Result<String, &'static str> {
+/// spelling to preview (`assets/<sanitized stem>-<8hex>[-n].<ext>`, the name
+/// Insert will use). Nothing is written: the copy happens only when the user
+/// confirms Insert.
+pub(crate) fn planned_asset_destination(
+    doc_dir: &Path,
+    source: &Path,
+) -> Result<String, &'static str> {
     const UNSUPPORTED: &str =
         "Choose a supported image (png, jpg, jpeg, gif, webp or svg) up to 16 MiB.";
     if !is_image_path(source) {
@@ -216,7 +245,9 @@ pub(crate) fn planned_asset_destination(source: &Path) -> Result<String, &'stati
         Some((s, e)) if !s.is_empty() => (s, e.to_ascii_lowercase()),
         _ => (file_name, "png".to_owned()),
     };
-    let shown = format!("{ASSETS}/{}.{ext}", sanitize_stem(stem));
+    let bytes = fs::read(source).map_err(|_| "Could not read the chosen image.")?;
+    let name = planned_name(&doc_dir.join(ASSETS), &sanitize_stem(stem), &ext, &bytes);
+    let shown = format!("{ASSETS}/{name}");
     nomder_core::formatting::insert::Destination::parse(&shown)
         .ok()
         .and_then(|d| d.local().map(|_| shown.clone()))
@@ -245,12 +276,9 @@ pub(crate) fn store_dropped_image(doc_dir: &Path, source: &Path) -> Result<Strin
     Ok(format!("{ASSETS}/{name}"))
 }
 
-/// Save clipboard PNG bytes as `assets/pasted-<timestamp>[-n].png`.
-pub(crate) fn store_pasted_png(
-    doc_dir: &Path,
-    png: &[u8],
-    now: SystemTime,
-) -> Result<String, String> {
+/// Save clipboard PNG bytes as `assets/pasted-<8hex>[-n].png`. Pasting the same
+/// image again reuses the existing file.
+pub(crate) fn store_pasted_png(doc_dir: &Path, png: &[u8]) -> Result<String, String> {
     if png.len() as u64 > MAX_BYTES {
         return Err("The clipboard image is larger than 16 MiB.".into());
     }
@@ -258,7 +286,7 @@ pub(crate) fn store_pasted_png(
         return Err("The clipboard image is not a valid PNG.".into());
     }
     let dir = assets_dir(doc_dir)?;
-    let name = store_new(&dir, &pasted_stem(now), "png", png)?;
+    let name = store_new(&dir, "pasted", "png", png)?;
     Ok(format!("{ASSETS}/{name}"))
 }
 
@@ -396,7 +424,7 @@ impl State {
         match target(self) {
             Target::Refused(reason) => self.status = reason,
             Target::Ready { id, dir } => {
-                match store_pasted_png(&dir, image.png(), SystemTime::now()) {
+                match store_pasted_png(&dir, image.png()) {
                     Ok(relative) => {
                         let inserted = insert_links(self, id, &[image_markdown(&relative)], tx);
                         self.status = summary(usize::from(inserted), &[]);
@@ -455,41 +483,103 @@ mod tests {
         );
     }
 
-    #[test]
-    fn pasted_stem_formats_utc_timestamp() {
-        assert_eq!(pasted_stem(UNIX_EPOCH), "pasted-19700101-000000");
-        assert_eq!(
-            pasted_stem(UNIX_EPOCH + std::time::Duration::from_secs(1_798_000_000)),
-            {
-                // 2026-12-23 04:26:40 UTC
-                "pasted-20261223-042640".to_owned()
-            }
-        );
+    fn h(bytes: &[u8]) -> String {
+        short_content_hash(bytes)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
     }
 
     #[test]
-    fn dropped_images_are_copied_with_collision_suffixes() {
+    fn short_content_hash_is_first_eight_sha256_hex_chars() {
+        // SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+        assert_eq!(short_content_hash(b"abc"), "ba7816bf");
+        assert_eq!(short_content_hash(b""), "e3b0c442");
+    }
+
+    #[test]
+    fn dropped_images_get_content_hash_and_identical_bytes_are_reused() {
         let docs = Temp::new();
         let src = Temp::new();
         let a = src.0.join("Photo One.PNG");
         fs::write(&a, PNG).unwrap();
+        let expected = format!("assets/Photo One-{}.png", h(PNG));
+        assert_eq!(store_dropped_image(&docs.0, &a).unwrap(), expected);
+        assert_eq!(store_dropped_image(&docs.0, &a).unwrap(), expected);
+        assert_eq!(names(&docs.0.join("assets")), [format!("Photo One-{}.png", h(PNG))]);
+        assert_eq!(fs::read(docs.0.join(&expected)).unwrap(), PNG);
+    }
+
+    #[test]
+    fn same_named_images_with_different_content_get_distinct_hashed_names() {
+        let docs = Temp::new();
+        let a = Temp::new();
+        let b = Temp::new();
+        let pa = a.0.join("photo.png");
+        let pb = b.0.join("photo.png");
+        let (ba, bb) = (b"png-a".as_slice(), b"png-b".as_slice());
+        fs::write(&pa, ba).unwrap();
+        fs::write(&pb, bb).unwrap();
+        let na = format!("photo-{}.png", h(ba));
+        let nb = format!("photo-{}.png", h(bb));
+        assert_ne!(na, nb);
+        assert_eq!(store_dropped_image(&docs.0, &pa).unwrap(), format!("assets/{na}"));
+        assert_eq!(store_dropped_image(&docs.0, &pb).unwrap(), format!("assets/{nb}"));
+        let mut expected = vec![na.clone(), nb.clone()];
+        expected.sort();
+        assert_eq!(names(&docs.0.join("assets")), expected);
+        assert_eq!(fs::read(docs.0.join("assets").join(&na)).unwrap(), ba);
+        assert_eq!(fs::read(docs.0.join("assets").join(&nb)).unwrap(), bb);
+    }
+
+    #[test]
+    fn existing_hashed_name_with_different_bytes_falls_back_to_suffix() {
+        let docs = Temp::new();
+        let src = Temp::new();
+        let a = src.0.join("photo.png");
+        fs::write(&a, PNG).unwrap();
+        let dir = docs.0.join("assets");
+        fs::create_dir(&dir).unwrap();
+        let taken = format!("photo-{}.png", h(PNG));
+        fs::write(dir.join(&taken), b"other-bytes").unwrap();
         assert_eq!(
             store_dropped_image(&docs.0, &a).unwrap(),
-            "assets/Photo One.png"
+            format!("assets/photo-{}-1.png", h(PNG))
         );
+        assert_eq!(fs::read(dir.join(&taken)).unwrap(), b"other-bytes");
+        assert_eq!(fs::read(dir.join(format!("photo-{}-1.png", h(PNG)))).unwrap(), PNG);
+        // Repeating reuses the -1 file instead of adding -2.
         assert_eq!(
             store_dropped_image(&docs.0, &a).unwrap(),
-            "assets/Photo One-1.png"
+            format!("assets/photo-{}-1.png", h(PNG))
         );
+        assert_eq!(names(&dir).len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_at_hashed_name_is_not_reused_or_overwritten() {
+        let docs = Temp::new();
+        let src = Temp::new();
+        let a = src.0.join("photo.png");
+        fs::write(&a, PNG).unwrap();
+        let dir = docs.0.join("assets");
+        fs::create_dir(&dir).unwrap();
+        let target = src.0.join("elsewhere.png");
+        fs::write(&target, PNG).unwrap();
+        let link = dir.join(format!("photo-{}.png", h(PNG)));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
         assert_eq!(
             store_dropped_image(&docs.0, &a).unwrap(),
-            "assets/Photo One-2.png"
+            format!("assets/photo-{}-1.png", h(PNG))
         );
-        assert_eq!(
-            fs::read(docs.0.join("assets/Photo One-2.png")).unwrap(),
-            PNG
-        );
-        assert!(linked_image_in(&docs.0, "assets/Photo One-1.png").is_some());
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
     }
 
     #[test]
@@ -522,17 +612,34 @@ mod tests {
     }
 
     #[test]
-    fn pasted_png_uses_timestamp_and_collision_suffix() {
+    fn pasted_png_uses_content_hash_and_deduplicates() {
         let docs = Temp::new();
-        let now = UNIX_EPOCH + std::time::Duration::from_secs(1_798_000_000);
-        assert_eq!(
-            store_pasted_png(&docs.0, PNG, now).unwrap(),
-            "assets/pasted-20261223-042640.png"
-        );
-        assert_eq!(
-            store_pasted_png(&docs.0, PNG, now).unwrap(),
-            "assets/pasted-20261223-042640-1.png"
-        );
-        assert!(store_pasted_png(&docs.0, b"not png", now).is_err());
+        let expected = format!("assets/pasted-{}.png", h(PNG));
+        assert_eq!(store_pasted_png(&docs.0, PNG).unwrap(), expected);
+        assert_eq!(store_pasted_png(&docs.0, PNG).unwrap(), expected);
+        assert_eq!(names(&docs.0.join("assets")), [format!("pasted-{}.png", h(PNG))]);
+        assert!(store_pasted_png(&docs.0, b"not png").is_err());
+    }
+
+    #[test]
+    fn planned_destination_matches_stored_hashed_name() {
+        let docs = Temp::new();
+        let src = Temp::new();
+        let a = src.0.join("My Pic.png");
+        fs::write(&a, PNG).unwrap();
+        let planned = planned_asset_destination(&docs.0, &a).unwrap();
+        assert_eq!(planned, format!("assets/My Pic-{}.png", h(PNG)));
+        assert!(!docs.0.join("assets").exists(), "planning writes nothing");
+        assert_eq!(store_dropped_image(&docs.0, &a).unwrap(), planned);
+        // Already stored identical bytes: preview shows the reused file.
+        assert_eq!(planned_asset_destination(&docs.0, &a).unwrap(), planned);
+        // Simulated collision: preview shows the -1 fallback that Insert uses.
+        let b = src.0.join("Other.png");
+        let other = b"other-image".as_slice();
+        fs::write(&b, other).unwrap();
+        fs::write(docs.0.join(format!("assets/Other-{}.png", h(other))), b"zzz").unwrap();
+        let planned_b = planned_asset_destination(&docs.0, &b).unwrap();
+        assert_eq!(planned_b, format!("assets/Other-{}-1.png", h(other)));
+        assert_eq!(store_dropped_image(&docs.0, &b).unwrap(), planned_b);
     }
 }
