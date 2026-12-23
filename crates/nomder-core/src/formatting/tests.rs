@@ -98,3 +98,15 @@ fn neighboring_lazy_lines_and_deep_quote_markers_are_not_rewritten() {
     let deep = format!("{}end", "> ".repeat(20_000));
     assert_eq!(plan(&deep, [deep.len()-1; 2], Quote), Err(Rejection::Unsupported));
 }
+
+
+#[test]
+fn explicit_checked_task_preserves_markers_and_existing_state(){
+    assert_eq!(apply("Plain",0,5,TaskChecked).0,"- [x] Plain");
+    assert_eq!(apply("+ [ ] 中文",6,6,TaskChecked).0,"+ [x] 中文");
+    assert_eq!(apply("* Todo",3,3,TaskChecked).0,"* [x] Todo");
+    assert_eq!(plan("- [x] Done",[6,6],TaskChecked),Ok(None));
+    assert!(plan("```
+
+```",[4,4],TaskChecked).is_err());
+}

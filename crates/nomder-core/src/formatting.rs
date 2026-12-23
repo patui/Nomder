@@ -16,6 +16,7 @@ pub enum Action {
     Bullet,
     Number,
     Task,
+    TaskChecked,
     Quote,
 }
 
@@ -251,23 +252,24 @@ fn block(source: &str, selection: [usize; 2], raw: Range<usize>, action: Action)
     let is_same = |kind| match action {
         Action::Bullet => kind == Prefix::Bullet,
         Action::Number => kind == Prefix::Number,
-        Action::Task => kind == Prefix::Task,
+        Action::Task | Action::TaskChecked => kind == Prefix::Task,
         Action::Quote => kind == Prefix::Quote,
         _ => false,
     };
     if let Action::Heading(level) = action {
         if level > 6 || lines.len() != 1 || !(is_text(prefixes[0].2) || matches!(prefixes[0].2, Prefix::Heading(_))) { return Err(Unsupported); }
     } else if !prefixes.iter().all(|p| is_same(p.2))
-        && !prefixes.iter().all(|p| is_text(p.2) || (action == Action::Task && p.2 == Prefix::Bullet))
+        && !prefixes.iter().all(|p| is_text(p.2) || (matches!(action,Action::Task|Action::TaskChecked) && p.2 == Prefix::Bullet))
     {
         return Err(Unsupported);
     }
     if lines.len() > 1 && prefixes.iter().any(|p| p.2 == Prefix::Blank) { return Err(Unsupported); }
-    let remove = action != Action::Task && prefixes.iter().all(|p| is_same(p.2));
+    let remove = !matches!(action,Action::Task|Action::TaskChecked) && prefixes.iter().all(|p| is_same(p.2));
     if action == Action::Task && prefixes.iter().all(|p| p.2 == Prefix::Task) { return Ok(None); }
     // A following unselected line can turn into a CommonMark lazy continuation when we add
     // a quote/list marker. Keep this first slice conservative instead of changing its meaning.
     if !remove && !matches!(action, Action::Heading(_))
+        && !(action==Action::TaskChecked&&prefixes.iter().all(|p|p.2==Prefix::Task))
         && source[b..].strip_prefix("\r\n").or_else(|| source[b..].strip_prefix('\n'))
             .is_some_and(|rest| !rest.split('\n').next().unwrap_or("").trim().is_empty())
     {
@@ -286,6 +288,13 @@ fn block(source: &str, selection: [usize; 2], raw: Range<usize>, action: Action)
             Action::Number => format!("{}. ", i + 1),
             Action::Task if kind == Prefix::Bullet => format!("{}[ ] ", &line[indent..indent + old]),
             Action::Task => "- [ ] ".into(),
+            Action::TaskChecked if kind == Prefix::Bullet => format!("{}[x] ",&line[indent..indent+old]),
+            Action::TaskChecked if kind == Prefix::Task => {
+                // Keep the original bullet marker and change only the explicit check state.
+                let marker=&line[indent..indent+2];
+                format!("{marker}[x] ")
+            },
+            Action::TaskChecked => "- [x] ".into(),
             Action::Quote => "> ".into(),
             _ => unreachable!(),
         };

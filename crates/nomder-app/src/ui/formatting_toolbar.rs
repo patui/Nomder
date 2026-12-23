@@ -62,6 +62,13 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
     let wide = if cfg!(feature = "table-structure-edit") { 680. } else { 550. };
     let display_count = if usable >= wide { ACTIONS.len() } else if usable >= 330. { 2 } else { 0 };
     let wide_layout=display_count==ACTIONS.len();
+    let templates_layout=usable>=if cfg!(feature="table-structure-edit"){840.}else{720.};
+    let templates=[
+        ("format-code-block","Insert code block",nomder_core::formatting::insert::BlockTemplate::Code),
+        ("format-table","Insert table",nomder_core::formatting::insert::BlockTemplate::Table),
+        ("format-math","Insert math block",nomder_core::formatting::insert::BlockTemplate::Math),
+        ("format-mermaid","Insert Mermaid diagram",nomder_core::formatting::insert::BlockTemplate::Mermaid),
+    ];
     let visible = !s.formatting.hidden;
     let mut body = row().key("markdown-format-toolbar").role("toolbar").label("Markdown formatting")
         .w_full().min_w(0.).min_h(if visible { 37. } else { 30. }).px(8.).gap(3.).items_center()
@@ -105,6 +112,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
                 if let Some(target)=s.format_target(){s.insert_rule(target,tx);}
             }).preserve_focus_on_press(true));
             for a in ACTIONS.into_iter().skip(3).take(4){body=body.child(direct(a));}
+            if templates_layout{body=body.child(direct(("checked-task","Checked task","Checked task",Action::TaskChecked)));}
             body=body.child(separator(p));
             for (key,label,kind) in [
                 ("format-link","Insert link",nomder_core::formatting::insert::Kind::Link),
@@ -115,6 +123,12 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
                 }).preserve_focus_on_press(true));
             }
             body=body.child(direct(ACTIONS[7]));
+            if templates_layout{
+                for (i,(key,label,kind)) in templates.into_iter().enumerate(){
+                    if i==2{body=body.child(separator(p));}
+                    body=body.child(control(k,key,label,label,enabled,move|s,tx|{if let Some(target)=s.format_target(){s.insert_template(target,kind,tx);}}).preserve_focus_on_press(true));
+                }
+            }
             body=body.child(separator(p));
         }
         // Keep the accessible, keyboard-focusable command menu on all widths.
@@ -132,7 +146,13 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
                 menu=menu.item(item(target,key,label,action));
             }
         }
-        menu=insert::append(menu.separator(),target);
+        menu=insert::append(menu.separator(),target)
+            .item(item(target,"checked-task","Checked task",Action::TaskChecked));
+        for (key,label,kind) in templates{
+            menu=menu.item(MenuItem::new(label).key(format!("format-menu-{}",key.trim_start_matches("format-"))).on_select_tx(move|s:&mut State,tx|{
+                if let Some(target)=target{s.insert_template(target,kind,tx);}
+            }));
+        }
         body=body.child(menu.build(k,overlays));
     }
     #[cfg(feature = "table-structure-edit")]
@@ -179,7 +199,9 @@ fn control(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled:
         "Bold" => Some(&icons::BOLD), "Italic" => Some(&icons::ITALIC),
         "Strikethrough" => Some(&icons::STRIKE), "Inline code" => Some(&icons::CODE),
         "Bulleted list" => Some(&icons::BULLET), "Numbered list" => Some(&icons::NUMBER),
-        "Task" => Some(&icons::TASK), "Quote" => Some(&icons::QUOTE),
+        "Task" => Some(&icons::TASK), "Checked task"=>Some(&icons::CHECKED_TASK),"Quote" => Some(&icons::QUOTE),
+        "Insert code block"=>Some(&icons::CODE_BLOCK),"Insert table"=>Some(&icons::TABLE),
+        "Insert math block"=>Some(&icons::MATH),"Insert Mermaid diagram"=>Some(&icons::MERMAID),
         "Heading"=>Some(&icons::HEADING),"Insert horizontal rule"=>Some(&icons::RULE),
         "Insert link"=>Some(&icons::LINK),"Insert image"=>Some(&icons::IMAGE),
         "Hide formatting toolbar"=>Some(&icons::HIDE),"Show formatting toolbar"=>Some(&icons::SHOW),

@@ -87,3 +87,20 @@ fn bounds_are_checked_without_rewriting_the_document() {
     assert_eq!(rule(&oversized, [0, 0]), Err(Error::TooLarge));
     assert_eq!(reference("abc", [0, 3], Kind::Image, "one\ntwo", &dest), Err(Error::Label));
 }
+
+
+#[test]
+fn verified_block_templates_keep_neighbors_and_select_editable_placeholder(){
+    let source="First\r\n\r\nLast\r\n";
+    for (kind,marker) in [(BlockTemplate::Code,"code"),(BlockTemplate::Math,"x^2"),(BlockTemplate::Mermaid,"Start"),(BlockTemplate::Table,"Column 1")]{
+        let patch=template(source,[7,7],kind).unwrap();
+        let selection=patch.selection;
+        let after=apply(source,patch);
+        assert!(after.starts_with("First\r\n\r\n")&&after.ends_with("\r\n\r\nLast\r\n"),"{after:?}");
+        assert_eq!(&after[selection[0]..selection[1]],marker);
+        assert!(!after.replace("\r\n","").contains('\n'));
+        assert_eq!(template("```\n\n```",[4,4],kind),Err(Error::Context));
+        assert_eq!(template("ordinary",[2,2],kind),Err(Error::BlankLine));
+        assert!(template("",[0,0],kind).is_ok(),"{kind:?}");
+    }
+}

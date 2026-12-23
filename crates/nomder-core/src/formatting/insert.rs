@@ -1,6 +1,6 @@
 //! Bounded, explicit Markdown insertions. The planner performs no file or network I/O.
 use super::{Patch, boundary, escaped, intersects, line_end, line_start, options};
-use pulldown_cmark::{Event, LinkType, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag};
 use std::ops::Range;
 use url::Url;
 
@@ -181,6 +181,67 @@ pub fn reference(
     let right = left + label.len();
     let selection = if selection[0] > selection[1] { [right, left] } else { [left, right] };
     Ok(Patch { range, replacement, selection })
+}
+
+#[derive(Clone, Copy,Debug,PartialEq,Eq)]
+pub enum BlockTemplate{Code,Math,Mermaid,Table}
+
+fn blank_block_slot(source:&str,selection:[usize;2])->Result<(Range<usize>,&'static str,&'static str),Error>{
+    let at=selected(source,selection)?;
+    if !at.is_empty(){return Err(Error::BlankLine)}
+    let range=line_start(source,at.start)..line_end(source,at.end);
+    if range.end<at.end||range.len()>3||!source[range.clone()].bytes().all(|b|b==b' '){return Err(Error::BlankLine)}
+    if Parser::new_ext(source,options()).into_offset_iter().any(|(event,span)|
+        touches(&span,&at)&&matches!(event,
+            Event::Start(Tag::CodeBlock(_)|Tag::HtmlBlock|Tag::MetadataBlock(_)|Tag::Table(_)|Tag::List(_)
+                |Tag::BlockQuote(_)|Tag::FootnoteDefinition(_)|Tag::DefinitionList)
+            |Event::Html(_)|Event::DisplayMath(_)|Event::Rule)){
+        return Err(Error::Context)
+    }
+    let before=&source[..range.start];let tail=&source[range.end..];
+    let eol=if tail.starts_with("\r\n")||(tail.is_empty()&&before.ends_with("\r\n")){"\r\n"}else{"\n"};
+    let previous=before.strip_suffix('\n').map(|s|s.rsplit('\n').next().unwrap_or(""));
+    let leading=if previous.is_some_and(|p|!p.trim().is_empty()){eol}else{""};
+    Ok((range,eol,leading))
+}
+/// Insert a small top-level native Markdown template at a blank cursor line.
+/// Never rewrite existing blocks; verify the parser sees the intended node.
+pub fn template(source:&str,selection:[usize;2],kind:BlockTemplate)->Result<Patch,Error>{
+    use BlockTemplate::*;
+    let (range,eol,leading)=blank_block_slot(source,selection)?;
+    let (lines,marker,start_offset):(&[&str],&str,usize)=match kind{
+        Code=>(&["```text","code","```"],"code",0),
+        Math=>(&["$$","x^2","$$"],"x^2",0),
+        Mermaid=>(&["```mermaid","flowchart TD","  A[Start] --> B[End]","```"],"Start",0),
+        Table=>(&["| Column 1 | Column 2 |","| --- | --- |","| Value |  |"],"Column 1",0),
+    };
+    let body=lines.join(eol);
+    let replacement=format!("{leading}{body}{eol}");
+    let probe=candidate(source,&range,&replacement);
+    let start=range.start+leading.len();
+    let body_end=start+body.len();
+    let mut depth=0usize;
+    let mut confirmed=false;
+    for (event,span) in Parser::new_ext(&probe,options()).into_offset_iter(){
+        match event{
+            Event::Start(tag)=>{
+                let matches=match (&tag,kind){
+                    (Tag::CodeBlock(CodeBlockKind::Fenced(info)),Code)=>info.as_ref()=="text",
+                    (Tag::CodeBlock(CodeBlockKind::Fenced(info)),Mermaid)=>info.as_ref()=="mermaid",
+                    (Tag::Table(_),Table)=>true,
+                    _=>false,
+                };
+                if matches&&depth==0&&span.start==start&&span.end>=body_end&&span.end<=range.start+replacement.len()+eol.len(){confirmed=true;}
+                depth+=1;
+            },
+            Event::End(_)=>depth=depth.saturating_sub(1),
+            Event::DisplayMath(value) if kind==Math&&depth<=1&&span.start==start&&span.end>=body_end&&value.trim()=="x^2"=>confirmed=true,
+            _=>{}
+        }
+    }
+    if !confirmed{return Err(Error::Context)}
+    let at=start+body[start_offset..].find(marker).ok_or(Error::Context)?+start_offset;
+    Ok(Patch{range,replacement,selection:[at,at+marker.len()]})
 }
 
 pub fn rule(source: &str, selection: [usize; 2]) -> Result<Patch, Error> {

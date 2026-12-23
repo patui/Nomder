@@ -121,6 +121,19 @@ impl State {
         if restore { tx.focus("input", false); }
     }
 
+    pub(crate) fn insert_template(&mut self,target:Target,kind:insert::BlockTemplate,tx:&mut Tx){
+        self.formatting.menu=None;
+        if self.format_target()!=Some(target){return}
+        let doc=self.active_doc().expect("verified editor");
+        let editor=doc.editor();
+        if doc.disk_changed{self.formatting.notice=Some((target.id,"Resolve this document's disk change before inserting."));tx.focus("input",false);return}
+        if editor.is_secure()||editor.is_rich(){return}
+        match insert::template(&editor.text,target.caret,kind){
+            Ok(patch)=>self.apply_format_patch(target,patch,tx),
+            Err(error)=>self.insert_notice(target.id,error,tx),
+        }
+    }
+
     pub(crate) fn insert_rule(&mut self, target: Target, tx: &mut Tx) {
         self.formatting.menu = None;
         if self.format_target() != Some(target) { return; }

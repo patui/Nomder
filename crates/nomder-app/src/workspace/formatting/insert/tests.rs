@@ -131,3 +131,29 @@ fn wide_toolbar_direct_controls_use_same_verified_source_transactions() {
     assert_eq!(rt.state.active_doc().unwrap().editor().text,"Alpha\n\nBeta");
     assert_eq!(std::fs::read(path).unwrap(),b"Alpha\n\nBeta");
 }
+
+#[test]
+fn template_buttons_insert_native_undoable_source_without_saving() {
+    let fixture=Fixture::new();
+    let path=fixture.file("block-template.md","First\n\nLast\n");
+    let mut rt=crate::app::build().with_state(State::default())
+        .headless_runtime((1440.,900.),rune::Env::new(false,1.0));
+    rt.update(|s,_|s.open(&[path.clone()]));rt.frame(0.);
+    rt.click("mode-split");settle(&mut rt);
+    for (key,marker,needle) in [
+        ("format-code-block","code","```text"),
+        ("format-math","x^2","$$"),
+        ("format-mermaid","Start","flowchart TD"),
+        ("format-table","Column 1","| --- | --- |"),
+    ] {
+        rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_caret(6));
+        assert!(rt.find(key).is_some(),"missing {key}");
+        rt.click(key);settle(&mut rt);
+        let editor=rt.state.active_doc().unwrap().editor();
+        assert!(editor.text.contains(needle),"{}: {:?}",key,editor.text);
+        assert_eq!(editor.selected(),marker);
+        assert_eq!(std::fs::read(&path).unwrap(),b"First\n\nLast\n");
+        rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().undo());
+        assert_eq!(rt.state.active_doc().unwrap().editor().text,"First\n\nLast\n");
+    }
+}
