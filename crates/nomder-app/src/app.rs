@@ -187,6 +187,8 @@ fn init() -> State {
     s
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    // The modal owns the keyboard, not the document or application shortcuts.
+    if s.insertion_dialog().is_some() { return false; }
     if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
         return true;

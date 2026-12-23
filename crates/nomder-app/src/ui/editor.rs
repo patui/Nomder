@@ -18,8 +18,9 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         .on_edit_opt(move |s: &mut State| {
             s.docs.iter_mut().find(|d| d.id == id).and_then(|d| d.loaded_editor_mut())
         })
-        .on_key(|s: &mut State, ev, tx| {
-            if super::typography::keyboard(s, ev, tx) { return true; }
+        .on_key(move |s: &mut State, ev, tx| {
+            if s.slash_key(id, ev, tx) { return true; }
+            if super::typography::keyboard(s, ev, tx) || super::formatting_toolbar::source_key(s, id, ev, tx) { return true; }
             if ev.key == rune::Key::Tab && ev.mods.ctrl {
                 s.cycle_tab(ev.mods.shift, tx);
                 true
@@ -27,23 +28,20 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
                 false
             }
         })
+        .on_input_press(|s: &mut State, _, _| {
+            s.dismiss_slash();
+            false
+        })
+        .on_blur(|s: &mut State, _| s.dismiss_slash())
         .on_input_selection(move |s: &mut State, tx| {
+            s.dismiss_stale_slash();
             if s.docs.iter().any(|d| d.id == id && d.draft_key.is_some()) {
                 // A checkpointed draft has no stable filename in the tab session.
                 // Keep its caret current after movement even when the text is unchanged.
                 s.note_edit(id, tx);
             }
         })
-        .on_change(move |s: &mut State, tx| {
-            if let Some(d) = s.docs.iter_mut().find(|d| d.id == id) {
-                if let Some(delay) = d.edit_preview(std::time::Instant::now()) {
-                    tx.wake_after(delay);
-                } else {
-                    s.search_index = None;
-                }
-                s.note_edit(id, tx);
-            }
-        });
+        .on_change(move |s: &mut State, tx| s.note_slash_source_change(id, tx));
     if d.mode == Mode::Split || d.session_caret.is_some() || d.editor().text.len() <= 256 * 1024 {
         // A full source-layout snapshot is already used in split mode.
         // Do not add that per-frame work to ordinary editing of multi-MiB files.

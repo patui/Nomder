@@ -9,6 +9,9 @@ mod document;
 mod large_jobs;
 mod file_watch;
 pub(crate) mod folder_tree;
+pub(crate) mod formatting;
+#[cfg(feature = "table-structure-edit")]
+pub(crate) mod table_edit;
 mod pinned;
 mod preview_search;
 mod residency;
@@ -70,6 +73,9 @@ pub(crate) struct State {
     pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) outline: bool,
     pub(crate) folders: folder_tree::FolderTree,
+    pub(crate) formatting: formatting::Formatting,
+    #[cfg(feature = "table-structure-edit")]
+    pub(crate) table_edit: table_edit::TableEdit,
     pub(crate) outline_nav: crate::ui::outline::Navigation,
     pub(crate) menu: bool,
     pub(crate) open_picker_pending: bool,
@@ -131,6 +137,9 @@ impl Default for State {
             settings: Default::default(),
             outline: false,
             folders: Default::default(),
+            formatting: Default::default(),
+            #[cfg(feature = "table-structure-edit")]
+            table_edit: Default::default(),
             outline_nav: Default::default(),
             menu: false,
             open_picker_pending: false,

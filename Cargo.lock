@@ -563,6 +563,7 @@ name = "nomder-core"
 version = "0.2.23"
 dependencies = [
  "pulldown-cmark",
+ "url",
 ]
 
 [[package]]

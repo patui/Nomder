@@ -3,6 +3,7 @@ Requires the pinned Rune Git checkout. With --powershell also runs the same
 matrix under pwsh. Does not build Nomder or write to the supplied checkout.
 """
 import argparse
+from collections import Counter
 import hashlib
 import os
 from pathlib import Path
@@ -16,6 +17,12 @@ PIN, *ROWS = (ROOT / "patches/rune.lock").read_text().splitlines()
 FILES = [entry.split("\t") for entry in ROWS]
 BIDI_PATCH, BIDI, _, _ = FILES[0]
 assert len(FILES) >= 3
+TABLE_LOCK = ROOT / "patches/rune-table-structure.lock"
+TABLE_LAYER = {p: (before, after) for p, before, after in
+               (row.split("\t") for row in TABLE_LOCK.read_text().splitlines())}
+TABLE_PATCH = ROOT / "patches/rune-table-structure.patch"
+NEW_TABLE = {p for p, (before, _) in TABLE_LAYER.items() if before == "absent"}
+FINAL = {p: sha for _, p, _, sha in FILES} | {p: sha for p, (_, sha) in TABLE_LAYER.items()}
 
 
 def call(args, *, cwd, env=None, ok=True):
@@ -51,28 +58,35 @@ def suite(binary, seed, autocrlf):
 
         def state():
             sums = {(repo / path): hashlib.sha256((repo / path).read_bytes()).hexdigest()
-                    for _, path, _, _ in FILES}
+                    for path in FINAL if (repo / path).is_file()}
             return git("status", "--porcelain=v1", "--untracked-files=all"), sums
 
         def expect_preserved():
             before = state()
             _, err = bootstrap(ok=False)
             # PowerShell may wrap errors across differently sized native consoles.
-            assert "Unexpected Rune checkout" in err and "refusing to overwrite" in err, err
+            message = " ".join(line.partition("|")[2].strip() if "|" in line else line
+                               for line in err.splitlines())
+            assert "Unexpected Rune checkout" in message and "refusing to overwrite" in message, err
             assert state() == before
 
         def assert_complete():
             assert git("rev-parse", "HEAD") == PIN
-            for _, path, _base, patched in FILES:
+            for path, patched in FINAL.items():
                 assert git("hash-object", f"--path={path}", path) == patched
             assert git("status", "--porcelain=v1", "--untracked-files=all") == "\n".join(
-                sorted(f" M {path}" for _, path, _, _ in FILES)
+                sorted(f'{"??" if path in NEW_TABLE else " M"} {path}' for path in FINAL)
             )
+
+        def remove_overlay():
+            # Standalone old base patch tests must not leave the final overlay
+            # on a deliberately incomplete prerequisite.
+            git("apply", "--reverse", "--ignore-space-change", str(TABLE_PATCH))
 
         bootstrap()
         assert_complete()
         files = {path: ((repo / path).read_bytes(), (repo / path).stat().st_mtime_ns)
-                 for _, path, _, _ in FILES}
+                 for path in FINAL if (repo / path).is_file()}
         bootstrap()
         for path, (data, stamp) in files.items():
             assert (repo / path).read_bytes() == data
@@ -93,6 +107,7 @@ def suite(binary, seed, autocrlf):
         (repo/BIDI).write_bytes(files[BIDI][0])
 
         # A complete Bidi-only install upgrades without rewriting Bidi.
+        remove_overlay()
         find_paths = [path for patch, path, _, _ in FILES if patch != BIDI_PATCH]
         git("restore", "--", *find_paths)
         assert git("status", "--porcelain=v1", "--untracked-files=all") == f" M {BIDI}"
@@ -101,8 +116,12 @@ def suite(binary, seed, autocrlf):
         assert_complete()
         assert (repo/BIDI).stat().st_mtime_ns == stamp
 
-        # Mixed state inside one multi-file patch is not a known old release.
-        git("restore", "--", find_paths[0])
+        # Choose a genuine multi-file piece: the current Find piece at the
+        # head of find_paths is a singleton, so removing it is a legal upgrade.
+        remove_overlay()
+        path_counts = Counter(patch for patch, *_ in FILES)
+        partial = next(path for patch, path, _, _ in FILES if path_counts[patch] > 1)
+        git("restore", "--", partial)
         expect_preserved()
 
         # Released pin pristine again, including both needed patches.

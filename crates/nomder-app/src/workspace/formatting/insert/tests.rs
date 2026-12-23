@@ -1,0 +1,102 @@
+use super::*;
+use crate::menu_tests::{Fixture, runtime, settle};
+use rune::{FileDialogKind, Key};
+
+fn menu(rt: &mut rune::Runtime<State>, key: &str) {
+    rt.click("format-menu-trigger");
+    settle(rt);
+    assert!(rt.find(key).is_some(), "missing {key}");
+    rt.click(key);
+    settle(rt);
+}
+
+#[test]
+fn native_reference_dialog_cancel_one_undo_and_stale_tab_protection() {
+    let fixture = Fixture::new();
+    let original = fixture.file("insert-link.md", "First\r\n\r\nUnchanged");
+    let another = fixture.file("other.md", "Other");
+    let mut rt = runtime(&[another, original.clone()]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_selection(5, 0));
+    menu(&mut rt, "format-menu-insert-link");
+    assert!(rt.find("format-insert-dialog").is_some());
+    assert_eq!(rt.state.formatting.insert.label.text, "First");
+    rt.update(|s, _| s.active_doc_mut().unwrap().refresh_markdown());
+    assert!(rt.state.insertion_dialog().is_some(), "render-only publication should not discard a form");
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.find("format-insert-dialog").is_none());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "First\r\n\r\nUnchanged");
+    assert!(!rt.state.active_doc().unwrap().dirty());
+    assert_eq!(std::fs::read(&original).unwrap(), b"First\r\n\r\nUnchanged");
+
+    menu(&mut rt, "format-menu-insert-link");
+    rt.update(|s, _| s.formatting.insert.destination = TextEdit::new("javascript:open()"));
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(rt.find("format-insert-error").is_some());
+    assert!(!rt.state.active_doc().unwrap().dirty());
+    rt.update(|s, _| s.formatting.insert.destination = TextEdit::new("https://example.test/a?x=1&y=2"));
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    let expected = "[First](<https://example.test/a?x=1\\&y=2>)\r\n\r\nUnchanged";
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, expected);
+    assert_eq!(std::fs::read(&original).unwrap(), b"First\r\n\r\nUnchanged");
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "First\r\n\r\nUnchanged");
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().redo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, expected);
+
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(expected.len()));
+    menu(&mut rt, "format-menu-insert-image");
+    let serial = rt.state.insertion_dialog().unwrap().serial;
+    rt.update(|s, tx| {
+        let other = s.docs.iter().find(|d| d.id != id && d.path.is_some()).unwrap().id;
+        assert!(s.activate_tab(other));
+        assert!(s.activate_tab(id));
+        s.submit_insert(serial, tx);
+    });
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, expected);
+    assert!(rt.state.insertion_dialog().is_none());
+}
+
+#[test]
+fn native_picker_fills_only_and_rule_preserves_source() {
+    let fixture = Fixture::new();
+    let original = fixture.file("insert-local.md", "First\r\n\r\nUnchanged");
+    let svg = fixture.file("Local (one).svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#);
+    let mut rt = runtime(&[original.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(7));
+    menu(&mut rt, "format-menu-insert-image");
+    rt.click("format-insert-browse");
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
+    rt.resolve_file_dialog(Some(svg)).unwrap();
+    settle(&mut rt);
+    assert_eq!(rt.state.formatting.insert.destination.text, "Local (one).svg");
+    assert!(!rt.state.active_doc().unwrap().dirty(), "picker inserted before explicit consent");
+    rt.click("format-insert-cancel");
+    settle(&mut rt);
+    menu(&mut rt, "format-menu-insert-rule");
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "First\r\n\r\n---\r\n\r\nUnchanged");
+    assert_eq!(std::fs::read(&original).unwrap(), b"First\r\n\r\nUnchanged");
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "First\r\n\r\nUnchanged");
+}
+
+#[cfg(unix)]
+#[test]
+fn local_path_or_picker_does_not_accept_a_symlink_outside_the_document_folder() {
+    let owner = Fixture::new();
+    let outside = Fixture::new();
+    let note = owner.file("note.md", "");
+    let external = outside.file("external.svg", "<svg/>");
+    let picked = owner.0.join("redirect.svg");
+    std::os::unix::fs::symlink(external, &picked).unwrap();
+    assert!(picker_path(&owner.0, &picked).is_err());
+    assert!(local_file(Some(&note), "redirect.svg", Kind::Image).is_err());
+    assert!(local_file(Some(&note), "redirect.svg", Kind::Link).is_err());
+}

@@ -23,8 +23,11 @@ def prepare(folder, ok=True):
 def verify(rune, root):
     pin, *lines=(root/"patches/rune.lock").read_text().splitlines()
     assert git(rune,"rev-parse","HEAD").decode().strip()==pin
-    for line in lines:
-        _,file,_,want=line.split("\t")
+    base = {file: want for _, file, _, want in (line.split("\t") for line in lines)}
+    table = {file: (before, after) for file, before, after in (
+        line.split("\t") for line in (root/"patches/rune-table-structure.lock").read_text().splitlines()
+    )}
+    for file, want in (base | {file: pair[1] for file, pair in table.items()}).items():
         got=git(rune,"hash-object",f"--path={file}",file).decode().strip()
         assert got==want,(file,got,want)
 
@@ -48,6 +51,10 @@ def main():
         rune=box/"deps/rune"
         subprocess.run(["git","clone","-q","--shared",str(rune_src),str(rune)],check=True)
         def reset():
+            for line in (root/"patches/rune-table-structure.lock").read_text().splitlines():
+                file, before, _ = line.split("\t")
+                if before == "absent":
+                    (rune / file).unlink(missing_ok=True)
             git(rune,"checkout","--detach","--quiet",pin)
             git(rune,"reset","--hard","--quiet",pin)
             assert not git(rune,"status","--porcelain")

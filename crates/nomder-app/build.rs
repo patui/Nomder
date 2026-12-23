@@ -60,35 +60,72 @@ fn icon_resource(ico: &[u8]) -> io::Result<Vec<u8>> {
 
 // A direct Cargo build after a pull must not quietly compile the unpatched dependency.
 fn verify_rune_patch() {
-    use std::process::Command;
+    use std::{collections::{BTreeMap, BTreeSet}, path::Path, process::Command};
 
     const LOCK: &str = "../../patches/rune.lock";
+    const TABLE_LOCK: &str = "../../patches/rune-table-structure.lock";
+    const TABLE_PATCH: &str = "../../patches/rune-table-structure.patch";
+    const TABLE_NEW: &str = "crates/rune-markdown/src/blocks/table_source.rs";
     const RUNE: &str = "../../deps/rune";
     const HINT: &str = "Nomder's Rune patches are missing or different. Run bootstrap.ps1 -PrepareOnly or bash bootstrap.sh --prepare-only, then retry Cargo.";
     println!("cargo:rerun-if-changed={LOCK}");
+    println!("cargo:rerun-if-changed={TABLE_LOCK}");
+    println!("cargo:rerun-if-changed={TABLE_PATCH}");
     let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../patches/rune.lock"));
     let mut rows = lock.lines();
     let pin = rows.next().expect(HINT);
-    let git = |args: &[&str], expected: &str| {
-        Command::new("git")
-            .arg("-C")
-            .arg(RUNE)
-            .args(args)
-            .output()
-            .is_ok_and(|out| out.status.success() && std::str::from_utf8(&out.stdout).is_ok_and(|s| s.trim() == expected))
+    let git = |args: &[&str]| {
+        let output = Command::new("git").arg("-C").arg(RUNE).args(args).output().expect(HINT);
+        assert!(output.status.success(), "{HINT}");
+        String::from_utf8(output.stdout).expect(HINT)
     };
-    assert!(git(&["rev-parse", "HEAD"], pin), "{HINT}");
+    let is_hash = |value: &str| value.len() == 40
+        && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+    assert_eq!(git(&["rev-parse", "HEAD"]).trim(), pin, "{HINT}");
+    let mut blobs = BTreeMap::new();
     for row in rows {
-        let mut fields = row.split('\t');
-        let patch = fields.next().expect(HINT);
-        let source = fields.next().expect(HINT);
-        let _base = fields.next().expect(HINT);
-        let patched = fields.next().expect(HINT);
-        assert!(fields.next().is_none(), "{HINT}");
+        let fields: Vec<_> = row.split('\t').collect();
+        let [patch, source, _base, patched] = fields.as_slice() else { panic!("{HINT}") };
         println!("cargo:rerun-if-changed=../../patches/{patch}");
-        println!("cargo:rerun-if-changed={RUNE}/{source}");
-        assert!(git(&["hash-object", &format!("--path={source}"), source], patched), "{HINT}");
+        assert!(blobs.insert(*source, *patched).is_none(), "{HINT}");
     }
+    let table = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../patches/rune-table-structure.lock"));
+    let mut table_paths = BTreeSet::new();
+    for row in table.lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [source, before, after] = fields.as_slice() else { panic!("{HINT}") };
+        let (source, before, after) = (*source, *before, *after);
+        assert!(source.starts_with("crates/rune-") && source.ends_with(".rs")
+            && source.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_/.-".contains(&byte))
+            && source.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+            && is_hash(after) && table_paths.insert(source) && before != after, "{HINT}");
+        if source == TABLE_NEW {
+            assert_eq!(before, "absent", "{HINT}");
+            assert!(!blobs.contains_key(source), "{HINT}");
+            assert!(git(&["ls-tree", "HEAD", "--", source]).is_empty(), "{HINT}");
+            assert!(git(&["ls-files", "--stage", "--", source]).is_empty(), "{HINT}");
+        } else {
+            assert!(is_hash(before), "{HINT}");
+            if let Some(patched) = blobs.get(source) {
+                assert_eq!(*patched, before, "{HINT}");
+            } else {
+                assert_eq!(git(&["rev-parse", &format!("HEAD:{source}")]).trim(), before, "{HINT}");
+            }
+        }
+        blobs.insert(source, after);
+    }
+    assert!(table_paths.len() > 1 && table_paths.contains(TABLE_NEW), "{HINT}");
+    let mut expected = BTreeSet::new();
+    for (source, patched) in blobs {
+        println!("cargo:rerun-if-changed={RUNE}/{source}");
+        let metadata = fs::symlink_metadata(Path::new(RUNE).join(source)).expect(HINT);
+        assert!(metadata.is_file(), "{HINT}");
+        assert_eq!(git(&["hash-object", &format!("--path={source}"), source]).trim(), patched, "{HINT}");
+        expected.insert(format!("{} {source}", if source == TABLE_NEW { "??" } else { " M" }));
+    }
+    let status = git(&["status", "--porcelain=v1", "--untracked-files=all"]);
+    assert_eq!(status.lines().collect::<BTreeSet<_>>(),
+        expected.iter().map(String::as_str).collect::<BTreeSet<_>>(), "{HINT}");
 }
 
 // DWORD-aligned RESOURCEHEADER with numeric type/name and neutral language.

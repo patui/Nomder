@@ -112,6 +112,8 @@ impl State {
     /// App-owned Exit and titlebar Close both make the same decision immediately. Do
     /// not round-trip through host quit consent for an action we already handle here.
     pub(crate) fn request_exit(&mut self, tx: &mut Tx) {
+        self.dismiss_source_insert();
+        self.dismiss_slash();
         if !self.defer_exit_if_dirty() {
             tx.quit();
         }
@@ -313,6 +315,10 @@ impl State {
         );
     }
     pub(crate) fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
+        self.dismiss_source_insert();
+        self.dismiss_slash();
+        #[cfg(feature = "table-structure-edit")]
+        self.dismiss_table_edit();
         let Some(d) = self.active_doc_mut() else {
             return;
         };
@@ -327,6 +333,8 @@ impl State {
         }
     }
     pub(crate) fn request_close(&mut self, i: usize) {
+        self.dismiss_source_insert();
+        self.dismiss_slash();
         let Some(doc) = self.docs.get(i) else { return };
         if doc.dirty() && !(self.autosave && self.auto_commit(i)) {
             self.pending_close = Some(Close::Tab(self.docs[i].id));

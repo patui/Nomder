@@ -27,6 +27,70 @@ if [[ "$found" != "$rev" ]]; then
   status="$(rune status --porcelain=v1 --untracked-files=all)"
 fi
 
+# Table structure is a final overlay over the released Rune lock. Its one
+# new source is never staged by bootstrap and may be untracked only when exact.
+table_new_path="crates/rune-markdown/src/blocks/table_source.rs"
+table_paths=()
+table_before=()
+table_after=()
+table_seen_base=()
+table_count=0
+table_new_count=0
+table_present=0
+table_record=$'^([a-z0-9_/-]+[.]rs)\t(absent|[0-9a-f]{40})\t([0-9a-f]{40})$'
+
+table_blob() {
+  local path="$1" file="deps/rune/$1"
+  if [[ -L "$file" ]]; then refuse "non-regular table source $path"; fi
+  if [[ ! -e "$file" ]]; then
+    printf 'absent\n'
+  elif [[ -f "$file" ]]; then
+    rune hash-object --path="$path" "$path"
+  else
+    refuse "non-regular table source $path"
+  fi
+}
+
+table_index() {
+  table_idx=-1
+  local n
+  for ((n=0; n<table_count; n++)); do
+    if [[ "${table_paths[n]}" == "$1" ]]; then table_idx=$n; return; fi
+  done
+}
+
+while IFS= read -r line; do
+  line=${line%$'\r'}
+  [[ "$line" =~ $table_record ]] || refuse 'invalid table source lock entry'
+  path="${BASH_REMATCH[1]}" before="${BASH_REMATCH[2]}" after="${BASH_REMATCH[3]}"
+  [[ "$path" == crates/rune-*/src/* && "$before" != "$after" ]] || refuse 'invalid table source lock entry'
+  table_index "$path"
+  [[ "$table_idx" -eq -1 ]] || refuse 'duplicate table source lock entry'
+  if [[ "$before" == absent ]]; then
+    [[ "$path" == "$table_new_path" &&
+       -z "$(rune ls-tree HEAD -- "$path")" && -z "$(rune ls-files --stage -- "$path")" ]] ||
+      refuse "unexpected tracked or staged new table source $path"
+    if rune check-ignore -q -- "$path"; then
+      refuse "ignored new table source $path"
+    else
+      [[ "$?" -eq 1 ]] || refuse "could not check ignore status of $path"
+    fi
+    table_new_count=$((table_new_count + 1))
+  else
+    [[ "$path" != "$table_new_path" ]] || refuse 'invalid preimage for new table source'
+  fi
+  blob="$(table_blob "$path")"
+  if [[ "$blob" == "$after" ]]; then table_present=$((table_present + 1)); fi
+  table_paths+=("$path")
+  table_before+=("$before")
+  table_after+=("$after")
+  table_seen_base+=(0)
+  table_count=$((table_count + 1))
+done < patches/rune-table-structure.lock
+[[ "$table_new_count" -eq 1 && "$table_count" -gt 1 ]] || refuse 'incomplete table source lock'
+[[ "$table_present" -eq 0 || "$table_present" -eq "$table_count" ]] ||
+  refuse 'only part of the table overlay is applied'
+
 # The lock identifies every modified blob. Handle both initially clean Rune
 # and existing checkouts with the exact previously shipped patch blobs only.
 expected=""
@@ -45,6 +109,12 @@ entries=0
     [[ -n "$piece" && -n "$path" && "$base" =~ ^[0-9a-f]{40}$ && "$patched" =~ ^[0-9a-f]{40}$ ]] ||
       refuse 'invalid source lock entry'
     blob="$(rune hash-object --path="$path" "$path")"
+    table_index "$path"
+    if [[ "$table_idx" -ge 0 ]]; then
+      [[ "$patched" == "${table_before[table_idx]}" ]] || refuse "inconsistent table overlay base for $path"
+      table_seen_base[table_idx]=1
+      if [[ "$table_present" -eq "$table_count" ]]; then blob="$patched"; fi
+    fi
     if [[ "$piece" == rune-verified-preview-find.patch &&
           "$path" == crates/rune-kit-core/src/markdown/find.rs &&
           "$blob" == 0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6 && "$patched" == d352219da2e7f366c1b32e4647ce4a44bfc59f93 ]]; then
@@ -80,6 +150,27 @@ entries=0
   done
 } < patches/rune.lock
 [[ "$entries" -gt 0 ]] || refuse 'empty source lock'
+for ((i=0; i<table_count; i++)); do
+  if [[ "${table_seen_base[i]}" -eq 1 ]]; then continue; fi
+  path="${table_paths[i]}"
+  before="${table_before[i]}"
+  if [[ "$before" != absent ]]; then
+    [[ "$(rune rev-parse "HEAD:$path")" == "$before" ]] || refuse "inconsistent table overlay base for $path"
+  fi
+  blob="$(table_blob "$path")"
+  if [[ "$table_present" -eq "$table_count" ]]; then
+    if [[ "$before" == absent ]]; then
+      expected="${expected}?? $path"$'\n'
+    else
+      expected="${expected} M $path"$'\n'
+    fi
+  else
+    [[ "$blob" == "$before" ]] || refuse "modified table source $path"
+  fi
+done
+if [[ "$table_present" -eq "$table_count" && -n "$pending$upgrade$table_upgrade$static_window_upgrade" ]]; then
+  refuse 'table overlay with incomplete prerequisite patches'
+fi
 contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort)"
 [[ "$status" == "$contents" ]] || refuse 'unexpected staged, untracked or modified files'
 if [[ -n "$table_upgrade" ]] &&
@@ -109,10 +200,43 @@ if [[ "${#patches[@]}" -gt 0 ]]; then
   rune apply --check --ignore-space-change --whitespace=error "${patches[@]}"
   rune apply --ignore-space-change --whitespace=error "${patches[@]}"
 fi
+# Check the prerequisite before applying the overlay, then check the complete
+# final lock (including exact untracked content and the complete status set).
+if [[ "$table_present" -eq 0 ]]; then
+  for i in "${!targets[@]}"; do
+    path="${targets[$i]}"
+    [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" ]] ||
+      refuse "patch output did not match the lock for $path"
+  done
+  overlay="$PWD/patches/rune-table-structure.patch"
+  rune apply --check --ignore-space-change --whitespace=error "$overlay"
+  rune apply --ignore-space-change --whitespace=error "$overlay"
+fi
+
+expected=""
 for i in "${!targets[@]}"; do
   path="${targets[$i]}"
-  [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" ]] ||
+  want="${patched_blobs[$i]}"
+  table_index "$path"
+  if [[ "$table_idx" -ge 0 ]]; then want="${table_after[table_idx]}"; fi
+  [[ "$(rune hash-object --path="$path" "$path")" == "$want" ]] ||
     refuse "patch output did not match the lock for $path"
+  expected="${expected} M $path"$'\n'
 done
+for ((i=0; i<table_count; i++)); do
+  path="${table_paths[i]}"
+  [[ "$(table_blob "$path")" == "${table_after[i]}" ]] ||
+    refuse "table patch output did not match the lock for $path"
+  if [[ "${table_seen_base[i]}" -eq 0 ]]; then
+    if [[ "${table_before[i]}" == absent ]]; then
+      expected="${expected}?? $path"$'\n'
+    else
+      expected="${expected} M $path"$'\n'
+    fi
+  fi
+done
+contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort)"
+[[ "$(rune status --porcelain=v1 --untracked-files=all)" == "$contents" ]] ||
+  refuse 'table patch status did not match the lock'
 [[ "${1-}" != "--prepare-only" ]] || exit 0
 cargo build --locked --release

@@ -1,0 +1,229 @@
+//! Bounded, explicit Markdown insertions. The planner performs no file or network I/O.
+use super::{Patch, boundary, escaped, intersects, line_end, line_start, options};
+use pulldown_cmark::{Event, LinkType, Parser, Tag};
+use std::ops::Range;
+use url::Url;
+
+pub const MAX_COMMAND_SOURCE_BYTES: usize = 512 * 1024;
+const MAX_LABEL: usize = 1024;
+const MAX_DESTINATION: usize = 2048;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Link,
+    Image,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Context,
+    TooLarge,
+    Label,
+    Destination,
+    BlankLine,
+}
+
+/// Validated destination spelling. Local names use only document-relative,
+/// slash-separated paths and remain literal for Nomder's existing image resolver.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Destination {
+    value: String,
+    remote: bool,
+}
+
+impl Destination {
+    pub fn parse(input: &str) -> Result<Self, Error> {
+        if input.len() > MAX_DESTINATION || input.chars().any(disallowed_char) {
+            return Err(Error::Destination);
+        }
+        let value = input.trim();
+        if value.is_empty() || value.contains('\\') {
+            return Err(Error::Destination);
+        }
+        if let Some(tail) = value.strip_prefix("https://") {
+            let authority = tail.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.is_empty() || authority.contains('@') || value.chars().any(char::is_whitespace) {
+                return Err(Error::Destination);
+            }
+            let url = Url::parse(value).map_err(|_| Error::Destination)?;
+            if url.scheme() != "https" || url.host().is_none()
+                || !url.username().is_empty() || url.password().is_some()
+                || url.as_str().len() > MAX_DESTINATION
+            {
+                return Err(Error::Destination);
+            }
+            return Ok(Self { value: url.to_string(), remote: true });
+        }
+        // No on-demand commands, drive roots, network shares, URI schemes or
+        // paths that climb above the saved document's directory.
+        let portable = value.strip_prefix("./").unwrap_or(value);
+        if portable.contains([':', '?', '*', '<', '>', '"', '|'])
+            || portable.split('/').any(|p| p.is_empty() || matches!(p, "." | ".."))
+        {
+            return Err(Error::Destination);
+        }
+        Ok(Self { value: value.to_owned(), remote: false })
+    }
+
+    pub fn local(&self) -> Option<&str> {
+        (!self.remote).then_some(self.value.as_str())
+    }
+
+    pub fn as_str(&self) -> &str { &self.value }
+}
+
+fn disallowed_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+fn selected(source: &str, [a, b]: [usize; 2]) -> Result<Range<usize>, Error> {
+    if source.len() > MAX_COMMAND_SOURCE_BYTES {
+        return Err(Error::TooLarge);
+    }
+    if !boundary(source, a) || !boundary(source, b) {
+        return Err(Error::Context);
+    }
+    Ok(a.min(b)..a.max(b))
+}
+
+fn touches(span: &Range<usize>, range: &Range<usize>) -> bool {
+    if range.is_empty() {
+        // In particular EOF in an unclosed code or HTML block is still unsafe.
+        span.start <= range.start && range.start <= span.end
+    } else {
+        intersects(span, range)
+    }
+}
+
+/// Prove that the requested range denotes plain, same-line source or an
+/// otherwise clear empty line. Insertion may not overwrite any Markdown
+/// delimiters, existing link/image, selection inside code or inline HTML host.
+pub fn plain_selection(source: &str, selection: [usize; 2]) -> Result<Range<usize>, Error> {
+    let range = selected(source, selection)?;
+    let raw = &source[range.clone()];
+    if raw.len() > MAX_LABEL { return Err(Error::TooLarge); }
+    if raw.chars().any(disallowed_char) || escaped(source, range.start) {
+        return Err(Error::Context);
+    }
+    let start = line_start(source, range.start);
+    let end = line_end(source, range.end);
+    if end < range.end || source[start..end].contains('\n') {
+        return Err(Error::Context);
+    }
+    let blank = range.is_empty() && source[start..end].bytes().all(|b| b == b' ');
+    let mut covered = range.start;
+    let mut saw_text = false;
+    let mut host = None;
+    for (event, span) in Parser::new_ext(source, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Paragraph | Tag::Heading { .. }) if touches(&span, &range) => {
+                host = Some(span);
+            }
+            Event::InlineHtml(_) | Event::Html(_)
+                if touches(&span, &range) || host.as_ref().is_some_and(|r| intersects(r, &span)) =>
+            {
+                return Err(Error::Context);
+            }
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::Table(_) | Tag::FootnoteDefinition(_)
+                | Tag::Link { .. } | Tag::Image { .. } | Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+            | Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) | Event::Rule
+                if touches(&span, &range) => return Err(Error::Context),
+            Event::Text(_) if span.start <= covered && covered <= span.end && touches(&span, &range) => {
+                covered = span.end.max(covered);
+                saw_text = true;
+            }
+            _ => {}
+        }
+    }
+    if blank || (saw_text && covered >= range.end) { Ok(range) } else { Err(Error::Context) }
+}
+
+fn escape(raw: &str, must_escape: impl Fn(char) -> bool) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        if must_escape(c) { escaped.push('\\'); }
+        escaped.push(c);
+    }
+    escaped
+}
+
+pub fn reference(
+    source: &str,
+    selection: [usize; 2],
+    kind: Kind,
+    label: &str,
+    destination: &Destination,
+) -> Result<Patch, Error> {
+    let range = plain_selection(source, selection)?;
+    if label.len() > MAX_LABEL || label.chars().any(disallowed_char)
+        || (kind == Kind::Link && label.trim().is_empty())
+    {
+        return Err(Error::Label);
+    }
+    let label = escape(label, |c| c.is_ascii_punctuation());
+    let dest = escape(destination.as_str(), |c| matches!(c, '&' | '<' | '>' | '\\'));
+    let marker = if kind == Kind::Image { "!" } else { "" };
+    let replacement = format!("{marker}[{label}](<{dest}>)");
+    let probe = candidate(source, &range, &replacement);
+    let wanted = range.start..range.start + replacement.len();
+    let confirmed = Parser::new_ext(&probe, options()).into_offset_iter().any(|(event, span)| {
+        if span != wanted { return false; }
+        match (kind, event) {
+            (Kind::Link, Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, title, .. }))
+            | (Kind::Image, Event::Start(Tag::Image { link_type: LinkType::Inline, dest_url, title, .. })) => {
+                dest_url.as_ref() == destination.as_str() && title.is_empty()
+            }
+            _ => false,
+        }
+    });
+    if !confirmed { return Err(Error::Context); }
+    let left = range.start + marker.len() + 1;
+    let right = left + label.len();
+    let selection = if selection[0] > selection[1] { [right, left] } else { [left, right] };
+    Ok(Patch { range, replacement, selection })
+}
+
+pub fn rule(source: &str, selection: [usize; 2]) -> Result<Patch, Error> {
+    let at = selected(source, selection)?;
+    if !at.is_empty() { return Err(Error::BlankLine); }
+    let range = line_start(source, at.start)..line_end(source, at.end);
+    if range.end < at.end || range.len() > 3 || !source[range.clone()].bytes().all(|b| b == b' ') {
+        return Err(Error::BlankLine);
+    }
+    let protected = Parser::new_ext(source, options()).into_offset_iter().any(|(event, span)| {
+        touches(&span, &at) && matches!(event,
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::Table(_) | Tag::List(_)
+                | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_) | Tag::DefinitionList)
+            | Event::Html(_) | Event::DisplayMath(_) | Event::Rule)
+    });
+    if protected { return Err(Error::Context); }
+
+    let tail = &source[range.end..];
+    let before = &source[..range.start];
+    // Use the adjacent physical EOL. No existing EOL or surrounding bytes are rewritten.
+    let eol = if tail.starts_with("\r\n") || (tail.is_empty() && before.ends_with("\r\n")) { "\r\n" } else { "\n" };
+    let previous = before.strip_suffix('\n').map(|s| s.rsplit('\n').next().unwrap_or(""));
+    let next = tail.strip_prefix("\r\n").or_else(|| tail.strip_prefix('\n'));
+    let leading = if previous.is_some_and(|p| !p.trim().is_empty()) { eol } else { "" };
+    let trailing = if next.is_none_or(|s| !s.split('\n').next().unwrap_or("").trim().is_empty()) { eol } else { "" };
+    let replacement = format!("{leading}---{trailing}");
+    let probe = candidate(source, &range, &replacement);
+    let start = range.start + leading.len();
+    let mut depth = 0usize;
+    let confirmed = Parser::new_ext(&probe, options()).into_offset_iter().any(|(event, span)| match event {
+        Event::Start(_) => { depth += 1; false },
+        Event::End(_) => { depth = depth.saturating_sub(1); false },
+        Event::Rule => depth == 0 && span.start == start && probe[span].trim_end_matches(['\r', '\n']) == "---",
+        _ => false,
+    });
+    if !confirmed { return Err(Error::Context); }
+    let caret = start + 3 + eol.len();
+    Ok(Patch { range, replacement, selection: [caret; 2] })
+}
+
+fn candidate(source: &str, range: &Range<usize>, replacement: &str) -> String {
+    [&source[..range.start], replacement, &source[range.end..]].concat()
+}
+
+#[cfg(test)]
+mod tests;

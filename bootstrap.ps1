@@ -28,6 +28,48 @@ if ($found -cne $rev) {
     $status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
 }
 
+# Match the Bash overlay verifier: only this exact new untracked source is
+# allowed, and only alongside the complete overlay and prerequisite lock.
+$tableNewPath = 'crates/rune-markdown/src/blocks/table_source.rs'
+$tableOverlay = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::Ordinal)
+$tablePresent = 0
+$tableNewCount = 0
+function Get-TableBlob([string] $Path) {
+    $file = Get-Item -LiteralPath "deps/rune/$Path" -Force -ErrorAction SilentlyContinue
+    if ($null -eq $file) { return 'absent' }
+    if ($file -isnot [System.IO.FileInfo] -or ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Refuse-Rune "non-regular table source $Path"
+    }
+    Invoke-Git -C deps/rune hash-object "--path=$Path" $Path
+}
+foreach ($line in (Get-Content -LiteralPath 'patches/rune-table-structure.lock')) {
+    $fields = @($line -csplit "`t")
+    if ($fields.Count -ne 3 -or $fields[0] -cnotmatch '^crates/rune-[a-z0-9_/-]+/src/[a-z0-9_/-]+[.]rs$' -or
+        $fields[1] -cnotmatch '^(absent|[0-9a-f]{40})$' -or $fields[2] -cnotmatch '^[0-9a-f]{40}$' -or
+        $fields[1] -ceq $fields[2] -or $tableOverlay.ContainsKey($fields[0])) {
+        Refuse-Rune 'invalid or duplicate table source lock entry'
+    }
+    $path, $before, $after = $fields
+    if ($before -ceq 'absent') {
+        if ($path -cne $tableNewPath -or (Invoke-Git -C deps/rune ls-tree HEAD -- $path) -or
+            (Invoke-Git -C deps/rune ls-files --stage -- $path)) {
+            Refuse-Rune "unexpected tracked or staged new table source $path"
+        }
+        & git -C deps/rune check-ignore -q -- $path
+        if ($LASTEXITCODE -eq 0) { Refuse-Rune "ignored new table source $path" }
+        if ($LASTEXITCODE -ne 1) { Refuse-Rune "could not check ignore status of $path" }
+        $tableNewCount++
+    } elseif ($path -ceq $tableNewPath) {
+        Refuse-Rune 'invalid preimage for new table source'
+    }
+    $blob = Get-TableBlob $path
+    if ($blob -ceq $after) { $tablePresent++ }
+    $tableOverlay.Add($path, [pscustomobject]@{Before = $before; After = $after; Blob = $blob; InBase = $false})
+}
+if ($tableNewCount -ne 1 -or $tableOverlay.Count -lt 2) { Refuse-Rune 'incomplete table source lock' }
+$tableReady = $tablePresent -eq $tableOverlay.Count
+if ($tablePresent -ne 0 -and !$tableReady) { Refuse-Rune 'only part of the table overlay is applied' }
+
 # Verify the whole tree before modifying it. Each patch piece must be either
 # fully present or fully absent; only exact known previous blobs may upgrade.
 $expected = @()
@@ -44,6 +86,11 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
     }
     $piece, $path, $base, $patched = $fields
     $blob = Invoke-Git -C deps/rune hash-object "--path=$path" $path
+    if ($tableOverlay.ContainsKey($path)) {
+        if ($patched -cne $tableOverlay[$path].Before) { Refuse-Rune "inconsistent table overlay base for $path" }
+        $tableOverlay[$path].InBase = $true
+        if ($tableReady) { $blob = $patched }
+    }
     if ($blob -ceq $patched) {
         $expected += " M $path"
         $ready += $piece
@@ -73,6 +120,23 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
     }
     $pieces += [pscustomobject]@{Path = $path; Patched = $patched}
 }
+foreach ($path in $tableOverlay.Keys) {
+    $entry = $tableOverlay[$path]
+    if ($entry.InBase) { continue }
+    if ($entry.Before -cne 'absent' -and
+        (Invoke-Git -C deps/rune rev-parse "HEAD:$path") -cne $entry.Before) {
+        Refuse-Rune "inconsistent table overlay base for $path"
+    }
+    if ($tableReady) {
+        $expected += if ($entry.Before -ceq 'absent') { "?? $path" } else { " M $path" }
+    } elseif ($entry.Blob -cne $entry.Before) {
+        Refuse-Rune "modified table source $path"
+    }
+}
+if ($tableReady -and ($pending.Count -ne 0 -or $null -ne $upgrade -or
+    $null -ne $tableUpgrade -or $null -ne $staticWindowUpgrade)) {
+    Refuse-Rune 'table overlay with incomplete prerequisite patches'
+}
 if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
     Refuse-Rune 'unexpected staged, untracked or modified files'
 }
@@ -94,11 +158,37 @@ if ($patches.Count -gt 0) {
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @patches
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @patches
 }
+if (!$tableReady) {
+    foreach ($file in $pieces) {
+        $path = $file.Path
+        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched) {
+            Refuse-Rune "patch output did not match the lock for $path"
+        }
+    }
+    $overlay = Join-Path $PSScriptRoot 'patches/rune-table-structure.patch'
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $overlay
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $overlay
+}
+$expected = @()
 foreach ($file in $pieces) {
     $path = $file.Path
-    if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched) {
+    $want = $file.Patched
+    if ($tableOverlay.ContainsKey($path)) { $want = $tableOverlay[$path].After }
+    if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $want) {
         Refuse-Rune "patch output did not match the lock for $path"
     }
+    $expected += " M $path"
+}
+foreach ($path in $tableOverlay.Keys) {
+    $entry = $tableOverlay[$path]
+    if ((Get-TableBlob $path) -cne $entry.After) { Refuse-Rune "table patch output did not match the lock for $path" }
+    if (!$entry.InBase) {
+        $expected += if ($entry.Before -ceq 'absent') { "?? $path" } else { " M $path" }
+    }
+}
+$status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
+if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
+    Refuse-Rune 'table patch status did not match the lock'
 }
 
 if ($PrepareOnly) { return }

@@ -84,6 +84,10 @@ impl State {
         let source_focus=d.mode.editor();
         let offset=source_focus.then_some(d.scroll_sync.positions[0].offset);
         let is_large=!d.editable();
+        self.dismiss_source_insert();
+        self.dismiss_slash();
+        #[cfg(feature = "table-structure-edit")]
+        self.dismiss_table_edit();
         self.remember_continuous_route(tx);
         let binding=self.history.route(id,&path);
         let view=&mut self.history.workbench;

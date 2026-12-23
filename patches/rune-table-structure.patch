@@ -1,0 +1,293 @@
+diff --git a/crates/rune-kit-core/src/markdown.rs b/crates/rune-kit-core/src/markdown.rs
+index 89469af1aa3a2b68c401f8568ea7da417df2c353..e48d485f1d0fe4eadd8aba0f7b665972450dc5d4 100644
+--- a/crates/rune-kit-core/src/markdown.rs
++++ b/crates/rune-kit-core/src/markdown.rs
+@@ -111,6 +111,7 @@ pub use renderers::{
+ };
+ pub use style::{DEFAULT_DIAGRAM_MAX_ITEMS, DiagramPaint, MAX_DIAGRAM_ITEMS, MarkdownStyle};
+ pub use table::{Table, TablePlan, TableShrink};
++pub use rune_markdown::{Alignment as RawTableAlignment, RawTableCell, RawTableLimits, RawTableRow, RawTableSource};
+ pub use task::TaskActiveMark;
+ pub use text_links::TextLink;
+ pub use transform::{InputEdit, InputTransform, parse_with_transform};
+diff --git a/crates/rune-kit-core/src/markdown/parser.rs b/crates/rune-kit-core/src/markdown/parser.rs
+index 179286bb4aa20cc0b6cc26f31c77d7cea51e3bb6..7f3a2c09ab206ac7868f5ea16b79490650568471 100644
+--- a/crates/rune-kit-core/src/markdown/parser.rs
++++ b/crates/rune-kit-core/src/markdown/parser.rs
+@@ -41,6 +41,38 @@ pub(super) fn parser_ext(src: &str, opts: Options) -> Parser<'_> {
+     )
+ }
+ 
++/// Explicit edit proof, not a render/hover operation. Match the same math preparation and
++/// actual Kit document before lending any original raw cell ranges to a source editor.
++pub(super) fn source_table_at(
++    src: &str, at: usize, dialect: Dialect, limits: RawTableLimits, key: Option<StreamSourceKey>,
++) -> Option<RawTableSource> {
++    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
++    let (masked, _) = math::Math::prepare(src, opts, dialect.math_allow_suffix);
++    if masked.as_ref() != src {
++        // Text that transformed for Markdown math has no edit authorization in this version.
++        return None;
++    }
++    let proof = rune_markdown::root_table_source_at(
++        src, at, opts | Options::NO_TABLE_CELL_PADDING | Options::TABLES_INTERRUPT_PARAGRAPH,
++        PARSER_MAX_BLOCK_DEPTH, limits,
++    )?;
++    let agrees = |blocks: &[Block], starts: &[usize]| {
++        let Some(i) = starts.binary_search(&proof.header.line.start).ok() else { return false };
++        matches!(blocks.get(i), Some(Block::Table(table))
++            if table.align.len() == proof.alignment.len() && table.rows.len() == proof.rows.len())
++    };
++    let same_shape = if let Some((blocks, _, _, starts, _)) =
++        key.and_then(|key| super::cache::preview_cached_doc(src, key, dialect))
++    {
++        agrees(&blocks, &starts)
++    } else {
++        // No persistent second geometry/document identity for a command or a local candidate.
++        let (blocks, _, _, _, starts, _) = parse_doc_with(src, dialect);
++        agrees(&blocks, &starts)
++    };
++    same_shape.then_some(proof)
++}
++
+ /// True when a top-level table starting at `at` directly follows a non-blank line and its
+ /// delimiter row has not yet ended with `\n` or `\r`. While the delimiter line is still open at
+ /// EOF, appending text (for example `x` or an extra `|---`) can turn the table back into lines of
+diff --git a/crates/rune-kit-core/src/markdown/table/plan.rs b/crates/rune-kit-core/src/markdown/table/plan.rs
+index a305c01fb156cecad6ed0ab3a89a8866d3b6bb88..d8e7d585ee4faab5b5342cbeac7a0cc8fa798a33 100644
+--- a/crates/rune-kit-core/src/markdown/table/plan.rs
++++ b/crates/rune-kit-core/src/markdown/table/plan.rs
+@@ -49,6 +49,15 @@ fn rows<'a>(doc: &'a cache::Doc, meta: &'a cache::Meta, index: usize) -> Option<
+ }
+ 
+ impl Markdown {
++    /// Exact original physical ranges for an explicitly requested top-level table edit.
++    /// Fail closed when Kit and the original block pass disagree or preprocessing changes
++    /// original bytes. Call with the same dialect and a bounded live document only.
++    pub fn source_table_at(
++        src: &str, at: usize, dialect: Dialect, limits: RawTableLimits, key: Option<StreamSourceKey>,
++    ) -> Option<RawTableSource> {
++        super::super::parser::source_table_at(src, at, dialect, limits, key)
++    }
++
+     /// Locate the windowed body row containing an original source byte in a verified preview.
+     /// The stream key, dialect and top-level block start must belong to the currently rendered
+     /// revision. Returns `None` on a cache miss or for a header/non-virtual body; never reparses.
+diff --git a/crates/rune-kit-core/src/markdown/table/plan_tests.rs b/crates/rune-kit-core/src/markdown/table/plan_tests.rs
+index de0fcb417bf12d286020455c119d078cd848b65e..2aec698348395582f911cc14f03256d8b64183fe 100644
+--- a/crates/rune-kit-core/src/markdown/table/plan_tests.rs
++++ b/crates/rune-kit-core/src/markdown/table/plan_tests.rs
+@@ -459,3 +459,32 @@ fn large_table_samples_boundedly_and_catches_deep_wide_cell_while_small_tables_s
+         row85.rect[3],
+     );
+ }
++
++#[test]
++fn editing_proof_requires_a_real_kit_table_and_preserves_the_physical_cells() {
++    use crate::markdown::{Dialect, RawTableLimits, RawTableAlignment, StreamSourceKey};
++    let limits = RawTableLimits { bytes: 1024, rows: 12, columns: 12, cells: 100 };
++    let dialect = Dialect::new().html_as_text(true).autolink_code(true);
++    let source = "Paragraph before the header.\n  | A | B |\r\n  | :--- | ---: |\r\n  | one | `a\\|b` | hidden |\r\n";
++    let start = source.find("  | A").unwrap();
++    let cold_key = StreamSourceKey::new(84, 1, source.len());
++    let proof = Markdown::source_table_at(source, start + 4, dialect, limits, Some(cold_key))
++        .expect("Kit and the raw lexer see the same physical table");
++    assert_eq!(proof.header.line.start, start);
++    assert_eq!(proof.alignment, [RawTableAlignment::Left, RawTableAlignment::Right]);
++    assert_eq!(proof.rows[0].cells.len(), 3, "the third authored cell cannot disappear");
++    assert_eq!(&source[proof.rows[0].cells[1].trimmed.clone()], "`a\\|b`");
++    for source in ["```md\n| table |\n| --- |\n```\n", "> | table |\n> | --- |\n", "- | table |\n  | --- |\n"] {
++        let at = source.find("table").unwrap();
++        assert!(Markdown::source_table_at(source, at, dialect, limits, None).is_none());
++    }
++}
++
++#[cfg(feature = "math")]
++#[test]
++fn a_table_shaped_string_inside_masked_math_has_no_write_proof() {
++    use crate::markdown::{Dialect, RawTableLimits};
++    let source = "$$\n| a | b |\n| --- | --- |\n| c | d |\n$$\n";
++    let limits = RawTableLimits { bytes: 1024, rows: 12, columns: 12, cells: 100 };
++    assert!(Markdown::source_table_at(source, source.find("| c").unwrap(), Dialect::new(), limits, None).is_none());
++}
+diff --git a/crates/rune-markdown/src/blocks.rs b/crates/rune-markdown/src/blocks.rs
+index 20da6c305d3c803e9e0ed7d6de6e436cfcc74bfe..15bb708c039dd8c3c171ae29e544ac063e14e42b 100644
+--- a/crates/rune-markdown/src/blocks.rs
++++ b/crates/rune-markdown/src/blocks.rs
+@@ -5,6 +5,7 @@ pub(crate) mod html;
+ mod line;
+ mod refdef;
+ pub(crate) mod table;
++mod table_source;
+ mod tree;
+ 
+ use alloc::vec;
+@@ -26,6 +27,7 @@ use tree::{BlockParser, CodeLine, NodeId, NodeKind, OpenKind};
+ 
+ pub(crate) use line::split_lines;
+ pub(crate) use tree::SpanLine;
++pub use table_source::{RawTableCell, RawTableLimits, RawTableRow, RawTableSource, root_table_source_at};
+ 
+ /// Byte ranges of body rows in top-level GFM tables, in source order.
+ ///
+diff --git a/crates/rune-markdown/src/blocks/table.rs b/crates/rune-markdown/src/blocks/table.rs
+index 2c79ecae1773fe1d03c75f7e838bff920e50ffd5..75ca98aa22a0a95e2d3c2b473c9cb06708cdd37a 100644
+--- a/crates/rune-markdown/src/blocks/table.rs
++++ b/crates/rune-markdown/src/blocks/table.rs
+@@ -101,6 +101,14 @@ fn strip_outer_pipes(bytes: &[u8], start: usize, end: usize) -> (usize, usize, b
+     (s, e, has_trailing_pipe)
+ }
+ 
++/// Physical outer pipe coordinates using the exact parser's whitespace and escape rule.
++pub(super) fn outer_pipe_offsets(src: &str, start: usize, end: usize) -> (Option<usize>, Option<usize>) {
++    let bytes = src.as_bytes();
++    let (trimmed_start, _) = trim_span(bytes, start, end);
++    let (inner_start, inner_end, trailing) = strip_outer_pipes(bytes, start, end);
++    ((inner_start != trimmed_start).then_some(trimmed_start), trailing.then_some(inner_end))
++}
++
+ /// Splits a non-blank GFM table row `src[start..end]` on unescaped `|` delimiters,
+ /// stripping optional single outer pipes and trimming ASCII spaces/tabs per cell.
+ ///
+diff --git a/crates/rune-markdown/src/blocks/table_source.rs b/crates/rune-markdown/src/blocks/table_source.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6827020873fc50fd091652e2706ebfc868df759
+--- /dev/null
++++ b/crates/rune-markdown/src/blocks/table_source.rs
+@@ -0,0 +1,123 @@
++//! Opt-in original byte ranges for an explicitly requested top-level GFM table.
++//!
++//! Nothing here runs during standard parsing or drawing. The original physical
++//! rows come from the same block pass, before the event emitter can truncate or
++//! pad columns. This is a grammar witness, not authority to edit a live document.
++
++use alloc::vec::Vec;
++use core::ops::Range;
++
++use super::line::RawLine;
++use super::table::{MAX_TABLE_COLUMNS, TableCellSlice, outer_pipe_offsets, parse_delimiter_row, split_table_row_counted};
++use super::{NodeKind, scan_blocks, split_lines};
++use crate::{Alignment, Options};
++
++#[derive(Clone, Copy, Debug)]
++pub struct RawTableLimits {
++    pub bytes: usize,
++    pub rows: usize,
++    pub columns: usize,
++    pub cells: usize,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RawTableCell {
++    pub raw: Range<usize>,
++    pub trimmed: Range<usize>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RawTableRow {
++    pub content: Range<usize>,
++    pub line: Range<usize>,
++    pub leading_pipe: Option<usize>,
++    pub trailing_pipe: Option<usize>,
++    pub cells: Vec<RawTableCell>,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RawTableSource {
++    pub header: RawTableRow,
++    pub delimiter: RawTableRow,
++    pub rows: Vec<RawTableRow>,
++    pub alignment: Vec<Alignment>,
++}
++
++fn row(src: &str, at: usize, line: RawLine, source: Range<usize>, cells: &[TableCellSlice]) -> Option<RawTableRow> {
++    let start = line.start.checked_add(at)?;
++    let end = line.content_end.checked_add(at)?;
++    if source.start < start || source.end != end {
++        return None;
++    }
++    let (leading_pipe, trailing_pipe) = outer_pipe_offsets(src, source.start, source.end);
++    Some(RawTableRow {
++        content: start..end,
++        line: start..line.end.checked_add(at)?,
++        leading_pipe,
++        trailing_pipe,
++        cells: cells.iter().map(|cell| RawTableCell {
++            raw: cell.raw_start..cell.raw_end,
++            trimmed: cell.start..cell.end,
++        }).collect(),
++    })
++}
++
++/// Locates the original physical cells of the top-level table at a byte in the original source.
++///
++/// Uses the normal block arena with the supplied options and depth. Returns no synthetically
++/// padded cells, does not drop physical cells past the header, and declines capped results.
++/// Limits constrain a returned table, not the block scan over the input. Call only on explicit
++/// demand for applicable source, never as a render/hover pass. An editor must separately verify
++/// that any preview parse (including caller-specific preprocessing) agrees with this proof.
++#[must_use]
++pub fn root_table_source_at(
++    src: &str,
++    at: usize,
++    options: Options,
++    max_block_depth: usize,
++    limits: RawTableLimits,
++) -> Option<RawTableSource> {
++    if !options.contains(Options::ENABLE_TABLES) || !src.is_char_boundary(at) {
++        return None;
++    }
++    let mut bp = scan_blocks(src, options, max_block_depth);
++    bp.finish_all();
++    let mut sibling = bp.arena[0].first_child;
++    while let Some(id) = sibling {
++        let node = &bp.arena[id];
++        sibling = node.next_sibling;
++        let NodeKind::Table { alignments, header, header_range, rows } = &node.kind else { continue };
++        let start = src.get(..header_range.start)?.rfind(['\r', '\n']).map_or(0, |i| i + 1);
++        if at < start || at > node.end || (at == node.end && at != src.len()) {
++            continue;
++        }
++        if node.end.checked_sub(start)? > limits.bytes || rows.len() > limits.rows
++            || alignments.len() > limits.columns
++            || rows.iter().any(|(_, cells)| cells.len() > limits.columns || cells.len() >= MAX_TABLE_COLUMNS)
++            || [header.len(), alignments.len()].into_iter().chain(rows.iter().map(|(_, cells)| cells.len()))
++                .try_fold(0usize, |sum, n| sum.checked_add(n))? > limits.cells
++        {
++            return None;
++        }
++        let mut lines = split_lines(src.get(start..)?);
++        let head = row(src, start, lines.next()?, header_range.clone(), header)?;
++        let delimiter = lines.next()?;
++        let delimiter_src = start + delimiter.start..start + delimiter.content_end;
++        if parse_delimiter_row(src.get(delimiter_src.clone())?)?.as_slice() != alignments.as_slice() {
++            return None;
++        }
++        let (delimiter_cells, count) = split_table_row_counted(src, delimiter_src.start, delimiter_src.end);
++        if count != alignments.len() {
++            return None;
++        }
++        let delimiter = row(src, start, delimiter, delimiter_src, &delimiter_cells)?;
++        let rows: Vec<_> = rows.iter().map(|(raw, cells)| row(src, start, lines.next()?, raw.clone(), cells))
++            .collect::<Option<_>>()?;
++        let last = rows.last().unwrap_or(&delimiter);
++        if at > last.line.end || (at == last.line.end && last.content.end != last.line.end) {
++            return None;
++        }
++        return Some(RawTableSource { header: head, delimiter, rows, alignment: alignments.clone() });
++    }
++    None
++}
+diff --git a/crates/rune-markdown/src/lib.rs b/crates/rune-markdown/src/lib.rs
+index cea79a1088d31d3400ed6ba6b65fa25c89b03f6d..bd7637225709adbbff05336a49e2b3edd5125303 100644
+--- a/crates/rune-markdown/src/lib.rs
++++ b/crates/rune-markdown/src/lib.rs
+@@ -28,7 +28,7 @@ mod inlines;
+ mod options;
+ mod util;
+ 
+-pub use blocks::root_table_rows;
++pub use blocks::{RawTableCell, RawTableLimits, RawTableRow, RawTableSource, root_table_rows, root_table_source_at};
+ pub use event::Alignment;
+ pub use event::BlockQuoteKind;
+ pub use event::CodeBlockKind;

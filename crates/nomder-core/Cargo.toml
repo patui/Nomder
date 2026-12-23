@@ -7,3 +7,4 @@ description = "Markdown document and filesystem policies for Nomder"
 
 [dependencies]
 pulldown-cmark = "0.13"
+url = "2"

@@ -7,6 +7,8 @@ description = "A native Markdown workspace"
 
 [features]
 continuous-replay = []
+# Native table-source editing (opt-in until the later default-mode review).
+table-structure-edit = []
 
 [[example]]
 name = "continuous-replay"

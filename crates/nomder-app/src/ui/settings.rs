@@ -39,6 +39,10 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
         return;
     }
     s.font_picker.dismiss();
+    s.dismiss_source_insert();
+    s.dismiss_slash();
+    #[cfg(feature = "table-structure-edit")]
+    s.dismiss_table_edit();
     s.menu = false;
     s.tab_context = None;
     s.recent_menu = false;

@@ -5,7 +5,9 @@ use crate::workspace::{BlockId, Document, Mode, State};
 use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
-        tx.live_only();
+        let dismissed = matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
+            && s.dismiss_slash_on_scroll(id);
+        if !dismissed { tx.live_only(); }
         if side == 0 {
             if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
                 if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {

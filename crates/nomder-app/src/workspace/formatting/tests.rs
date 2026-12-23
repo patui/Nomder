@@ -1,0 +1,93 @@
+use super::*;
+use crate::menu_tests::{Fixture, runtime, settle};
+
+#[test]
+fn source_button_round_trips_reversed_selection_and_preserves_saved_bytes() {
+    let fixture = Fixture::new();
+    let source = fixture.file("format.md", "Alpha\r\n\r\nUnchanged");
+    let mut rt = runtime(&[source.clone()]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_selection(5, 0));
+    settle(&mut rt);
+    rt.click("format-bold");
+    settle(&mut rt);
+    let editor = rt.state.active_doc().unwrap().editor();
+    assert_eq!(editor.text, "**Alpha**\r\n\r\nUnchanged");
+    assert_eq!((editor.anchor, editor.focus), (7, 2));
+    assert_eq!(rt.state.active_id(), Some(id));
+    assert_eq!(std::fs::read(&source).unwrap(), b"Alpha\r\n\r\nUnchanged");
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "Alpha\r\n\r\nUnchanged");
+    assert_eq!(rt.state.active_doc().unwrap().editor().range(), (0, 5));
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().redo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "**Alpha**\r\n\r\nUnchanged");
+}
+
+#[test]
+fn an_old_menu_cannot_modify_a_tab_after_switching_away_and_back() {
+    let fixture = Fixture::new();
+    let a = fixture.file("alpha.md", "Alpha");
+    let b = fixture.file("bravo.md", "Bravo");
+    let mut rt = runtime(&[a, b]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let active = rt.state.active_id().unwrap();
+    let other = rt.state.docs.iter().find(|doc| doc.path.is_some() && doc.id != active).unwrap().id;
+    rt.update(|s, tx| {
+        s.active_doc_mut().unwrap().editor_mut().set_selection(0, 5);
+        let target = s.format_target().unwrap();
+        s.activate_tab(other);
+        s.activate_tab(active);
+        s.format_from_menu(target, Action::Bold, tx);
+    });
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "Bravo");
+    assert!(!rt.state.active_doc().unwrap().dirty());
+    assert!(rt.state.formatting.notice.is_some());
+}
+
+#[test]
+fn no_selection_only_expands_a_native_word_and_never_clears_secondary_carets() {
+    let fixture = Fixture::new();
+    let source = fixture.file("words.md", "Alpha Bravo");
+    let mut rt = runtime(&[source]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.update(|s, tx| {
+        s.active_doc_mut().unwrap().editor_mut().set_caret(5);
+        s.format_source(id, Action::Bold, tx);
+        assert_eq!(s.active_doc().unwrap().editor().text, "Alpha Bravo");
+        s.active_doc_mut().unwrap().editor_mut().set_caret(2);
+        s.format_source(id, Action::Bold, tx);
+        let editor = s.active_doc_mut().unwrap().editor_mut();
+        assert_eq!(editor.text, "**Alpha** Bravo");
+        editor.set_caret(3);
+        assert!(editor.add_caret(12));
+        s.format_source(id, Action::Italic, tx);
+        let editor = s.active_doc().unwrap().editor();
+        assert_eq!(editor.text, "**Alpha** Bravo");
+        assert!(editor.has_extra_carets());
+    });
+}
+
+
+#[test]
+fn pure_preview_never_mounts_format_wrapper_or_hidden_toolbar() {
+    let fixture = Fixture::new();
+    let source = fixture.file("preview.md", "# Preview\n\nText.");
+    let mut rt = runtime(&[source]);
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Preview);
+    assert!(rt.find("format-document").is_none());
+    assert!(rt.find("markdown-format-toolbar").is_none());
+    rt.click("mode-split");
+    settle(&mut rt);
+    assert!(rt.find("format-document").is_some());
+    assert!(rt.find("format-bold").is_some());
+    rt.click("mode-preview");
+    settle(&mut rt);
+    assert!(rt.find("format-document").is_none());
+    assert!(rt.find("markdown-format-toolbar").is_none());
+}

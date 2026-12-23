@@ -1,0 +1,181 @@
+use super::*;
+use crate::menu_tests::{Fixture, runtime, settle};
+use rune::{Key, KeyEvent, Mods, Runtime};
+
+const TABLE: &str = "| A | B |\r\n| :--- | ---: |\r\n| first | 中文 |\r\n| second | `x\\|y` |";
+const MOVED: &str = "| A | B |\r\n| :--- | ---: |\r\n| second | `x\\|y` |\r\n| first | 中文 |";
+const WITHOUT_SECOND: &str = "| A |\r\n| :--- |\r\n| first |\r\n| second |";
+
+fn locate(rt: &mut Runtime<State>, anchor: usize, focus: usize) {
+    rt.update(|s, tx| {
+        s.active_doc_mut().unwrap().editor_mut().set_selection(anchor, focus);
+        tx.focus("input", false);
+    });
+    settle(rt);
+}
+
+fn keys(rt: &mut Runtime<State>, key: Key, mods: Mods) {
+    rt.key(KeyEvent { key, mods });
+    settle(rt);
+}
+
+#[test]
+fn native_source_menu_moves_a_real_row_and_undo_restores_reversed_selection() {
+    let f = Fixture::new();
+    let path = f.file("native-source-table.md", &format!("\u{feff}{TABLE}"));
+    let mut rt = runtime(&[path.clone()]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    let start = TABLE.find("second").unwrap();
+    locate(&mut rt, start + 3, start);
+    keys(&mut rt, Key::Function(10), Mods::SHIFT);
+    assert!(rt.find("table-move-row-up").is_some(), "source menu did not mount");
+    rt.click("table-move-row-up");
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, MOVED);
+    assert_eq!(std::fs::read(&path).unwrap(), format!("\u{feff}{TABLE}").as_bytes());
+    keys(&mut rt, Key::Text("z".into()), Mods::CMD.union(Mods::CTRL));
+    let original = rt.state.active_doc().unwrap().editor();
+    assert_eq!(original.text, TABLE);
+    assert_eq!((original.anchor, original.focus), (start + 3, start));
+    keys(&mut rt, Key::Text("z".into()), Mods::CMD.union(Mods::CTRL).union(Mods::SHIFT));
+    let redo = rt.state.active_doc().unwrap().editor();
+    assert_eq!(redo.text, MOVED);
+    assert_eq!((redo.anchor, redo.focus), (MOVED.find("second").unwrap(), MOVED.find("second").unwrap()));
+    assert!(rt.state.active_doc().unwrap().bom);
+}
+
+#[test]
+fn removing_a_column_requires_a_current_explicit_confirmation() {
+    let f = Fixture::new();
+    let path = f.file("table-confirm.md", TABLE);
+    let mut rt = runtime(&[path.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let at = TABLE.find('B').unwrap();
+    locate(&mut rt, at, at);
+    rt.click("table-actions-trigger");
+    settle(&mut rt);
+    rt.click("table-delete-column");
+    settle(&mut rt);
+    assert!(rt.find("table-delete-confirm").is_some());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, TABLE);
+    rt.click("table-delete-cancel");
+    settle(&mut rt);
+    assert!(!rt.state.active_doc().unwrap().editor().has_history());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, TABLE);
+    rt.click("table-actions-trigger");
+    settle(&mut rt);
+    rt.click("table-delete-column");
+    settle(&mut rt);
+    rt.click("table-delete-confirm");
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, WITHOUT_SECOND);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), TABLE);
+}
+
+#[test]
+fn old_menu_or_confirmation_cannot_edit_reselected_and_externally_changed_source() {
+    let f = Fixture::new();
+    let other = f.file("table-other.md", "Other file remains unchanged.");
+    let path = f.file("table-stale.md", TABLE);
+    let mut rt = runtime(&[other, path.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let initial = TABLE.find('B').unwrap();
+    locate(&mut rt, initial, initial);
+    rt.update(|s, tx| {
+        let owner = s.active_id().unwrap();
+        let neighbor = s.docs.iter().find(|d| d.id != owner && d.path.is_some()).unwrap().id;
+        s.toggle_table_menu(owner, tx);
+        let serial = s.table_menu().unwrap().serial;
+        assert!(s.activate_tab(neighbor));
+        assert!(s.activate_tab(owner));
+        s.table_command(serial, Command::AppendRow, tx);
+        assert_eq!(s.active_doc().unwrap().editor().text, TABLE);
+        s.toggle_table_menu(owner, tx);
+        let serial = s.table_menu().unwrap().serial;
+        s.table_command(serial, Command::DeleteColumn, tx);
+        assert!(s.table_confirmation().is_some());
+        std::fs::write(&path, TABLE.replace("first", "other")).unwrap();
+        s.active_doc_mut().unwrap().disk_changed = true;
+        s.finish_table_delete(serial, true, tx);
+        assert_eq!(s.active_doc().unwrap().editor().text, TABLE);
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), TABLE.replace("first", "other"));
+    assert!(!rt.state.active_doc().unwrap().editor().has_history());
+}
+
+#[test]
+fn hidden_cells_cross_cell_selection_and_preview_are_not_write_targets() {
+    let f = Fixture::new();
+    let hidden = TABLE.replace("| first | 中文 |", "| first | 中文 | hidden witness |");
+    let path = f.file("hidden-cells.md", &hidden);
+    let mut rt = runtime(&[path]);
+    assert!(rt.find("table-actions-trigger").is_none());
+    rt.click("mode-split");
+    settle(&mut rt);
+    let at = hidden.find('B').unwrap();
+    locate(&mut rt, at, at);
+    rt.click("table-actions-trigger");
+    settle(&mut rt);
+    assert!(rt.state.table_menu().is_none());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, hidden);
+
+    let proof = raw(TABLE, at, None).expect("actual Kit raw proof");
+    assert_eq!(source_cell(&proof, [at, TABLE.find("---:").unwrap()]), None);
+    assert_eq!(source_cell(&proof, [at, TABLE.find('A').unwrap()]), None);
+    assert_eq!(source_cell(&proof, [at, at]), Some((Row::Header, 1)));
+}
+
+#[test]
+fn every_enabled_table_menu_route_is_one_reversible_source_edit() {
+    const SWAPPED_COLS: &str = "| B | A |\r\n| ---: | :--- |\r\n| 中文 | first |\r\n| `x\\|y` | second |";
+    const INSERT_COL_NEAR_B: &str = "| A | | B |\r\n| :--- | --- | ---: |\r\n| first | | 中文 |\r\n| second | | `x\\|y` |";
+    const APPEND_COL: &str = "| A | B | |\r\n| :--- | ---: | --- |\r\n| first | 中文 | |\r\n| second | `x\\|y` | |";
+    let cases = [
+        ("table-append-row", "A", format!("{TABLE}\r\n| | |")),
+        ("table-row-above", "first", TABLE.replace("| first |", "| | |\r\n| first |")),
+        ("table-row-below", "first", TABLE.replace("| second |", "| | |\r\n| second |")),
+        ("table-move-row-up", "second", MOVED.to_owned()),
+        ("table-move-row-down", "first", MOVED.to_owned()),
+        ("table-delete-row", "first", TABLE.replace("| first | 中文 |\r\n", "")),
+        ("table-column-left", "B", INSERT_COL_NEAR_B.to_owned()),
+        ("table-column-right", "B", APPEND_COL.to_owned()),
+        ("table-move-column-left", "B", SWAPPED_COLS.to_owned()),
+        ("table-move-column-right", "A", SWAPPED_COLS.to_owned()),
+        ("table-align-default", "A", TABLE.replace(":---", "---")),
+        ("table-align-left", "B", TABLE.replace("---:", ":---")),
+        ("table-align-center", "A", TABLE.replace(":---", ":---:")),
+        ("table-align-right", "A", TABLE.replace(":---", "---:")),
+    ];
+    for (key, witness, expected) in cases {
+        let f = Fixture::new();
+        let path = f.file("menu-action.md", TABLE);
+        let mut rt = runtime(&[path.clone()]);
+        rt.click("mode-editor");
+        settle(&mut rt);
+        let at = TABLE.find(witness).expect("unique cell");
+        locate(&mut rt, at, at);
+        rt.click("table-actions-trigger");
+        settle(&mut rt);
+        assert!(rt.find(key).is_some(), "missing real control {key}");
+        if key == "table-align-right" {
+            // On the fixed 957x522 window the last action is initially clipped.
+            // Scroll the native popup (not the source) before clicking its last row.
+            let (x, y) = rt.find("table-align-default").expect("visible row in menu");
+            rt.wheel(x, y, -320.);
+            settle(&mut rt);
+        }
+        rt.click(key);
+        settle(&mut rt);
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, expected, "{key}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), TABLE, "{key} wrote disk");
+        keys(&mut rt, Key::Text("z".into()), Mods::CMD.union(Mods::CTRL));
+        let original = rt.state.active_doc().unwrap().editor();
+        assert_eq!(original.text, TABLE, "{key} was not one undo");
+        assert_eq!((original.anchor, original.focus), (at, at), "{key} caret");
+        keys(&mut rt, Key::Text("z".into()), Mods::CMD.union(Mods::CTRL).union(Mods::SHIFT));
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, expected, "{key} redo");
+    }
+}

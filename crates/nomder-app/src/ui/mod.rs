@@ -6,6 +6,7 @@ mod conflict;
 mod continuous;
 mod editor;
 mod files;
+mod formatting_toolbar;
 #[cfg(test)]
 mod files_tests;
 pub(crate) mod history_view;
@@ -21,6 +22,7 @@ pub(crate) mod reading_position;
 mod recent;
 mod scroll_sync;
 pub(crate) mod settings;
+mod slash;
 pub(crate) mod settings_font_picker;
 mod settings_font_sample;
 mod settings_layout;
@@ -107,6 +109,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_size().0;
     let rail = workspace_rail::width(width);
     let show_outline = outline::shown(s);
+    let sidebar_width = if s.folders.shown { files::width(width) + 1. }
+        else if show_outline { (width * 0.28).clamp(140., 238.) + 1. } else { 0. };
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.)
         .child(workspace_rail::render(s, &k, &p, rail, false))
         .child(el().w(1.).h_full().fill(divider));
@@ -127,7 +131,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let reading = || continuous::pane(s, &k, p.reading)
             .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
         let id = d.id;
-        body = body.child(match d.mode {
+        let document = match d.mode {
             Mode::Editor => editor(),
             Mode::Preview => reading(),
             Mode::Split => SplitPane::horizontal(d.split, editor(), reading())
@@ -143,6 +147,15 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .grow(1.)
                 .h_full()
                 .min_w(0.),
+        };
+        body = body.child(if d.editable() && d.mode.editor() {
+            let band = formatting_toolbar::toolbar(s, &k, &p, (width - rail - 1. - sidebar_width).max(0.), &mut overlays);
+            slash::show(s, cx, &k, &mut overlays);
+            col().key("format-document").grow(1.).h_full().min_h(0.).min_w(0.)
+                .child(band).child(document)
+        } else {
+            // Pure Preview and disk/continuous readers keep the original viewport route.
+            document
         });
     } else if s.active_id().is_some() {
         body = body.child(
