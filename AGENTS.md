@@ -11,6 +11,7 @@ These rules apply to every automation, coding assistant, and BOT working on this
   - Other bots: a distinct, consistent agent prefix.
 - Before starting, fetch the latest default branch and inspect open Issues, PRs, and other agents' branches. Base a new task branch on the current default branch.
 - Never modify, delete, overwrite, or force-push another bot's branch or working tree.
+- Isolate project-specific build and test outputs too, including `CARGO_TARGET_DIR`, generated artifacts, and test profiles. A dependency-download cache may be shared, but not another task's build products or mutable test state. Verify every binary and test result against the exact task branch; never accept a cross-branch cached artifact as evidence.
 
 ## 2. Claim scope in an Issue
 
