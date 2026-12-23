@@ -4,6 +4,7 @@ use nomder_core::formatting::{Action, Patch, Rejection, plan};
 
 pub(crate) mod insert;
 pub(crate) mod slash;
+pub(crate) mod editor_commands;
 use rune::{Tx, edit::ImeText};
 
 #[derive(Default)]

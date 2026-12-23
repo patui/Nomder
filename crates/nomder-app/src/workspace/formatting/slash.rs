@@ -2,29 +2,9 @@
 //! Typing is never replaced by this state machine; only selecting an action
 //! applies a normal source transaction over the verified literal slash.
 use super::{State, Target};
-use nomder_core::formatting::{self, Action, Patch, insert};
+use nomder_core::formatting::{Patch, insert};
 use rune::{Key, KeyEvent, Tx};
-
-#[derive(Clone, Copy)]
-enum Command {
-    Rule,
-    Reference(insert::Kind),
-    Format(Action),
-}
-
-pub(crate) struct Entry {
-    pub(crate) key: &'static str,
-    pub(crate) name: &'static str,
-    command: Command,
-}
-
-pub(crate) const ENTRIES: &[Entry] = &[
-    Entry { key: "rule", name: "Horizontal rule", command: Command::Rule },
-    Entry { key: "link", name: "Link…", command: Command::Reference(insert::Kind::Link) },
-    Entry { key: "image", name: "Image…", command: Command::Reference(insert::Kind::Image) },
-    Entry { key: "h1", name: "Heading 1", command: Command::Format(Action::Heading(1)) },
-    Entry { key: "h2", name: "Heading 2", command: Command::Format(Action::Heading(2)) },
-];
+pub(crate) use super::editor_commands::SLASH as ENTRIES;
 
 #[derive(Default)]
 pub(crate) struct Slash {
@@ -239,30 +219,14 @@ impl State {
     }
 
     pub(crate) fn pick_slash(&mut self, serial: u64, key: &str, tx: &mut Tx) {
-        let Some((slot, command)) = self.slash_menu().filter(|m| m.serial == serial)
+        let Some((slot, spec)) = self.slash_menu().filter(|m| m.serial == serial)
             .and_then(|m| ENTRIES.iter().find(|entry| entry.key == key)
-                .map(|entry| (m.slot, entry.command)))
+                .map(|entry| (m.slot, *entry)))
         else { return };
         // Use a fresh render revision; the menu still proved the source revision.
         let Some(target) = self.format_target() else { return };
         self.close_slash(serial);
-        if let Command::Reference(kind) = command {
-            self.begin_insert_from_slash(target, kind, slot, tx);
-            return;
-        }
-        let d = self.active_doc().expect("verified source");
-        let Some(plain) = slot.source_without_slash(&d.editor().text) else { return };
-        let patch = match command {
-            Command::Rule => insert::rule(&plain, [slot.byte; 2]).ok(),
-            Command::Format(action) => formatting::plan(&plain, [slot.byte; 2], action).ok().flatten(),
-            Command::Reference(_) => None,
-        };
-        if let Some(patch) = patch.and_then(|p| slot.replacing_slash(p)) {
-            self.apply_format_patch(target, patch, tx);
-        } else {
-            self.formatting.notice = Some((target.id, "This command cannot safely change this line."));
-            tx.focus("input", false);
-        }
+        self.run_editor_slash_command(target, slot, spec, tx);
     }
 }
 

@@ -22,7 +22,7 @@ pub(super) fn show(s: &State, cx: &Cx<State>, k: &Kit, overlays: &mut Vec<El>) {
         .header(text("Insert Markdown").font(k.ty.body).color(k.c.text_base).px(8.).py(5.))
         .footer(text("↑↓ Select  ·  Enter Insert  ·  Esc Keep /")
             .font(k.ty.small).color(k.c.text_muted).wrap().px(8.).py(5.))
-        .items(ENTRIES.iter().map(|entry| PopupItem::new(entry.key, entry.name)))
+        .items(ENTRIES.iter().filter_map(|entry| entry.slash_label.map(|label| PopupItem::new(entry.key, label))))
         .active(menu.active)
         .on_active_tx(move |s, index, _| s.set_slash_active(serial, index))
         .on_choose(move |s, key, tx| s.pick_slash(serial, key, tx))

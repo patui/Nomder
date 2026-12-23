@@ -1,6 +1,6 @@
 # Nomder 专业编辑器：统一命令架构（设计稿）
 
-状态：设计先行。本设计服务于编辑功能、后续扩展和维护；不拆分动态库、不引入 WebView 或第二套编辑器，不新增同步，不改变现有 16 MiB 编辑上限。界面英语，文档源仍为标准 Markdown UTF-8。先处理已复现的 P0 数据安全和界面 BUG，再分阶段实施本设计。
+状态：M1 已实现，M2–M5 待分阶段实现。本设计服务于编辑功能、后续扩展和维护；不拆分动态库、不引入 WebView 或第二套编辑器，不新增同步，不改变现有 16 MiB 编辑上限。界面英语，文档源仍为标准 Markdown UTF-8。先处理已复现的 P0 数据安全和界面 BUG，再分阶段实施本设计。
 
 ## 1. 问题和目标
 
@@ -91,3 +91,9 @@
 - 真实运行截图与原文、撤销栈、说明一致。Linux 软件 Vulkan 不替代 Windows/Surface 或物理 GPU 性能测试。
 
 本设计不代表完成。每阶段只发布验收通过的独立切片，失败先定位、保留证据并修复；GitHub Actions 在账单问题解决前不触发。
+
+## 5. M1 实施记录（2026-12-23）
+
+`workspace/formatting/editor_commands.rs` 声明 23 个原有命令的稳定 key、英文标签、图标标识、More 标签/关闭行为、可用 Slash 显示名及既有快捷键。`Spec` 包裹既有 `Action`、`Kind`、`BlockTemplate`，而不是第二套源操作枚举。主工具栏、More、Ctrl/Cmd+B/I 与 Slash 使用同一派发入口；Slash 的原始 literal Slot、代次与精确替换证明保持，专用表格结构命令仍由已验收的上下文事务处理。真实命令 UI 的图标映射从类型而非英文标签取得。M1 不改变无选区行为、不引入新写入或历史路径。
+
+普通 Linux Release 默认 ELF SHA-256 `92b7cca7d3c1f3adcb7102a28b1e904ec4e3c4e88ad8e09f8b5187430e55b623`。默认完整回归 419/0/3；`--no-default-features` 413/0/3。实际原生界面验证主工具栏宽/窄、浅/深、More、Heading、模板、Link/Image/Rule、Slash、一次 Undo/Redo、原文件未写入及 BOM/CRLF。此结果是功能回归，不是物理 GPU 或启动性能证明。

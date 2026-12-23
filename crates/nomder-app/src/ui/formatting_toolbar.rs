@@ -4,30 +4,10 @@ mod insert;
 #[cfg(feature = "table-structure-edit")]
 mod table;
 use super::Palette;
-use crate::workspace::State;
-use nomder_core::formatting::Action;
+use crate::workspace::{State, formatting::editor_commands::{self as commands, Spec, Glyph, ACTIONS, HEADINGS, CHECKED_TASK, RULE, LINK, IMAGE, TEMPLATES}};
 use rune::{Cursor, El, Icon, Key, KeyEvent, Tx, el, icon, row, text, tok};
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
-const HEADING: [(&str, &str, Action); 7] = [
-    ("paragraph", "Paragraph", Action::Heading(0)),
-    ("h1", "Heading 1", Action::Heading(1)),
-    ("h2", "Heading 2", Action::Heading(2)),
-    ("h3", "Heading 3", Action::Heading(3)),
-    ("h4", "Heading 4", Action::Heading(4)),
-    ("h5", "Heading 5", Action::Heading(5)),
-    ("h6", "Heading 6", Action::Heading(6)),
-];
-const ACTIONS: [(&str, &str, &str, Action); 8] = [
-    ("bold", "B", "Bold", Action::Bold),
-    ("italic", "I", "Italic", Action::Italic),
-    ("strike", "S", "Strikethrough", Action::Strike),
-    ("quote", "Quote", "Quote", Action::Quote),
-    ("bullet", "List", "Bulleted list", Action::Bullet),
-    ("number", "Number", "Numbered list", Action::Number),
-    ("task", "Task", "Task", Action::Task),
-    ("code", "Code", "Inline code", Action::Code),
-];
 fn open_menu(s:&mut State,heading:bool){
     s.menu=false;
     let same=s.formatting.menu.is_some()&&s.formatting.heading_menu==heading;
@@ -44,13 +24,9 @@ pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> 
     }
     #[cfg(feature = "table-structure-edit")]
     if table::source_key(s, id, ev, tx) { return true; }
-    let action = match ev.edit_command() {
-        Some('b') => Action::Bold,
-        Some('i') => Action::Italic,
-        _ => return false,
-    };
+    let Some(spec) = ev.edit_command().and_then(commands::shortcut) else { return false; };
     if s.active_doc().is_some_and(|d| d.editor().is_composing()) { return false; }
-    s.format_source(id, action, tx);
+    s.run_editor_command(id, spec, tx);
     true
 }
 
@@ -63,12 +39,6 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
     let display_count = if usable >= wide { ACTIONS.len() } else if usable >= 330. { 2 } else { 0 };
     let wide_layout=display_count==ACTIONS.len();
     let templates_layout=usable>=if cfg!(feature="table-structure-edit"){840.}else{720.};
-    let templates=[
-        ("format-code-block","Insert code block",nomder_core::formatting::insert::BlockTemplate::Code),
-        ("format-table","Insert table",nomder_core::formatting::insert::BlockTemplate::Table),
-        ("format-math","Insert math block",nomder_core::formatting::insert::BlockTemplate::Math),
-        ("format-mermaid","Insert Mermaid diagram",nomder_core::formatting::insert::BlockTemplate::Mermaid),
-    ];
     let visible = !s.formatting.hidden;
     let mut body = row().key("markdown-format-toolbar").role("toolbar").label("Markdown formatting")
         .w_full().min_w(0.).min_h(if visible { 37. } else { 30. }).px(8.).gap(3.).items_center()
@@ -86,11 +56,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
         if visible{body=body.child(separator(p));}
     }
     if visible {
-        let direct=|a:(&str,&str,&str,Action)|{
-            let (key,caption,label,action)=a;
-            control(k,format!("format-{key}"),caption,label,enabled,
-                move |s,tx|s.format_source(id,action,tx)).preserve_focus_on_press(true)
-        };
+        let direct=|spec:Spec| command_control(k,spec,enabled,id);
         for a in ACTIONS.into_iter().take(if wide_layout{3}else{display_count}){
             body=body.child(direct(a));
         }
@@ -102,31 +68,22 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
             let mut headings=Menu::new("markdown-heading-menu").trigger(heading_trigger).label("Heading")
                 .placement(Placement::BottomStart).gutter(4.).min_width(140.).open(heading_target.is_some())
                 .on_close(|s:&mut State|{if s.formatting.heading_menu{s.formatting.menu=None;}});
-            for (key,label,action) in HEADING{
-                headings=headings.item(MenuItem::new(label).key(format!("format-heading-{key}")).on_select_tx(move |s:&mut State,tx|{
-                    if let Some(target)=heading_target{s.format_from_menu(target,action,tx);}
+            for spec in HEADINGS{
+                headings=headings.item(MenuItem::new(spec.label).key(format!("format-heading-{}",spec.key)).on_select_tx(move |s:&mut State,tx|{
+                    if let Some(target)=heading_target{s.run_editor_menu_command(target,spec,tx);}
                 }));
             }
             body=body.child(headings.build(k,overlays));
-            body=body.child(control(k,"format-rule","Rule","Insert horizontal rule",enabled,|s,tx|{
-                if let Some(target)=s.format_target(){s.insert_rule(target,tx);}
-            }).preserve_focus_on_press(true));
+            body=body.child(direct(RULE));
             for a in ACTIONS.into_iter().skip(3).take(4){body=body.child(direct(a));}
-            if templates_layout{body=body.child(direct(("checked-task","Checked task","Checked task",Action::TaskChecked)));}
+            if templates_layout{body=body.child(direct(CHECKED_TASK));}
             body=body.child(separator(p));
-            for (key,label,kind) in [
-                ("format-link","Insert link",nomder_core::formatting::insert::Kind::Link),
-                ("format-image","Insert image",nomder_core::formatting::insert::Kind::Image),
-            ]{
-                body=body.child(control(k,key,label,label,enabled,move|s,tx|{
-                    if let Some(target)=s.format_target(){s.begin_insert(target,kind,tx);}
-                }).preserve_focus_on_press(true));
-            }
+            for spec in [LINK,IMAGE]{body=body.child(direct(spec));}
             body=body.child(direct(ACTIONS[7]));
             if templates_layout{
-                for (i,(key,label,kind)) in templates.into_iter().enumerate(){
+                for (i,spec) in TEMPLATES.into_iter().enumerate(){
                     if i==2{body=body.child(separator(p));}
-                    body=body.child(control(k,key,label,label,enabled,move|s,tx|{if let Some(target)=s.format_target(){s.insert_template(target,kind,tx);}}).preserve_focus_on_press(true));
+                    body=body.child(direct(spec));
                 }
             }
             body=body.child(separator(p));
@@ -139,20 +96,15 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
         let mut menu=Menu::new("markdown-format-menu").trigger(trigger).label("Formatting commands")
             .placement(Placement::BottomStart).gutter(4.).min_width(168.).open(target.is_some())
             .on_close(|s:&mut State|{if !s.formatting.heading_menu{s.formatting.menu=None;}});
-        for (key,label,action) in HEADING{menu=menu.item(item(target,key,label,action));}
+        for spec in HEADINGS{menu=menu.item(item(target,spec));}
         if display_count<ACTIONS.len(){
             menu=menu.separator();
-            for (key,_,label,action) in ACTIONS.into_iter().skip(display_count){
-                menu=menu.item(item(target,key,label,action));
+            for spec in ACTIONS.into_iter().skip(display_count){
+                menu=menu.item(item(target,spec));
             }
         }
-        menu=insert::append(menu.separator(),target)
-            .item(item(target,"checked-task","Checked task",Action::TaskChecked));
-        for (key,label,kind) in templates{
-            menu=menu.item(MenuItem::new(label).key(format!("format-menu-{}",key.trim_start_matches("format-"))).on_select_tx(move|s:&mut State,tx|{
-                if let Some(target)=target{s.insert_template(target,kind,tx);}
-            }));
-        }
+        menu=menu.separator();
+        for spec in [LINK,IMAGE,RULE,CHECKED_TASK].into_iter().chain(TEMPLATES){menu=menu.item(item(target,spec));}
         body=body.child(menu.build(k,overlays));
     }
     #[cfg(feature = "table-structure-edit")]
@@ -184,29 +136,39 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
     body
 }
 
-fn item(target: Option<crate::workspace::formatting::Target>, key: &str, label: &str, action: Action) -> MenuItem {
-    MenuItem::new(label).key(format!("format-menu-{key}")).on_select_tx(move |s: &mut State, tx| {
-        if let Some(target) = target { s.format_from_menu(target, action, tx); }
+fn item(target: Option<crate::workspace::formatting::Target>, spec: Spec) -> MenuItem {
+    MenuItem::new(spec.menu_label).key(format!("format-menu-{}",spec.menu_key)).close_on_select(!spec.menu_keeps_open).on_select_tx(move |s: &mut State, tx| {
+        if let Some(target) = target { s.run_editor_menu_command(target, spec, tx); }
     })
+}
+
+fn command_control(k:&Kit,spec:Spec,enabled:bool,id:u64)->El{
+    let glyph=match spec.glyph{
+        Glyph::Bold=>&icons::BOLD,Glyph::Italic=>&icons::ITALIC,Glyph::Strike=>&icons::STRIKE,Glyph::Code=>&icons::CODE,
+        Glyph::Bullet=>&icons::BULLET,Glyph::Number=>&icons::NUMBER,Glyph::Task=>&icons::TASK,Glyph::CheckedTask=>&icons::CHECKED_TASK,
+        Glyph::Quote=>&icons::QUOTE,Glyph::Heading=>&icons::HEADING,Glyph::Rule=>&icons::RULE,Glyph::Link=>&icons::LINK,
+        Glyph::Image=>&icons::IMAGE,Glyph::CodeBlock=>&icons::CODE_BLOCK,Glyph::Table=>&icons::TABLE,Glyph::Math=>&icons::MATH,Glyph::Mermaid=>&icons::MERMAID,
+    };
+    control_with_icon(k,format!("format-{}",spec.key),spec.caption,spec.label,enabled,Some(glyph),
+        move|s,tx|s.run_editor_command(id,spec,tx)).preserve_focus_on_press(true)
 }
 
 fn control(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled: bool,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let t = tok::theme(k.dark);
-    let ink = if enabled { k.c.text_base } else { k.c.text_muted };
     let glyph: Option<&'static Icon> = match label {
-        "Bold" => Some(&icons::BOLD), "Italic" => Some(&icons::ITALIC),
-        "Strikethrough" => Some(&icons::STRIKE), "Inline code" => Some(&icons::CODE),
-        "Bulleted list" => Some(&icons::BULLET), "Numbered list" => Some(&icons::NUMBER),
-        "Task" => Some(&icons::TASK), "Checked task"=>Some(&icons::CHECKED_TASK),"Quote" => Some(&icons::QUOTE),
-        "Insert code block"=>Some(&icons::CODE_BLOCK),"Insert table"=>Some(&icons::TABLE),
-        "Insert math block"=>Some(&icons::MATH),"Insert Mermaid diagram"=>Some(&icons::MERMAID),
-        "Heading"=>Some(&icons::HEADING),"Insert horizontal rule"=>Some(&icons::RULE),
-        "Insert link"=>Some(&icons::LINK),"Insert image"=>Some(&icons::IMAGE),
+        "Heading"=>Some(&icons::HEADING),
         "Hide formatting toolbar"=>Some(&icons::HIDE),"Show formatting toolbar"=>Some(&icons::SHOW),
         _ => None,
     };
+    control_with_icon(k,key,caption,label,enabled,glyph,press)
+}
+
+fn control_with_icon(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled: bool,
+    glyph:Option<&'static Icon>,press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let t = tok::theme(k.dark);
+    let ink = if enabled { k.c.text_base } else { k.c.text_muted };
     let mut button = el().key(key.into()).min_w(29.).min_h(29.).px(if glyph.is_some(){5.}else{7.}).py(3.)
         .items_center().justify_center().radius(5.).role("button").label(label)
         .help(label).focusable(enabled).disabled(!enabled)

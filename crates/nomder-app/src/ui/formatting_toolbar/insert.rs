@@ -1,23 +1,8 @@
 //! Native controls for explicit Markdown source insertion.
-use crate::workspace::{State, formatting::Target};
+use crate::workspace::State;
 use nomder_core::formatting::insert::Kind;
 use rune::{El, Key, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, Menu, MenuItem, TextInput};
-
-pub(super) fn append(menu: Menu, target: Option<Target>) -> Menu {
-    menu.item(MenuItem::new("Insert link…").key("format-menu-insert-link").close_on_select(false)
-        .on_select_tx(move |s: &mut State, tx| {
-            if let Some(target) = target { s.begin_insert(target, Kind::Link, tx); }
-        }))
-        .item(MenuItem::new("Insert image…").key("format-menu-insert-image").close_on_select(false)
-            .on_select_tx(move |s: &mut State, tx| {
-                if let Some(target) = target { s.begin_insert(target, Kind::Image, tx); }
-            }))
-        .item(MenuItem::new("Insert horizontal rule").key("format-menu-insert-rule").close_on_select(false)
-            .on_select_tx(move |s: &mut State, tx| {
-                if let Some(target) = target { s.insert_rule(target, tx); }
-            }))
-}
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, TextInput};
 
 pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
     let Some(draft) = s.insertion_dialog() else { return };
