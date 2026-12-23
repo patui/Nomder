@@ -141,7 +141,12 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
                     .key(format!("continuous-unit-{index}"))
                     .dialect(preview::dialect())
                     .tasks_read_only()
-                    .link_menu(false);
+                    .link_menu(false)
+                    .link_targets(State::preview_link_target)
+                    .on_link_tx(|s: &mut State, url, tx| {
+                        // Same policy as the normal preview; never launches non-HTTP(S) targets.
+                        s.follow_preview_link(url, tx);
+                    });
                 if screen.anchor.index == index
                     && let Some(mark) = screen.anchor.mark.clone()
                 {

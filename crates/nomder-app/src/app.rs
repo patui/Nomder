@@ -218,7 +218,15 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if crate::ui::typography::keyboard(s, ev, tx) {
         return true;
     }
-    if ev.key == rune::Key::Tab && ev.mods.ctrl {
+    if ev.key == rune::Key::Left
+        && ev.mods.alt
+        && !ev.mods.cmd
+        && !ev.mods.shift
+        && s.can_go_back_link()
+    {
+        s.back_link(tx);
+        true
+    } else if ev.key == rune::Key::Tab && ev.mods.ctrl {
         s.cycle_tab(ev.mods.shift, tx);
         true
     } else if ev.key == rune::Key::Escape && crate::ui::outline::leave_focus(s, tx) {

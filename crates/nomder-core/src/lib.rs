@@ -11,6 +11,7 @@ pub mod folder_workspace;
 pub mod html;
 pub mod history;
 pub mod images;
+pub mod links;
 pub mod outline;
 pub mod paging;
 pub mod preview_style;

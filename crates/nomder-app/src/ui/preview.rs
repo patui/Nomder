@@ -294,7 +294,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 })
             })
             .link_menu(false)
-            .link_targets(http_link)
+            .link_targets(State::preview_link_target)
             .link_help(|url| Some(url.to_owned()))
             .on_link_secondary(|s: &mut State, url, _, tx| {
                 tx.copy(url.to_owned());
@@ -302,11 +302,8 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
             })
             .on_link_tx(|s: &mut State, url, tx| {
                 // Never dispatch file://, executable, or other custom schemes from documents.
-                if http_link(url) {
-                    let _ = tx.open_url(url);
-                } else {
-                    s.status = "Only HTTP(S) links can be opened".into();
-                }
+                // HTTP(S) opens in the browser; #anchors and relative documents navigate inside Nomder.
+                s.follow_preview_link(url, tx);
             });
         if editable {
             builder = builder.on_task_tx(move |s: &mut State, _, offset, checked, tx| {
