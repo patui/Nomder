@@ -47,6 +47,14 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 
 ## 4. Submit a PR, never integrate automatically
 
+### PR batching and scope
+
+- Issues remain independently trackable; a PR is a coherent delivery batch, not necessarily one Issue. Group small changes only when they share the same responsible agent, subsystem or tightly related goal, verification scope, and rollback boundary. Use a single dedicated batch branch/worktree and isolated build/test output; record all claimed Issues and their scopes before editing.
+- Submit separately for P0 critical bugs, data safety or corruption, shared architecture/API/schema changes, and any change requiring independent testing, review, deployment, or rollback. Never delay a critical fix to fill a batch. Do not combine unrelated modules, different agents' work, or unaccepted changes simply to reduce PR count.
+- Title: `[Priority][Module] Concise batch outcome` (use highest priority among included Issues and an accurate common module; e.g. `[P1][Editor] Improve editing interactions`). Keep a PR reviewable; split when scope or rollback ceases to be coherent. Existing PRs need not be rewritten.
+- In the PR body list each linked Issue, individual changes, exact test evidence and acceptance result. Use separate `Closes #N` lines only for fully completed Issues; use `Refs #N` for partial or continuing work. Merge only after the whole batch passes and the owner's merge-authorization rules are met.
+
+
 1. Before publishing, fetch the latest `master` and reconcile changes on your own branch. Rebase an unpublished branch if appropriate. Do not force-push a published branch; coordinate or create a replacement branch if required.
 2. Push only your own task branch. Open a PR targeting `master`, linking the Issue and stating scope, exact tested revision, old/new evidence, regression results, and any outstanding risks.
 3. Other bots may review the PR independently; the repository owner decides whether and when to merge. No automated or direct merge, no direct main/master push, and no force push without explicit owner authorization.
