@@ -228,7 +228,7 @@ pub(crate) struct Document {
     pub(crate) autosave_note: Option<String>,
     pub(crate) outline: Vec<Heading>,
     pub(crate) code_copy: CopyIndex,
-    pub(crate) code_folds: crate::ui::code_fold::Folds,
+    pub(crate) code_blocks: crate::ui::code_fold::BlockState,
     pub(crate) blocks: Vec<usize>,
     // Only long split documents need a separate snapshot. Autosave always
     // uses edit.text; all preview offsets refer to this snapshot's revision.
@@ -304,7 +304,7 @@ impl Document {
             autosave_note: None,
             outline,
             code_copy,
-            code_folds: Default::default(),
+            code_blocks: Default::default(),
             blocks,
             preview_text: None,
             preview_revision: 0,
@@ -389,14 +389,14 @@ impl Document {
         self.outline = Vec::new();
         self.blocks = Vec::new();
         self.code_copy = CopyIndex::default();
-        self.code_folds.clear();
+        self.code_blocks.clear();
         self.scroll_sync = ScrollSync::default();
         self.reading_position = ReadingPosition { session: reading, ..Default::default() };
         self.session_caret = None;
     }
 
     pub(crate) fn refresh_markdown(&mut self) {
-        self.code_folds.clear();
+        self.code_blocks.clear();
         self.preview_revision = self.preview_revision.wrapping_add(1);
         (self.outline, self.blocks, self.code_copy) = markdown_index(&self.editor().text);
         self.scroll_sync.preview = Default::default();
@@ -417,12 +417,12 @@ impl Document {
         } else if self.large.is_none() && (changed || self.index_dirty) {
             // Switching layout can advance the preview revision without an edit.
             // Do not let a changed source inherit old block ordinals.
-            let same_source_folds = (!self.index_dirty)
-                .then(|| (self.preview_revision, std::mem::take(&mut self.code_folds)));
+            let same_source_blocks = (!self.index_dirty)
+                .then(|| (self.preview_revision, std::mem::take(&mut self.code_blocks)));
             self.refresh_markdown();
-            if let Some((revision, mut folds)) = same_source_folds {
-                folds.retag_same_source(revision, self.preview_revision);
-                self.code_folds = folds;
+            if let Some((revision, mut blocks)) = same_source_blocks {
+                blocks.retag_same_source(revision, self.preview_revision);
+                self.code_blocks = blocks;
             }
         }
     }
@@ -655,7 +655,7 @@ impl Document {
     }
 
     pub(crate) fn refresh_page_outline(&mut self) {
-        self.code_folds.clear();
+        self.code_blocks.clear();
         self.preview_revision = self.preview_revision.wrapping_add(1);
         (self.outline, _, self.code_copy) = if self.literal_page() {
             (Vec::new(), Vec::new(), CopyIndex::default())

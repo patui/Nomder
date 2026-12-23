@@ -185,8 +185,12 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         let diagram_kit = k.clone();
         let preview_id = (d.id, d.preview_identity(), d.preview_revision);
         let copied = s.code_copy.visible(d);
-        let code_folds = d.code_folds.visible(d.preview_revision, hits);
+        let code_folds = d.code_blocks.visible(d.preview_revision, hits);
         let diff_folds = code_folds.clone();
+        // Leave Rune's default scroll path untouched until the user opts a block into wrap.
+        let builder = if let Some(wrapped) = d.code_blocks.wrap_overrides(d.preview_revision) {
+            builder.code_wrap_key(wrapped.clone()).code_wrap(move |index, _| wrapped.contains(&index))
+        } else { builder };
         let code_frame_key = (preview_id, copied, s.dark, code_folds.clone());
         let dark = s.dark;
         let image_base = base.clone();
@@ -205,6 +209,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                     frame.source,
                     frame.language,
                     code_folds.at(frame.index, false),
+                    Some(frame.wrapped),
                 )
             })
             .code_frame_key(code_frame_key)
@@ -219,6 +224,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                     frame.source,
                     Some("diff"),
                     diff_folds.at(frame.index, true),
+                    None,
                 )
             })
             .diagram_frame(move |card, frame| {

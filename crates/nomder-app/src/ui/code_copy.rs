@@ -1,7 +1,7 @@
 use super::code_fold::Display;
 use crate::workspace::{Document, State};
 use rune::{El, LiveRegion, Tx, TxHandler, col, icon, row, text};
-use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, headless::Disclosure};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, headless::Disclosure};
 use std::{cell::Cell, rc::Rc};
 
 #[cfg(test)]
@@ -54,6 +54,7 @@ pub(super) fn frame(
     source: &str,
     language: Option<&str>,
     fold: Display,
+    wrapped: Option<bool>,
 ) -> El {
     #[cfg(test)]
     FRAME_BUILDS.set(FRAME_BUILDS.get() + 1);
@@ -131,13 +132,32 @@ pub(super) fn frame(
         .content_with(|| col().w_full().min_w(0.).child(card))
         .on_toggle_tx(move |s: &mut State, tx| toggle(s, tx, id, &for_fold, &at))
         .build_parts();
+    let header = if let Some(wrapped) = wrapped {
+        let action = if wrapped { "Scroll" } else { "Wrap" };
+        let help = if wrapped { "Scroll code horizontally" } else { "Wrap long code lines" };
+        let anchor = format!("fold-{kind}-{doc_id}-{index}");
+        let wrap = Button::new(action).variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small).help(help).press_on_return(true)
+            .on_press(TxHandler::new(move |s: &mut State, tx| {
+                if let Some(d) = s.active_doc_mut().filter(|d| id.matches(d)) {
+                    if d.code_blocks.toggle_wrap(id.2, id.3) {
+                        keep_frame_anchor(tx, id, &anchor);
+                    } else {
+                        s.status = "Too many wrapped code blocks. Restore horizontal scrolling on one to continue.".into();
+                    }
+                } else { tx.live_only(); }
+            }))
+            .build(k).key(format!("wrap-{kind}-{doc_id}-{index}"))
+            .keeps_text_selection();
+        row().w_full().min_w(0.).h(26.).center_y().child(trigger.w(0.).grow(1.)).child(wrap)
+    } else { trigger };
     let mut frame = col()
         .key(format!("copy-frame-{kind}-{doc_id}-{index}"))
         .w_full()
         .min_w(0.)
         .pl(23.)
         .hover_group()
-        .child(trigger);
+        .child(header);
     if let Some(content) = content {
         frame = frame.child(content);
     }
@@ -150,10 +170,14 @@ fn toggle(s: &mut State, tx: &mut Tx, id: FrameId, shown: &str, trigger_key: &st
         return;
     };
     let source = d.code_copy.verified_body_range(d.preview_source(), id.3, id.4, shown);
-    if !d.code_folds.toggle(id.2, (id.3, id.4), source) {
+    if !d.code_blocks.toggle(id.2, (id.3, id.4), source) {
         s.status = "Too many collapsed code blocks. Expand one to continue.".into();
         return;
     }
+    keep_frame_anchor(tx, id, trigger_key);
+}
+
+fn keep_frame_anchor(tx: &mut Tx, id: FrameId, trigger_key: &str) {
     // Keep the clicked header in place while its internal body height changes.
     // This is a keyed presentation anchor, not an edit or session update.
     let viewport_y = Rc::new(Cell::new(None));
