@@ -42,6 +42,7 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 - For a bug, reproduce the old failure before changing code. For a feature, establish the baseline and acceptance criteria.
 - Cover normal cases, boundaries, failure cases, and meaningful combinations. For editor changes, include command × selection/caret × Markdown context; preserve source bytes, Undo/Redo, IME, and recovery behavior.
 - Run the repository's applicable locked Linux tests and real application/interface acceptance checks. Record exact commands, commit/branch, results, and evidence; distinguish reproduced, fixed, and unverified behavior. Never claim an unrun test, physical GPU result, or other platform as verified.
+- Unrelated changes merged by another bot do not invalidate verified task acceptance merely because the default branch advanced. Before publishing, inspect the latest diff, shared interfaces, and mergeability. Repeat only the integration checks affected by a conflict or changed behavior in the claimed task; rerun the full suite only when its scope is genuinely affected. Record the exact tested task revision and do not claim untested integration or another bot's features as accepted.
 - Documentation-only changes may use a scoped documentation/diff check; explicitly say no application code changed.
 - Keep changes limited to the claimed task. Update the task's tests and relevant documentation as part of the same PR.
 
