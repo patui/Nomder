@@ -137,6 +137,10 @@ fn block_commands_insert_on_trailing_blank_lines_after_lists_and_quotes() {
         ("> Quote\n\n\n## Heading\n", "\n\n\n##"),
         ("- [x] 天气不错\r\n\r\n\r\n\r\n## 1. 目标与范围\r\n", "\r\n\r\n\r\n##"),
         ("**text**\n\n\n## Heading\n", "\n\n\n##"),
+        ("**关联事项**\n\n\n---\n", "\n\n\n---"),
+        ("First\n\nSecond\n", "\n\nSecond"),
+        ("- One\n\n## Heading\n", "\n\n##"),
+        ("**关联事项**\r\n\r\n\r\n---\r\n", "\r\n\r\n\r\n---"),
     ];
     for (source, needle) in cases {
         let at = source.find(needle).unwrap() + if source.contains("\r\n") { 2 } else { 1 };
@@ -157,9 +161,8 @@ fn block_commands_still_refuse_interior_blanks_and_unsafe_contexts() {
     for action in [Task, TaskChecked, Bullet, Number, Quote] {
         assert_eq!(plan(interior, [at, at], action), Err(Rejection::Unsupported), "{action:?}");
     }
-    let before_heading = "- One\n\n## Heading\n";
-    let at = before_heading.find("\n\n##").unwrap() + 1;
-    assert_eq!(plan(before_heading, [at, at], Task), Err(Rejection::Unsupported));
+    assert_eq!(plan("Alpha\nOutside\n", [0, 5], Quote), Err(Rejection::Unsupported));
+    assert_eq!(plan("Alpha\nOutside\n", [0, 5], Bullet), Err(Rejection::Unsupported));
     let table = "|a|b|\n|---|---|\n|1|2|\n";
     let table_at = table.find("|1|2|").unwrap() + 1;
     for (source, at) in [("```md\ninside\n\n", 13), (table, table_at)] {
