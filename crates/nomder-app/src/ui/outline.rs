@@ -59,6 +59,10 @@ fn no_headings(id: u64) -> String {
 }
 
 pub(crate) fn focus(s: &mut State, tx: &mut Tx) {
+    focus_with_visibility(s, tx, true);
+}
+
+fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     if blocked(s) || !available(s) {
         return;
     }
@@ -84,29 +88,33 @@ pub(crate) fn focus(s: &mut State, tx: &mut Tx) {
     }
     let Some(doc) = s.active_doc() else { return };
     if rows(doc).len() == 0 {
-        tx.focus(no_headings(id), true);
+        tx.focus(no_headings(id), keyboard);
     } else {
         // Ask Rune for the next stop in this group after it mounts. This
         // also finds focusable virtual rows without guessing render offsets.
-        tx.focus_next_in(scope(id), true);
+        tx.focus_next_in(scope(id), keyboard);
     }
 }
 
 pub(super) fn toggle(s: &mut State, tx: &mut Tx) {
+    toggle_with_visibility(s, tx, false);
+}
+
+fn toggle_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     if blocked(s) {
         return;
     }
     if shown(s) {
         hold_visible_heading(s,tx);
-        return_to_document(s, tx);
+        return_to_document(s, tx, keyboard);
         s.outline = false;
     } else {
-        focus(s, tx);
+        focus_with_visibility(s, tx, keyboard);
     }
 }
 
 pub(crate) fn leave_focus(s: &mut State, tx: &mut Tx) -> bool {
-    !blocked(s) && shown(s) && return_to_document(s, tx)
+    !blocked(s) && shown(s) && return_to_document(s, tx, true)
 }
 
 // Preserve a visible, revision-matched heading across width reflow. When
@@ -130,7 +138,7 @@ fn hold_visible_heading(s:&State,tx:&mut Tx){
         tx.keep_on_screen(format!("heading-{}-{index}",doc.id));
     }
 }
-fn return_to_document(s: &mut State, tx: &mut Tx) -> bool {
+fn return_to_document(s: &mut State, tx: &mut Tx, keyboard: bool) -> bool {
     let Some(doc) = s.active_doc() else {
         return false;
     };
@@ -147,9 +155,9 @@ fn return_to_document(s: &mut State, tx: &mut Tx) -> bool {
         .filter(|(document, _)| *document == id)
         .map_or(Origin::Preview, |(_, origin)| origin);
     match origin {
-        Origin::Find if s.find_open => tx.focus("find", true),
-        Origin::Source if source_visible => tx.focus("input", true),
-        _ => tx.focus(preview_scope, true),
+        Origin::Find if s.find_open => tx.focus("find", keyboard),
+        Origin::Source if source_visible => tx.focus("input", keyboard),
+        _ => tx.focus(preview_scope, keyboard),
     }
     true
 }
@@ -174,7 +182,12 @@ pub(super) fn toggle_button(s: &State, p: &Palette, expanded: bool) -> El {
         .w(23.).h(23.).items_center().justify_center().radius(5.)
         .fill(p.sidebar).hover(theme.hover).press(theme.press).cursor(rune::Cursor::Pointer)
         .child(icon(if expanded { &COLLAPSE_ICON } else { &OUTLINE_ICON }, 15.).color(p.chrome))
-        .disabled(!available(s)).on_press(toggle)
+        .disabled(!available(s)).on_key(|s: &mut State, ev, tx| {
+            if ev.key == rune::Key::Enter {
+                toggle_with_visibility(s, tx, true);
+                true
+            } else { false }
+        }).on_press(toggle)
 }
 
 pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
