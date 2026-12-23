@@ -42,3 +42,6 @@ mod link_tests;
 
 #[cfg(test)]
 mod reading_stats_tests;
+
+#[cfg(test)]
+mod image_assets_tests;
