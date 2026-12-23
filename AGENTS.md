@@ -1,0 +1,42 @@
+# Nomder — multi-agent development rules
+
+These rules apply to every automation, coding assistant, and BOT working on this repository. Read this file before starting work. The repository owner is the final integration authority.
+
+## 1. Isolate every task
+
+- The protected integration branch is `master` (use the repository's actual default branch if it changes). Bots must not directly push to or merge it.
+- Use a separate checkout or Git worktree per task and one dedicated branch:
+  - GPT Dot: `gpt/<task-name>`
+  - Cursor Grok: `grok/<task-name>`
+  - Other bots: a distinct, consistent agent prefix.
+- Before starting, fetch the latest default branch and inspect open Issues, PRs, and other agents' branches. Base a new task branch on the current default branch.
+- Never modify, delete, overwrite, or force-push another bot's branch or working tree.
+- Isolate project-specific build and test outputs too, including `CARGO_TARGET_DIR`, generated artifacts, and test profiles. A dependency-download cache may be shared, but not another task's build products or mutable test state. Verify every binary and test result against the exact task branch; never accept a cross-branch cached artifact as evidence.
+
+## 2. Claim scope in an Issue
+
+Before making changes, create or claim an appropriate Issue. Record the responsible bot, task branch, planned modules/files, reproduction or intended behavior, and acceptance criteria. Post meaningful status changes and link the resulting PR.
+
+Prefer independent modules for parallel work. Shared entry points, Cargo manifests, data models, migrations, save/recovery paths, and public APIs require explicit coordination. If two tasks overlap, stop the conflicting portion and coordinate ownership; do not silently duplicate or overwrite work.
+
+## 3. Verify before publishing
+
+- For a bug, reproduce the old failure before changing code. For a feature, establish the baseline and acceptance criteria.
+- Cover normal cases, boundaries, failure cases, and meaningful combinations. For editor changes, include command × selection/caret × Markdown context; preserve source bytes, Undo/Redo, IME, and recovery behavior.
+- Run the repository's applicable locked Linux tests and real application/interface acceptance checks. Record exact commands, commit/branch, results, and evidence; distinguish reproduced, fixed, and unverified behavior. Never claim an unrun test, physical GPU result, or other platform as verified.
+- Documentation-only changes may use a scoped documentation/diff check; explicitly say no application code changed.
+- Keep changes limited to the claimed task. Update the task's tests and relevant documentation as part of the same PR.
+
+## 4. Submit a PR, never integrate automatically
+
+1. Before publishing, fetch the latest `master` and reconcile changes on your own branch. Rebase an unpublished branch if appropriate. Do not force-push a published branch; coordinate or create a replacement branch if required.
+2. Push only your own task branch. Open a PR targeting `master`, linking the Issue and stating scope, exact tested revision, old/new evidence, regression results, and any outstanding risks.
+3. Other bots may review the PR independently; the repository owner decides whether and when to merge. No automated or direct merge, no direct main/master push, and no force push without explicit owner authorization.
+4. After the owner merges, fetch the updated default branch and verify integration before beginning dependent work.
+
+## 5. Current repository constraints
+
+- GitHub Actions are temporarily paused by the owner for billing reasons. Until the owner explicitly resumes them, use `[skip ci]` in bot commits, verify the configured event triggers before opening a PR, and do not trigger Actions, change workflows, billing, or repository protection settings. Use the existing local Linux acceptance process instead.
+- Preserve native Rune/GPU rendering and existing data-safety boundaries. Do not change previously paused features without renewed authorization.
+
+If environment access, a dependency, or a test is blocked, record the blocker and checkpoint work safely. Never invent success or bypass approval. Continue independent, authorized work where practical.
