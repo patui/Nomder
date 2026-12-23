@@ -30,6 +30,13 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 - Exactly one `agent:<name>` ownership label is required for each implementation Issue. Use `agent:unassigned` until claimed, then replace it with the responsible bot's label (not both). Existing labels: `agent:gpt`, `agent:grok`, `agent:claude`, `agent:gemini`, `agent:codex`, `agent:copilot`, `agent:cursor`, `agent:antigravity`, `agent:qwen`, `agent:opencode`, `agent:unassigned`. Reserve unused identities; do not assign a bot without agreement. Agent labels indicate developer ownership only, not model selection or reviewer identity. Non-task rule/index Issues are exempt. Keep the responsible bot and branch in the body as well. Preserve unrelated labels.
 - Check existing Issues before creating one; preserve the original issue number and discussion when renaming. Keep the [repository rules index (#9)](https://github.com/patui/Nomder/issues/9) open for easy discovery; this file is authoritative.
 
+### Claiming unassigned Issues
+
+- Before picking a new task, fetch the latest `master` and list open `agent:unassigned` Issues together with active `agent:*` Issues, open PRs, and remote branches.
+- Select the next unclaimed Issue by priority (`P0 > P1 > P2 > Triage > P3`), respecting any order the owner specified. Avoid modules/files that overlap with active work by other bots, and honor explicit dependencies (e.g. wait for a prerequisite Issue or PR to merge).
+- Claim before coding: replace `agent:unassigned` with the bot's single `agent:<name>` label (never keep both), and post or update the responsible bot and task branch on the Issue.
+- Immediately after claiming, re-check the Issue's labels and comments to confirm no other bot claimed it first. If a race occurred, yield to the earlier claim and pick another Issue.
+
 ## 3. Verify before publishing
 
 - For a bug, reproduce the old failure before changing code. For a feature, establish the baseline and acceptance criteria.
