@@ -24,6 +24,16 @@ fn source(rt: &Runtime<State>) -> String {
     rt.state.active_doc().unwrap().editor().text.to_owned()
 }
 
+/// `<stem>-<8 hex of SHA-256>.<ext>` (#36).
+fn hashed(stem: &str, bytes: &[u8], ext: &str) -> String {
+    use std::fmt::Write;
+    let mut hex = String::new();
+    for b in &rune_sha::sha256(bytes)[..4] {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    format!("{stem}-{hex}.{ext}")
+}
+
 fn assets(doc: &PathBuf) -> PathBuf {
     doc.parent().unwrap().join("assets")
 }
@@ -66,43 +76,43 @@ fn dropped_images_are_copied_to_assets_inserted_at_caret_and_undoable() {
     rt.drop_files(vec![a.clone(), b.clone()], Some((500., 300.)));
     settle(&mut rt);
     let text = source(&rt);
-    assert!(text.contains("![](<assets/Photo One.png>)"), "{text}");
-    assert!(text.contains("![](assets/图-片-2.jpg)"), "{text}");
+    assert!(text.contains(&format!("![](<assets/{}>)", hashed("Photo One", PNG, "png"))), "{text}");
+    assert!(text.contains(&format!("![](assets/{})", hashed("图-片-2", b"jpeg-bytes", "jpg"))), "{text}");
     assert!(
-        text.contains("![](<assets/Photo One.png>)\n![](assets/图-片-2.jpg)"),
+        text.contains(&format!("![](<assets/{}>)\n![](assets/{})", hashed("Photo One", PNG, "png"), hashed("图-片-2", b"jpeg-bytes", "jpg"))),
         "multiple dropped images are inserted on consecutive lines: {text:?}"
     );
     assert_eq!(
-        text.replace("![](<assets/Photo One.png>)\n", "")
-            .replace("![](assets/图-片-2.jpg)", ""),
+        text.replace(&format!("![](<assets/{}>)\n", hashed("Photo One", PNG, "png")), "")
+            .replace(&format!("![](assets/{})", hashed("图-片-2", b"jpeg-bytes", "jpg")), ""),
         "Hello world"
     );
-    assert_eq!(names(&assets(&doc)), ["Photo One.png", "图-片-2.jpg"]);
-    assert_eq!(fs::read(assets(&doc).join("Photo One.png")).unwrap(), PNG);
+    assert_eq!(names(&assets(&doc)), [hashed("Photo One", PNG, "png"), hashed("图-片-2", b"jpeg-bytes", "jpg")]);
+    assert_eq!(fs::read(assets(&doc).join(hashed("Photo One", PNG, "png"))).unwrap(), PNG);
     assert_eq!(open_ids(&rt).len(), 2, "images must not open as tabs");
 
-    // Dropping the same file again never overwrites: a -1 suffix is used.
+    // Dropping the same file again reuses the identical hashed file (no duplicate).
     rt.drop_files(vec![a.clone()], Some((500., 300.)));
     settle(&mut rt);
     assert!(
-        source(&rt).contains("![](<assets/Photo One-1.png>)"),
+        source(&rt).matches(&format!("![](<assets/{}>)", hashed("Photo One", PNG, "png"))).count() == 2,
         "{}",
         source(&rt)
     );
     assert_eq!(
         names(&assets(&doc)),
-        ["Photo One-1.png", "Photo One.png", "图-片-2.jpg"]
+        [hashed("Photo One", PNG, "png"), hashed("图-片-2", b"jpeg-bytes", "jpg")]
     );
 
     chord(&mut rt, 'z', false);
     assert!(
-        !source(&rt).contains("Photo One-1"),
+        source(&rt).matches("Photo One-").count() == 1,
         "one undo removes the last insertion"
     );
     chord(&mut rt, 'z', false);
     assert_eq!(source(&rt), "Hello world");
     chord(&mut rt, 'z', true);
-    assert!(source(&rt).contains("Photo One.png"));
+    assert!(source(&rt).contains(&hashed("Photo One", PNG, "png")));
 }
 
 #[test]
@@ -157,8 +167,8 @@ fn mixed_drop_inserts_images_and_opens_markdown_files() {
         .iter()
         .find(|d| d.path.as_deref() == Some(doc.as_path()))
         .unwrap();
-    assert_eq!(note.editor().text, "![](assets/pic.webp)");
-    assert!(assets(&doc).join("pic.webp").is_file());
+    assert_eq!(note.editor().text, format!("![](assets/{})", hashed("pic", b"webp", "webp")));
+    assert_eq!(names(&assets(&doc)), [hashed("pic", b"webp", "webp")]);
 }
 
 #[test]
@@ -175,10 +185,7 @@ fn pasted_clipboard_image_is_saved_as_png_inserted_and_undoable() {
     let text = source(&rt);
     let saved = names(&assets(&doc));
     assert_eq!(saved.len(), 1, "{saved:?}");
-    assert!(
-        saved[0].starts_with("pasted-") && saved[0].ends_with(".png"),
-        "{saved:?}"
-    );
+    assert_eq!(saved[0], hashed("pasted", PNG, "png"), "{saved:?}");
     let link = format!("![](assets/{})", saved[0]);
     assert!(text.contains(&link), "{text}");
     assert_eq!(
@@ -329,7 +336,9 @@ fn insert_image_dialog_copies_external_image_on_insert_and_undo_reverts_text() {
     rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(7));
     insert_menu(&mut rt, "format-menu-insert-image");
     choose(&mut rt, &ext);
-    assert_eq!(rt.state.formatting.insert.destination.text, "assets/Photo One.png");
+    let ext_bytes = fs::read(&ext).unwrap();
+    let ext_name = hashed("Photo One", &ext_bytes, "png");
+    assert_eq!(rt.state.formatting.insert.destination.text, format!("assets/{ext_name}"));
     assert!(rt.state.formatting.insert.error.is_none());
     assert!(!assets(&doc).exists(), "choosing must not copy before Insert");
     rt.update(|s, _| s.formatting.insert.label = rune::TextEdit::new("Pic"));
@@ -337,8 +346,8 @@ fn insert_image_dialog_copies_external_image_on_insert_and_undo_reverts_text() {
     settle(&mut rt);
     assert!(rt.state.insertion_dialog().is_none());
     let text = source(&rt);
-    assert!(text.contains("![Pic](<assets/Photo One.png>)"), "{text}");
-    assert_eq!(fs::read(assets(&doc).join("Photo One.png")).unwrap(), fs::read(&ext).unwrap());
+    assert!(text.contains(&format!("![Pic](<assets/{ext_name}>)")), "{text}");
+    assert_eq!(fs::read(assets(&doc).join(&ext_name)).unwrap(), ext_bytes);
     assert_eq!(fs::read(&doc).unwrap(), b"Hello\n\nWorld", "no implicit save");
     rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
     assert_eq!(source(&rt), "Hello\n\nWorld");
@@ -356,7 +365,7 @@ fn insert_image_dialog_cancel_after_external_choice_leaves_assets_untouched() {
     edit_mode(&mut rt);
     insert_menu(&mut rt, "format-menu-insert-image");
     choose(&mut rt, &ext);
-    assert_eq!(rt.state.formatting.insert.destination.text, "assets/cancel.png");
+    assert_eq!(rt.state.formatting.insert.destination.text, format!("assets/{}", hashed("cancel", &fs::read(&ext).unwrap(), "png")));
     rt.click("format-insert-cancel");
     settle(&mut rt);
     assert!(rt.state.insertion_dialog().is_none());
@@ -385,12 +394,17 @@ fn insert_image_dialog_same_named_external_images_get_suffix_without_overwrite()
     choose(&mut rt, &second);
     rt.click("format-insert-submit");
     settle(&mut rt);
-    assert_eq!(names(&assets(&doc)), ["same-1.png", "same.png"]);
-    assert_eq!(fs::read(assets(&doc).join("same.png")).unwrap(), fs::read(&first).unwrap());
-    assert_eq!(fs::read(assets(&doc).join("same-1.png")).unwrap(), fs::read(&second).unwrap());
+    let (fb, sb) = (fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    let (fa, sa) = (hashed("same", &fb, "png"), hashed("same", &sb, "png"));
+    assert_ne!(fa, sa);
+    let mut expected = vec![fa.clone(), sa.clone()];
+    expected.sort();
+    assert_eq!(names(&assets(&doc)), expected);
+    assert_eq!(fs::read(assets(&doc).join(&fa)).unwrap(), fb);
+    assert_eq!(fs::read(assets(&doc).join(&sa)).unwrap(), sb);
     let text = source(&rt);
-    assert!(text.contains("assets/same.png"), "{text}");
-    assert!(text.contains("assets/same-1.png"), "{text}");
+    assert!(text.contains(&format!("assets/{fa}")), "{text}");
+    assert!(text.contains(&format!("assets/{sa}")), "{text}");
 }
 
 #[test]
@@ -425,7 +439,7 @@ fn insert_image_dialog_manual_destination_edit_drops_staged_external_image() {
     rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
     insert_menu(&mut rt, "format-menu-insert-image");
     choose(&mut rt, &ext);
-    assert_eq!(rt.state.formatting.insert.destination.text, "assets/manual.png");
+    assert_eq!(rt.state.formatting.insert.destination.text, format!("assets/{}", hashed("manual", &fs::read(&ext).unwrap(), "png")));
     rt.update(|s, _| s.formatting.insert.destination = rune::TextEdit::new("assets/logo.png"));
     rt.click("format-insert-submit");
     settle(&mut rt);
@@ -502,4 +516,73 @@ fn insert_image_dialog_still_rejects_symlink_inside_folder_pointing_outside() {
     assert_eq!(rt.state.formatting.insert.destination.text, "");
     assert!(rt.state.formatting.insert.error.is_some());
     assert!(!assets(&doc).exists());
+}
+
+// ---- #36: short content-hash asset filenames ----
+
+#[test]
+fn dialog_same_external_image_inserted_twice_reuses_hashed_file() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let pics = Fixture::new();
+    let ext = external_png(&pics, "twice.png", 9);
+    let name = hashed("twice", &fs::read(&ext).unwrap(), "png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    for i in 0..2 {
+        if i > 0 {
+            key(&mut rt, Key::Enter);
+            settle(&mut rt);
+        }
+        let end = source(&rt).len();
+        rt.update(move |s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(end));
+        insert_menu(&mut rt, "format-menu-insert-image");
+        choose(&mut rt, &ext);
+        assert_eq!(rt.state.formatting.insert.destination.text, format!("assets/{name}"));
+        rt.click("format-insert-submit");
+        settle(&mut rt);
+    }
+    assert_eq!(names(&assets(&doc)), [name.clone()]);
+    assert_eq!(source(&rt).matches(&format!("assets/{name}")).count(), 2, "{}", source(&rt));
+}
+
+#[test]
+fn dialog_preview_shows_suffix_when_hashed_name_is_taken_by_different_bytes() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let pics = Fixture::new();
+    let ext = external_png(&pics, "taken.png", 10);
+    let bytes = fs::read(&ext).unwrap();
+    let name = hashed("taken", &bytes, "png");
+    let fallback = name.replace(".png", "-1.png");
+    fs::create_dir(assets(&doc)).unwrap();
+    fs::write(assets(&doc).join(&name), b"different-bytes").unwrap();
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &ext);
+    assert_eq!(rt.state.formatting.insert.destination.text, format!("assets/{fallback}"));
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert_eq!(fs::read(assets(&doc).join(&name)).unwrap(), b"different-bytes");
+    assert_eq!(fs::read(assets(&doc).join(&fallback)).unwrap(), bytes);
+    assert!(source(&rt).contains(&format!("assets/{fallback}")), "{}", source(&rt));
+}
+
+#[test]
+fn pasted_identical_clipboard_image_twice_reuses_one_file() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "abc");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.click("source-1");
+    settle(&mut rt);
+    image_paste(&mut rt);
+    let end = source(&rt).len();
+    rt.update(move |s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(end));
+    image_paste(&mut rt);
+    let name = hashed("pasted", PNG, "png");
+    assert_eq!(names(&assets(&doc)), [name.clone()]);
+    assert_eq!(source(&rt).matches(&format!("assets/{name}")).count(), 2, "{}", source(&rt));
 }

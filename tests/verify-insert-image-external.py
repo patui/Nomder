@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Real-app gate for #34: Insert image dialog copies external images to <doc_dir>/assets/.
+"""Real-app gate for #34/#36: Insert image dialog copies external images to <doc_dir>/assets/
+with short content-hash names (<stem>-<8 hex SHA-256>.<ext>).
 Uses only generated files.
 Usage: xvfb-run -a python3 tests/verify-insert-image-external.py --binary BIN --out DIR [--baseline-red]
 
 Destination inputs expose no text in the inspector tree, so the staged destination is checked
 by comparing the rendered field pixels with the same field after typing the expected text."""
-import argparse, importlib.util, json, shutil, time
+import argparse, hashlib, importlib.util, json, shutil, time
 from pathlib import Path
 from PIL import Image
 
@@ -17,6 +18,10 @@ Inspector, until, node, event, key, menu, blank_line, write_field = [INS.__dict_
 
 def source(ui):
     return ((node(ui, "input") or {}).get("text") or "").replace("\r\n", "\n")
+
+
+def hashed(stem, path, ext="png"):
+    return f"{stem}-{hashlib.sha256(Path(path).read_bytes()).hexdigest()[:8]}.{ext}"
 
 
 def names(d):
@@ -108,9 +113,12 @@ def main():
         until(lambda: node(ui, "format-menu-trigger"), "toolbar missing")
         original = source(ui)
 
+        ha = "assets/" + hashed("photo", img_a)
+        hb = "assets/" + hashed("photo", img_b)
+        hs = "assets/" + hashed("My Pic", spaced)
         refs = {}
         if not a.baseline_red:
-            for label in ("assets/photo.png", "assets/My Pic.png", "assets/inside.png"):
+            for label in (ha, hb, hs, "assets/inside.png"):
                 open_dialog(ui)
                 write_field(ui, "format-insert-destination", label)
                 refs[label] = field_crop(ui, "ref-" + label.replace("/", "-").replace(" ", "_"))
@@ -123,8 +131,8 @@ def main():
         if a.baseline_red:
             check("baseline: external image chosen is rejected", e1 == "Choose a file inside this document's folder.", f"err={e1!r}")
         else:
-            d1 = same_pixels(field_crop(ui, "staged-photo"), refs["assets/photo.png"])
-            check("external image chosen: destination renders exactly like typed 'assets/photo.png', no error", d1 and not e1, f"same_pixels={d1} err={e1!r}")
+            d1 = same_pixels(field_crop(ui, "staged-photo"), refs[ha])
+            check(f"external image chosen: destination renders exactly like typed hashed '{ha}', no error", d1 and not e1, f"same_pixels={d1} err={e1!r}")
         check("choosing external image does not copy before Insert", names(assets) == ["inside.png"], names(assets))
         # 2. cancel leaves assets untouched
         cancel(ui)
@@ -135,29 +143,55 @@ def main():
             # 3. submit copies and inserts, undoable
             open_dialog(ui); write_field(ui, "format-insert-label", "Photo"); pick(ui, img_a); submit(ui)
             s3 = source(ui)
-            check("Insert copies external image to assets/photo.png",
-                  (assets / "photo.png").exists() and (assets / "photo.png").read_bytes() == img_a.read_bytes(), names(assets))
-            check("Insert writes ![Photo](<assets/photo.png>) and closes dialog",
-                  "![Photo](<assets/photo.png>)" in s3 and not node(ui, "format-insert-dialog"), s3)
+            check(f"Insert copies external image to {ha}",
+                  (docs / ha).exists() and (docs / ha).read_bytes() == img_a.read_bytes(), names(assets))
+            check(f"Insert writes ![Photo](<{ha}>) and closes dialog",
+                  f"![Photo](<{ha}>)" in s3 and not node(ui, "format-insert-dialog"), s3)
             snap(ui, "after-insert.png")
             undo(ui)
             check("one Undo reverts the inserted image text", source(ui) == original, source(ui))
 
-            # 4. same name from another folder -> photo-1.png
-            open_dialog(ui); pick(ui, img_b); submit(ui)
+            # 4. same name, different content, from another folder -> distinct hashed name
+            open_dialog(ui); pick(ui, img_b)
+            d4 = same_pixels(field_crop(ui, "staged-photo-b"), refs[hb])
+            submit(ui)
             s4 = source(ui)
-            check("same-named external image saved as assets/photo-1.png without overwrite",
-                  (assets / "photo-1.png").exists() and (assets / "photo-1.png").read_bytes() == img_b.read_bytes()
-                  and (assets / "photo.png").read_bytes() == img_a.read_bytes() and "assets/photo-1.png" in s4,
+            check("same-named external image with different content saved under its own hashed name, first untouched",
+                  ha != hb and (docs / hb).exists() and (docs / hb).read_bytes() == img_b.read_bytes()
+                  and (docs / ha).read_bytes() == img_a.read_bytes() and f"assets/{Path(hb).name}" in s4
+                  and not (assets / "photo-1.png").exists(),
                   f"assets={names(assets)} src={s4!r}")
+            undo(ui)
+
+            # 4b. same image again -> reuse the existing hashed file
+            before4b = names(assets)
+            open_dialog(ui); pick(ui, img_a)
+            d4b = same_pixels(field_crop(ui, "staged-photo-again"), refs[ha])
+            submit(ui); s4b = source(ui)
+            check("inserting the same external image again reuses the hashed file (preview matches, no duplicate)",
+                  d4b and f"![](<{ha}>)" in s4b and names(assets) == before4b, f"same_pixels={d4b} assets={names(assets)} src={s4b!r}")
+            undo(ui)
+
+            # 4c. simulated collision: hashed name occupied by different bytes -> -1 suffix, preview matches
+            collide = ext_a / "collide.png"; Image.new("RGB", (12, 12), (77, 77, 77)).save(collide)
+            hc = hashed("collide", collide); hcf = hc[:-4] + "-1.png"
+            (assets / hc).write_bytes(b"different-bytes")
+            open_dialog(ui); write_field(ui, "format-insert-destination", "assets/" + hcf)
+            refs["fallback"] = field_crop(ui, "ref-fallback"); cancel(ui)
+            open_dialog(ui); pick(ui, collide)
+            d4c = same_pixels(field_crop(ui, "staged-collide"), refs["fallback"])
+            submit(ui); s4c = source(ui)
+            check("hashed name taken by different bytes: preview and insert use -1 suffix, existing file untouched",
+                  d4c and (assets / hc).read_bytes() == b"different-bytes" and (assets / hcf).read_bytes() == collide.read_bytes()
+                  and f"assets/{hcf}" in s4c, f"same_pixels={d4c} assets={names(assets)} src={s4c!r}")
             undo(ui)
 
             # 5. name with spaces
             open_dialog(ui); pick(ui, spaced)
-            d5 = same_pixels(field_crop(ui, "staged-spaced"), refs["assets/My Pic.png"])
+            d5 = same_pixels(field_crop(ui, "staged-spaced"), refs[hs])
             submit(ui); s5 = source(ui)
-            check("external image with spaces staged as assets/My Pic.png and inserted",
-                  d5 and "![](<assets/My Pic.png>)" in s5 and (assets / "My Pic.png").exists(), f"same_pixels={d5} src={s5!r}")
+            check(f"external image with spaces staged as '{hs}' and inserted",
+                  d5 and f"![](<{hs}>)" in s5 and (docs / hs).exists(), f"same_pixels={d5} src={s5!r}")
             undo(ui)
 
             # 6. inside assets: linked without duplicate
