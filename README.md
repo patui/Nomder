@@ -44,25 +44,31 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 
 ## 界面截图
 
-以下是仓库保留的 Linux 实际运行示例截图（中英文文档）。截图来自早期界面版本，用于展示阅读、分栏和工作区的基本布局；当前多根工作区和工具栏以最新源码为准。
+以下六张为 2026-12-23 在 Linux 软件 Vulkan 环境中重新采集的 **真实应用界面**，使用独立的示例 Markdown 文件和已合并的 v0.2.23 编辑器版本（提交 [8c52f70](https://github.com/patui/Nomder/commit/8c52f70a8085d1bb030d5eba01a19567e73e279b)），不是设计稿。采集来源见 [截图记录](screenshots/current-ui-manifest.json)。
 
-### 浅色阅读
+### 多根工作区与阅读
 
-![Nomder 浅色阅读：多标签、双语 Markdown 和 Mermaid 流程图](screenshots/nomder-light-preview.png)
+![Nomder 浅色阅读：多根 Files、多个标签、代码及表格](screenshots/nomder-preview-current.png)
+
+### 专业源码编辑
+
+![Nomder 原生 Markdown 编辑器：工具栏、行号和语法高亮](screenshots/nomder-editor-current.png)
 
 ### 分栏编辑与预览
 
-![Nomder 分栏模式：左侧编辑 Markdown，右侧预览表格与代码块](screenshots/nomder-split-editing.png)
+![Nomder 分栏：源码编辑与 Markdown 实时预览](screenshots/nomder-split-current.png)
 
-### 本地文件工作区（浅色与深色）
+### 本地文档历史
 
-![Nomder 文件树、大纲、源码和预览（浅色）](screenshots/nomder-files-workspace-light.png)
-
-![Nomder 文件树、大纲、源码和预览（深色）](screenshots/nomder-files-workspace-dark.png)
+![Nomder 本地历史：时间线、双栏差异与恢复](screenshots/nomder-history-current.png)
 
 ### 深色主题
 
-![Nomder 深色主题：预览 Markdown 表格与代码块](screenshots/nomder-dark-theme.png)
+![Nomder 深色主题：多根工作区及 Markdown 预览](screenshots/nomder-dark-current.png)
+
+### Settings
+
+![Nomder 设置：主题、编辑器和预览字体与字号](screenshots/nomder-settings-current.png)
 
 ## 自动保存与恢复
 

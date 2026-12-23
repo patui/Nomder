@@ -1,0 +1,13 @@
+{
+  "source_commit": "8c52f70a8085d1bb030d5eba01a19567e73e279b",
+  "binary_sha256": "d0b813ded17d5e9ae0d95f67e814e21ff492c39fc1a7c0e45eca695afd3b339b",
+  "capture": "Actual Linux software Vulkan framebuffer, synthetic local documents only",
+  "png": {
+    "nomder-preview-current.png": "583258e32e80ff81960a9fb9c16e2a5b1323c733d10f472bb98c454128256c72",
+    "nomder-split-current.png": "0080584f79a2b477b4bd63d9a6bafd78dccb1e9db2ab64943de9f90361eb46b6",
+    "nomder-editor-current.png": "3d027ea60c78bc58c50b4f54a9f8f5afea0855b3d846f5c5e07dfc14c0e105d7",
+    "nomder-history-current.png": "040e83f452ebc8c06a0017e16a1d05dd299c31b076201e44c18265d94ff3ad63",
+    "nomder-dark-current.png": "98bdeac44c109f43f926143aa4bd13f416eaf33a433e3e55cd9171174c47e9ba",
+    "nomder-settings-current.png": "7fae2b666d487d4e5c14e56f665071e85831b723e44f857c21f5190e0a4a38b4"
+  }
+}
