@@ -1,0 +1,45 @@
+# 原生 WYSIWYG / Live Edit 路线图
+
+状态：用户于 2026-12-23 批准加入 TODO，待按阶段实现。参考 Typora 的直接编辑体验，不复制品牌或重新实现第二套编辑器。保持 Nomder 原生 GPU 渲染、英语 UI、现有 Preview / Source / Split；首版 Live Edit 为独立可选模式，不默认替换原有体验。
+
+## 1. 架构与上游复用
+
+唯一持久化数据模型是 Markdown UTF-8 源字节。渲染 AST、样式、块和临时编辑控件都是当前源代次的投影，不另存 HTML / 富文本文件，不通过 Markdown → HTML → Markdown 全文往返。
+
+现有固定版本的 Rune 提供 `TextEdit` 富文本标记及块、原生输入法和 Undo、`set_concealed` / `set_replacements`、双向 `DisplayMap`，以及原生 Markdown 渲染和 `Rendered::source_ranges`。后者目前面向非空可见文本范围，而不是完整的可编辑光标映射，因此不能直接宣称已经具备 WYSIWYG。先验证可复用 API 在实际 Native/Source 节点中的布局与编辑行为，再补齐最小扩展，而非另找富文本/WebView 框架。
+
+    Markdown source + document identity + content revision
+        → incremental block parser / exact source spans
+        → read-only projection + active block native editor
+        → verified model/display caret and selection mapping
+        → existing typed command registry / guarded source patch
+        → one native undo transaction + note_source_change
+        → existing autosave, recovery, local history, Find / Outline
+
+- 静止块直接复用现有 Markdown 原生渲染，保持虚拟化；只挂载活动块（必要时少量邻近块）的编辑控件，避免每块一个常驻 TextEdit 或每次输入重排全文。
+- 活动块隐藏经解析证明的语法分隔符，光标进入边界时按需显示标记；编辑源范围与显示范围双向映射，保留 Unicode、IME、选区方向与版本身份。空光标、跨行/格式边界以及转义/实体不得猜测字符串偏移。
+- 富文本能力用于展示或临时块编辑，不成为第二份可保存文档。命令重用 M1/M2 的 planner、精确源修改及原生 Undo；禁止在 UI 回调内直接重写文件或创建独立恢复机制。
+- 不支持的语法、复杂表格、混合 HTML、宏或无法证明的映射先退回原生 Source 块编辑，明确显示状态；不丢弃或重格式化原始内容。
+
+## 2. 阶段与依赖
+
+|阶段|交付|必须验收|
+|---|---|---|
+| W0 / 可行性 | 在独立实验中用 Rune `DisplayMap` / conceal 与真实文档源范围，验证普通段落、标题、行内格式的一对一光标映射及标记隐藏/显示；确定最小上游补丁。 | 真窗口鼠标点击、光标左右、选区、IME、转义、CJK、BOM/CRLF；切换模式无源改动。若上游接口不足，先补映射证明，不盲目上线。 |
+| W1 / Live Edit 首版 | 增加可选模式，原地编辑普通段落、ATX 标题、粗体、斜体、删除线、行内代码；复用统一工具栏与快捷键。 | 实际所见即所得、光标进出标记、输入/删除/粘贴、单次 Undo/Redo、原文之外字节不变；深浅、窄窗、原生 GPU。 |
+| W2 / 块级结构 | 无序/有序/任务清单、引用、横线和链接，复用已实现的列表 Enter、空项退出和插入对话框；跨块 Enter/Backspace 与安全选区。 | 列表嵌套、编号、中文输入、跨块选择、结构重排和焦点；未证明的源码不写。 |
+| W3 / 专业区块 | 代码块原生编辑、表格单元格和已有表格结构命令、图像/链接局部编辑、公式与 Mermaid 渲染及显式编辑入口。 | 实体、引用、转义、表格边界、异步资源失败、源码保持；表格可编辑必须先有真实源单元格范围。 |
+| W4 / 完整验收 | 统一文档内模式切换、Find/Outline、版本历史/恢复、独立根、多标签与冷缓存；虚拟化及专项性能放在功能完整后。 | 原始字节保真、冲突/外部改动/崩溃恢复、标签切换、真实参考效果与 native screenshot；保留 16 MiB 编辑保护，独立做长文性能。 |
+
+先完成已批准的历史快照节奏、M3 悬浮选区与 M4 预览侧源范围基础；W0 核对这些接口后推进 W1，不并行制造互不兼容的命令模型。可独立的只读设计和纯源映射测试可以并行，产品合入需通过对应阶段 Linux 功能、安全与真实界面验收。
+
+W0 初步隔离验证：固定 Rune `TextEdit::set_concealed` 将 `` **中文** and `code` `` 投影为 `中文 and code`，源文本、内容代次、撤销历史未改变。中文内部显示光标精确映射回 UTF-8 源字节；粗体末尾显示边界对应原始字节 8 或 10（前/后偏向），证明后续必须显式定义光标亲和性。清除隐藏后对原始位置插入、一次 Undo 返回原文均通过。这是固定范围 API 小实验，不是解析器、真实窗口或产品 WYSIWYG 已实现的证明。
+
+后续独立纯模型实验：对解析器精确返回的 canonical ATX 标题、段落、粗体/斜体嵌套、删除线、简单行内代码构造隐藏标记区间，三组可编辑投影和七组保守拒绝场景通过。发现转义文本的源事件可能不包含反斜线，证明不能只比较可见字符串；转义、实体及其他未覆盖源间隙暂退回原文。未挂载真实编辑区，不宣称原生界面已完成。
+
+## 3. 不可妥协的验收不变量
+
+- 打开、浏览、切换模式且不编辑时，文件字节完全相同，不能产生历史差异点。有效编辑只修改验证过的源范围；不悄悄统一 Markdown 拼写或 EOL。
+- 光标、选区、Unicode/BOM/CRLF、中文输入法组合态、键盘、一次 Undo/Redo 必须实测。无法双向证明的范围回退到 Source，而非猜测。
+- 复用已有活跃/非活跃标签管理、自动保存、外部冲突与本地历史事务。网络图片策略、文件安全规则保持；不引入同步，不修改暂停的 PDF/SWR。
+- 根本目标是 Typora 类直接编辑体验，非仅颜色/隐藏标记的“假 WYSIWYG”。每个阶段用真实 Linux 原生画面和交互验收，不能仅依据设计图或单元测试判断完成。
