@@ -97,6 +97,34 @@ fn pure_preview_never_mounts_format_wrapper_or_hidden_toolbar() {
 }
 
 #[test]
+fn task_on_blank_line_after_list_inserts_marker_and_undoes() {
+    let fixture = Fixture::new();
+    let original = "- [x] 天气不错\n\n\n\n## 1. 目标与范围\n";
+    let source = fixture.file("list-tail.md", original);
+    let mut rt = runtime(&[source.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.update(|s, tx| {
+        let text = s.active_doc().unwrap().editor().text.clone();
+        let at = text.find("\n\n\n##").unwrap() + 1;
+        s.active_doc_mut().unwrap().editor_mut().set_caret(at);
+        s.format_source(id, Action::Task, tx);
+        let editor = s.active_doc().unwrap().editor();
+        assert_eq!(editor.text, "- [x] 天气不错\n\n- [ ] \n\n## 1. 目标与范围\n");
+        assert!(s.formatting.notice.is_none());
+        s.active_doc_mut().unwrap().editor_mut().undo();
+        assert_eq!(s.active_doc().unwrap().editor().text, original);
+        s.active_doc_mut().unwrap().editor_mut().set_caret(at);
+        s.format_source(id, Action::TaskChecked, tx);
+        assert_eq!(s.active_doc().unwrap().editor().text, "- [x] 天气不错\n\n- [x] \n\n## 1. 目标与范围\n");
+    });
+    rt.click("format-task");
+    settle(&mut rt);
+    assert_eq!(std::fs::read(&source).unwrap(), original.as_bytes());
+}
+
+#[test]
 fn list_enter_is_one_undo_and_falls_back_for_ineligible_editor_contexts() {
     let fixture=Fixture::new();
     let source=fixture.file("list.md","- First\r\n- [x] Done");

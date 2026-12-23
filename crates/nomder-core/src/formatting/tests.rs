@@ -111,6 +111,63 @@ fn explicit_checked_task_preserves_markers_and_existing_state(){
 ```",[4,4],TaskChecked).is_err());
 }
 
+fn apply_on_blank(source: &str, at: usize, action: Action, marker: &str) -> String {
+    let patch = plan(source, [at, at], action).unwrap_or_else(|e| panic!("{source:?} at {at} {action:?}: {e:?}")).unwrap();
+    let mut output = source.to_owned();
+    output.replace_range(patch.range.clone(), &patch.replacement);
+    assert_eq!(&output[patch.range.start..patch.range.start + marker.len()], marker, "{source:?} {action:?}");
+    assert_eq!(&output[..patch.range.start], &source[..patch.range.start]);
+    assert_eq!(&output[patch.range.start + patch.replacement.len()..], &source[patch.range.end..]);
+    output
+}
+
+fn insert_marker_on_blank(source: &str, at: usize, marker: &str) -> String {
+    let mut output = source.to_owned();
+    output.insert_str(at, marker);
+    output
+}
+
+#[test]
+fn block_commands_insert_on_trailing_blank_lines_after_lists_and_quotes() {
+    let cases = [
+        ("- [x] 天气不错\n\n\n\n## 1. 目标与范围\n", "\n\n\n##"),
+        ("- [x] Done\n- [ ] Next\n\n\n## Heading\n", "\n\n\n##"),
+        ("- One\n- Two\n\n\n## Heading\n", "\n\n\n##"),
+        ("1. One\n2. Two\n\n\nNext paragraph\n", "\n\n\nNext"),
+        ("> Quote\n\n\n## Heading\n", "\n\n\n##"),
+        ("- [x] 天气不错\r\n\r\n\r\n\r\n## 1. 目标与范围\r\n", "\r\n\r\n\r\n##"),
+        ("**text**\n\n\n## Heading\n", "\n\n\n##"),
+    ];
+    for (source, needle) in cases {
+        let at = source.find(needle).unwrap() + if source.contains("\r\n") { 2 } else { 1 };
+        assert!(source[at..].starts_with('\n') || source[at..].starts_with("\r\n"), "{source:?} at {at}");
+        assert_eq!(apply_on_blank(source, at, Task, "- [ ] "), insert_marker_on_blank(source, at, "- [ ] "), "{source:?}");
+        assert_eq!(apply_on_blank(source, at, TaskChecked, "- [x] "), insert_marker_on_blank(source, at, "- [x] "), "{source:?}");
+        assert_eq!(apply_on_blank(source, at, Bullet, "- "), insert_marker_on_blank(source, at, "- "), "{source:?}");
+        assert_eq!(apply_on_blank(source, at, Number, "1. "), insert_marker_on_blank(source, at, "1. "), "{source:?}");
+        assert_eq!(apply_on_blank(source, at, Quote, "> "), insert_marker_on_blank(source, at, "> "), "{source:?}");
+        assert_eq!(plan_caret(source, at, Bold).unwrap().unwrap().replacement, "**text**", "{source:?}");
+    }
+}
+
+#[test]
+fn block_commands_still_refuse_interior_blanks_and_unsafe_contexts() {
+    let interior = "- One\n\n- Two\n";
+    let at = interior.find("\n\n- Two").unwrap() + 1;
+    for action in [Task, TaskChecked, Bullet, Number, Quote] {
+        assert_eq!(plan(interior, [at, at], action), Err(Rejection::Unsupported), "{action:?}");
+    }
+    let before_heading = "- One\n\n## Heading\n";
+    let at = before_heading.find("\n\n##").unwrap() + 1;
+    assert_eq!(plan(before_heading, [at, at], Task), Err(Rejection::Unsupported));
+    let table = "|a|b|\n|---|---|\n|1|2|\n";
+    let table_at = table.find("|1|2|").unwrap() + 1;
+    for (source, at) in [("```md\ninside\n\n", 13), (table, table_at)] {
+        assert!(plan(source, [at, at], Task).is_err(), "{source:?} at {at}");
+        assert!(plan(source, [at, at], TaskChecked).is_err(), "{source:?} at {at}");
+    }
+}
+
 fn selected_line(source: &str) -> usize {
     source.rfind('\n').map_or(0, |i| i + 1)
 }

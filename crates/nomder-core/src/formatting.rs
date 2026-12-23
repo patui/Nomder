@@ -269,8 +269,14 @@ fn block(source: &str, selection: [usize; 2], raw: Range<usize>, action: Action)
             Event::Start(Tag::Heading {..}) if !prefixes.iter().any(|p| matches!(p.2, Prefix::Heading(_))) => return Err(Unsupported),
             Event::Start(Tag::List(_) | Tag::BlockQuote(_)) => {
                 containers += 1;
-                if containers > 1 || span.start < a
-                    || prefixes.iter().any(|p| matches!(p.2, Prefix::Plain | Prefix::Blank)) {
+                // Parser list/quote spans may extend across trailing blank lines
+                // until the next heading or paragraph. Those blanks are outside
+                // the container for insertion; only a non-whitespace tail means
+                // the caret is still inside the list or quote.
+                let trailing_blank_tail = prefixes.iter().all(|p| p.2 == Prefix::Blank)
+                    && source.get(a..span.end).is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_whitespace()));
+                if containers > 1 || (!trailing_blank_tail && (span.start < a
+                    || prefixes.iter().any(|p| matches!(p.2, Prefix::Plain | Prefix::Blank)))) {
                     return Err(Unsupported);
                 }
             }
