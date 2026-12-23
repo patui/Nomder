@@ -13,7 +13,16 @@ pub(crate) struct Insertion {
     next: u64,
     pub(crate) label: TextEdit,
     pub(crate) destination: TextEdit,
-    pub(crate) error: Option<&'static str>,
+    pub(crate) error: Option<String>,
+    /// External image chosen in Insert image. It is copied into `assets/` only
+    /// when the user confirms Insert, and only while the destination still shows
+    /// the staged preview spelling (manual edits win).
+    external_image: Option<StagedImage>,
+}
+
+struct StagedImage {
+    source: PathBuf,
+    shown: String,
 }
 
 pub(crate) struct InsertDialog {
@@ -63,6 +72,7 @@ impl State {
             form.label = TextEdit::default();
             form.destination = TextEdit::default();
             form.error = None;
+            form.external_image = None;
         }
     }
 
@@ -110,6 +120,7 @@ impl State {
         form.label = label;
         form.destination = TextEdit::new("").with_input_budget(InputBudget::chars(2048));
         form.error = None;
+        form.external_image = None;
         form.dialog = Some(dialog);
         self.formatting.notice = None;
     }
@@ -156,36 +167,101 @@ impl State {
         let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial) else { return };
         let form = &self.formatting.insert;
         if form.label.is_composing() || form.destination.is_composing() {
-            self.formatting.insert.error = Some("Finish text composition before inserting.");
+            self.formatting.insert.error = Some("Finish text composition before inserting.".into());
             return;
         }
         let target = self.source_selection_stamp().expect("verified source draft");
         let kind = dialog.kind;
+        let staged = (kind == Kind::Image)
+            .then(|| form.external_image.as_ref())
+            .flatten()
+            .filter(|staged| staged.shown == form.destination.text)
+            .map(|staged| staged.source.clone());
+        if let Some(source) = staged {
+            self.submit_staged_image(serial, source, target, tx);
+            return;
+        }
         let destination = match Destination::parse(&form.destination.text) {
             Ok(value) => value,
-            Err(error) => { self.formatting.insert.error = Some(message(error)); return; }
+            Err(error) => { self.formatting.insert.error = Some(message(error).into()); return; }
         };
         if let Some(local) = destination.local()
             && let Err(error) = local_file(dialog.path.as_deref(), local, kind)
         {
-            self.formatting.insert.error = Some(error);
+            self.formatting.insert.error = Some(error.into());
             return;
         }
-        let editor = self.active_doc().expect("verified editor").editor();
-        let planned = if let Some(slot) = dialog.slash {
-            slot.source_without_slash(&editor.text).ok_or(Error::Context).and_then(|plain| {
-                insert::reference(&plain, [slot.byte; 2], kind, &form.label.text, &destination)
-                    .and_then(|patch| slot.replacing_slash(patch).ok_or(Error::Context))
-            })
-        } else {
-            insert::reference(&editor.text, target.caret, kind, &form.label.text, &destination)
-        };
-        let patch = match planned {
+        let patch = match self.plan_reference(dialog.slash, target.caret, kind, &destination) {
             Ok(plan) => plan,
-            Err(error) => { self.formatting.insert.error = Some(message(error)); return; }
+            Err(error) => { self.formatting.insert.error = Some(message(error).into()); return; }
         };
         // Nothing above opens a URL, fetches an image, imports a file or writes
         // source. Existing preview policy still applies once the user inserts.
+        self.dismiss_source_insert();
+        self.apply_format_patch(target, patch, tx);
+    }
+
+    fn plan_reference(
+        &self,
+        slash: Option<Slot>,
+        caret: [usize; 2],
+        kind: Kind,
+        destination: &Destination,
+    ) -> Result<nomder_core::formatting::Patch, Error> {
+        let form = &self.formatting.insert;
+        let editor = self.active_doc().expect("verified editor").editor();
+        if let Some(slot) = slash {
+            slot.source_without_slash(&editor.text).ok_or(Error::Context).and_then(|plain| {
+                insert::reference(&plain, [slot.byte; 2], kind, &form.label.text, destination)
+                    .and_then(|patch| slot.replacing_slash(patch).ok_or(Error::Context))
+            })
+        } else {
+            insert::reference(&editor.text, caret, kind, &form.label.text, destination)
+        }
+    }
+
+    /// Insert image with an external file staged: prove the insertion first, then
+    /// copy the file into `<doc_dir>/assets/` (never overwriting) and insert the
+    /// actual stored relative path as one undoable edit.
+    fn submit_staged_image(&mut self, serial: u64, source: PathBuf, target: Target, tx: &mut Tx) {
+        let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial) else { return };
+        let slash = dialog.slash;
+        let shown = self.formatting.insert.destination.text.clone();
+        let preview = match Destination::parse(&shown) {
+            Ok(value) => value,
+            Err(error) => { self.formatting.insert.error = Some(message(error).into()); return; }
+        };
+        // Nothing is written to disk if the caret context or label is invalid.
+        if let Err(error) = self.plan_reference(slash, target.caret, Kind::Image, &preview) {
+            self.formatting.insert.error = Some(message(error).into());
+            return;
+        }
+        let Some(dir) = dialog.path.as_deref().and_then(Path::parent).map(Path::to_owned) else {
+            self.formatting.insert.error = Some("Save this document first to use a local file.".into());
+            return;
+        };
+        let relative = match super::super::image_assets::store_dropped_image(&dir, &source) {
+            Ok(relative) => relative,
+            Err(error) => {
+                self.formatting.insert.error = Some(format!("Could not copy the image to assets: {error}"));
+                return;
+            }
+        };
+        let planned = Destination::parse(&relative)
+            .map_err(message)
+            .and_then(|destination| self.plan_reference(slash, target.caret, Kind::Image, &destination).map_err(message));
+        let patch = match planned {
+            Ok(plan) => plan,
+            Err(error) => {
+                // The copy exists but is not linked; report it instead of editing.
+                self.formatting.insert.destination =
+                    TextEdit::new(relative.clone()).with_input_budget(InputBudget::chars(2048));
+                self.formatting.insert.external_image = None;
+                self.formatting.insert.error =
+                    Some(format!("The image was copied to {relative}, but it could not be inserted: {error}"));
+                return;
+            }
+        };
         self.dismiss_source_insert();
         self.apply_format_patch(target, patch, tx);
     }
@@ -207,19 +283,42 @@ impl State {
             s.open_picker_pending = false;
             let Some(d) = s.insertion_dialog().filter(|d| d.serial == serial) else { return };
             let Some(base) = d.path.as_deref().and_then(Path::parent) else { return };
+            let form_error;
+            let mut staged = None;
             let plan = match result {
+                Ok(Some(chosen)) if kind == Kind::Image => match picker_path(base, &chosen) {
+                    Ok(relative) => local_file(d.path.as_deref(), &relative, kind).map(|()| relative),
+                    Err(outside) => {
+                        if outside_document_folder(base, &chosen) {
+                            match super::super::image_assets::planned_asset_destination(&chosen) {
+                                Ok(shown) => {
+                                    staged = Some(StagedImage { source: chosen.clone(), shown: shown.clone() });
+                                    Ok(shown)
+                                }
+                                Err(error) => Err(error),
+                            }
+                        } else {
+                            Err(outside)
+                        }
+                    }
+                },
                 Ok(Some(chosen)) => picker_path(base, &chosen)
                     .and_then(|relative| local_file(d.path.as_deref(), &relative, kind).map(|()| relative)),
                 Ok(None) => return,
                 Err(_) => Err("Could not open the file picker. You can type a relative path instead."),
             };
+            form_error = plan.as_ref().err().copied();
             let form = &mut s.formatting.insert;
             match plan {
                 Ok(relative) => {
                     form.destination = TextEdit::new(relative).with_input_budget(InputBudget::chars(2048));
                     form.error = None;
+                    form.external_image = staged;
                 }
-                Err(error) => form.error = Some(error),
+                Err(_) => {
+                    form.error = form_error.map(str::to_owned);
+                    form.external_image = None;
+                }
             }
         });
     }
@@ -246,6 +345,23 @@ fn local_file(doc: Option<&Path>, relative: &str, kind: Kind) -> Result<(), &'st
     } else {
         Err("Choose a file inside this document's folder.")
     }
+}
+
+/// True when `chosen` exists and resolves outside the document folder.
+fn outside_document_folder(base: &Path, chosen: &Path) -> bool {
+    let (Ok(base_real), Ok(chosen_real)) = (base.canonicalize(), chosen.canonicalize()) else {
+        return false;
+    };
+    if chosen_real.starts_with(&base_real) {
+        return false;
+    }
+    // An entry that itself lives inside the document folder but resolves outside
+    // is a symlink escape; keep rejecting it instead of copying its target.
+    let entry_dir = chosen
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or_else(|| std::env::current_dir().ok(), |p| p.canonicalize().ok());
+    !entry_dir.is_some_and(|dir| dir.starts_with(&base_real))
 }
 
 fn picker_path(base: &Path, chosen: &Path) -> Result<String, &'static str> {

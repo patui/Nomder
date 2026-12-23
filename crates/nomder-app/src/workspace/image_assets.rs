@@ -195,6 +195,34 @@ fn existing_asset(doc_dir: &Path, source: &Path) -> Option<String> {
     linked_image_in(doc_dir, &relative).map(|_| relative)
 }
 
+/// Validate an external image chosen in Insert image and return the destination
+/// spelling to preview (`assets/<sanitized name>`). Nothing is written: the copy
+/// happens only when the user confirms Insert.
+pub(crate) fn planned_asset_destination(source: &Path) -> Result<String, &'static str> {
+    const UNSUPPORTED: &str =
+        "Choose a supported image (png, jpg, jpeg, gif, webp or svg) up to 16 MiB.";
+    if !is_image_path(source) {
+        return Err(UNSUPPORTED);
+    }
+    let meta = fs::metadata(source).map_err(|_| "Could not read the chosen image.")?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err(UNSUPPORTED);
+    }
+    let file_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Choose a file with a portable, document-relative path.")?;
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, e.to_ascii_lowercase()),
+        _ => (file_name, "png".to_owned()),
+    };
+    let shown = format!("{ASSETS}/{}.{ext}", sanitize_stem(stem));
+    nomder_core::formatting::insert::Destination::parse(&shown)
+        .ok()
+        .and_then(|d| d.local().map(|_| shown.clone()))
+        .ok_or("Choose a file with a portable, document-relative path.")
+}
+
 /// Copy one dropped image into `assets/`; returns its document-relative destination.
 pub(crate) fn store_dropped_image(doc_dir: &Path, source: &Path) -> Result<String, String> {
     if !is_image_path(source) {
