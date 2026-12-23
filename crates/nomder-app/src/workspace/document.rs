@@ -426,6 +426,13 @@ impl Document {
             if let Some((revision, mut blocks)) = same_source_blocks {
                 blocks.retag_same_source(revision, self.preview_revision);
                 self.code_blocks = blocks;
+                // Block keys are source bytes/heading ordinals, unchanged by a layout-only
+                // revision bump. Keep the saved reading anchor valid for the new layout.
+                if let Some(snapshot) = &mut self.reading_position.snapshot
+                    && snapshot.revision == revision
+                {
+                    snapshot.revision = self.preview_revision;
+                }
             }
         }
     }
