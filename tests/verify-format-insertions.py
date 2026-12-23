@@ -100,12 +100,12 @@ def replay(binary, out, baseline=False, narrow=False):
                    theme="dark" if narrow else None, scale=1) as ui:
         ui.rpc("hello", timeout=45)
         if narrow:
-            until(lambda: node(ui, "rail-settings"), "Settings rail unavailable")
-            ui.tap("rail-settings")
+            until(lambda: node(ui, "more"), "Settings rail unavailable")
+            ui.tap("more"); ui.tap("settings")
             until(lambda: node(ui, "settings-dark"), "Dark appearance option unavailable")
             ui.tap("settings-dark")
             ui.tap("settings-back")
-            until(lambda: node(ui, "workspace-activity-rail"), "document did not return")
+            until(lambda: node(ui, "workspace-top-bar"), "document did not return")
         assert not node(ui, "format-menu-trigger"), "format controls appeared in pure Preview"
         ui.tap("mode-editor" if narrow else "mode-split")
         raw_source(ui, SOURCE)

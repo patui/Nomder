@@ -73,6 +73,9 @@ pub(crate) struct State {
     pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) outline: bool,
     pub(crate) folders: folder_tree::FolderTree,
+    // Per-mode workspace preference; hiding does not discard folder/outline state.
+    pub(crate) show_reading_workspace: bool,
+    pub(crate) show_edit_workspace: bool,
     pub(crate) formatting: formatting::Formatting,
     #[cfg(feature = "table-structure-edit")]
     pub(crate) table_edit: table_edit::TableEdit,
@@ -137,6 +140,8 @@ impl Default for State {
             settings: Default::default(),
             outline: false,
             folders: Default::default(),
+            show_reading_workspace: false,
+            show_edit_workspace: true,
             formatting: Default::default(),
             #[cfg(feature = "table-structure-edit")]
             table_edit: Default::default(),
@@ -185,6 +190,18 @@ impl Default for State {
         }
     }
 }
+impl State {
+    pub(crate) fn workspace_visible(&self) -> bool {
+        if self.active_doc().is_some_and(|d| d.mode.editor()) { self.show_edit_workspace }
+        else { self.show_reading_workspace }
+    }
+
+    pub(crate) fn set_workspace_visible(&mut self, visible: bool) {
+        if self.active_doc().is_some_and(|d| d.mode.editor()) { self.show_edit_workspace = visible; }
+        else { self.show_reading_workspace = visible; }
+    }
+}
+
 impl State {
     pub(crate) fn reveal_active_tab(&self, tx: &mut rune::Tx) {
         if let Some(id) = self.active_id() {

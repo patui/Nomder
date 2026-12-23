@@ -94,10 +94,10 @@ def replay(binary, out, baseline, narrow):
         ui.rpc("hello", timeout=45)
         assert not node(ui, "source-slash-option-rule"), "Preview must not contain source commands"
         if narrow:
-            ui.tap("rail-settings")
+            ui.tap("more"); ui.tap("settings")
             wait_for(lambda: node(ui,"settings-dark"), "Appearance Settings did not mount")
             ui.tap("settings-dark"); ui.tap("settings-back")
-            wait_for(lambda: node(ui,"workspace-activity-rail"), "dark workspace did not remount")
+            wait_for(lambda: node(ui,"workspace-top-bar"), "dark workspace did not remount")
         ui.tap("mode-editor" if narrow else "mode-split")
         raw(ui, SOURCE)
         wait_for(lambda: node(ui, "format-menu-trigger"), "wrong baseline: no frozen Format toolbar")

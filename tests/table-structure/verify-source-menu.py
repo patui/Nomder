@@ -78,12 +78,12 @@ def main():
                    size=(args.width, 780), duration=170, scale=1, theme=args.theme) as ui:
         assert ui.rpc("hello", timeout=40).get("transport") == "stdin"
         if args.theme == "dark":
-            wait(lambda: node(ui, "rail-settings"), "settings rail missing")
-            ui.tap("rail-settings")
+            wait(lambda: node(ui, "more"), "settings rail missing")
+            ui.tap("more"); ui.tap("settings")
             wait(lambda: node(ui, "settings-dark"), "dark appearance missing")
             ui.tap("settings-dark")
             ui.tap("settings-back")
-            wait(lambda: node(ui, "workspace-activity-rail"), "document did not return")
+            wait(lambda: node(ui, "workspace-top-bar"), "document did not return")
             ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
         ui.wait("Component", seconds=20)
         assert not node(ui, "table-actions-trigger"), "read-only preview should not mount a source action"

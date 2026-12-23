@@ -59,7 +59,7 @@ def main():
             tap(ui,ids[0]);wait(lambda:node(ui,'history-native-diff') or text_(ui,'changes'),'real Rune diff not visible')
             wait(lambda:text_(ui,'changes') and not text_(ui,'Comparing versions…'),'diff still pending')
             image,tree=paint(ui,out,'history')
-            metrics=visual.geom(tree,image,(54,97),completed=False)
+            metrics=visual.geom(tree,image,(0,97),completed=False)
             visual.pair(Image.open(a.history_reference).convert('RGB'),image,out/'history')
             actions=[n for n in tree if (n.get('key') or '').startswith('history-hunk-')]
             assert len(actions)>=2 and len({n['key'] for n in actions})==len(actions),'verified native change controls missing or duplicated'

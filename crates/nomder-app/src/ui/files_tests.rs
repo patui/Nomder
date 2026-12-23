@@ -31,9 +31,10 @@ fn open_folder_is_lazy_and_opening_the_active_file_preserves_the_existing_tab() 
     let mut rt = runtime(&[a.clone()]);
     settle(&mut rt);
     let initial = open_ids(&rt);
-    rt.click("rail-files");
+    assert!(rt.find("workspace-activity-rail").is_none());
+    if !rt.state.workspace_visible() { rt.click("workspace-toggle"); }
     settle(&mut rt);
-    assert!(rt.state.folders.shown);
+    assert!(rt.state.folders.shown && rt.state.workspace_visible());
     rt.click("files-open-folder");
     assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Folder);
     rt.resolve_file_dialog(Some(root.clone())).unwrap();
@@ -78,7 +79,7 @@ fn cancelling_the_picker_keeps_the_existing_root_and_leaves_tabs_alone() {
     let fixture = Fixture::new();
     let note = fixture.file("root.md", "# root");
     let mut rt = runtime(&[note]);
-    rt.click("rail-files");
+    if !rt.state.workspace_visible() { rt.click("workspace-toggle"); }
     settle(&mut rt);
     rt.click("files-open-folder");
     rt.resolve_file_dialog(Some(fixture.0.clone())).unwrap();
@@ -102,7 +103,7 @@ fn keyboard_activation_uses_the_tab_opener_and_history_returns_to_the_same_files
     let note = fixture.file("Project/Architecture.md", "# Architecture");
     let mut rt = runtime(&[]);
     rt.update(|s, _| { s.history.configure(fixture.0.join("profile")); });
-    rt.click("rail-files");
+    if !rt.state.workspace_visible() { rt.click("workspace-toggle"); }
     settle(&mut rt);
     rt.click("files-open-folder");
     rt.resolve_file_dialog(Some(root)).unwrap();
@@ -112,7 +113,8 @@ fn keyboard_activation_uses_the_tab_opener_and_history_returns_to_the_same_files
     let empty = child(&rt, Some(&root), "empty").unwrap();
     let note_row = child(&rt, Some(&root), "Architecture.md").unwrap();
     rt.click(&empty);
-    until(&mut rt, |rt| rt.state.folders.notice.as_deref().is_some_and(|n| n.contains("no visible")));
+    until(&mut rt, |rt| rt.state.folders.notice.is_none());
+    assert!(!rt.state.folders.tree.has_children(&empty));
     assert!(rt.state.folders.tree.is_branch(&empty));
     assert_eq!(open_ids(&rt), ids);
     rt.update(|_, tx| tx.focus("workspace-files-tree", true));
@@ -125,10 +127,10 @@ fn keyboard_activation_uses_the_tab_opener_and_history_returns_to_the_same_files
     assert_eq!(active_path(&rt), Some(note.as_path()));
     let active = rt.state.active_id();
     let all_tabs = open_ids(&rt);
-    rt.click("rail-history");
+    rt.click("mode-history");
     settle(&mut rt);
     assert!(rt.state.history.workbench.open());
-    rt.click("rail-files");
+    rt.click("workspace-toggle");
     settle(&mut rt);
     assert!(!rt.state.history.workbench.open());
     assert!(rt.state.folders.shown);
@@ -153,4 +155,44 @@ fn choosing_a_second_root_prevents_an_old_scan_from_replacing_it() {
     let root = child(&rt, None, "Second").unwrap();
     assert!(child(&rt, Some(&root), "current.md").is_some());
     assert!(child(&rt, None, "First").is_none());
+}
+
+#[test]
+fn refreshing_a_loaded_branch_keeps_ids_and_tabs_and_collapsing_hides_the_whole_workspace() {
+    let f=Fixture::new();let root=f.0.join("Project");fs::create_dir_all(root.join("docs")).unwrap();
+    let first=f.file("Project/docs/first.md","# first");
+    let mut rt=runtime(&[first.clone()]);
+    settle(&mut rt);
+    assert!(rt.find("files-panel").is_none());
+    rt.click("workspace-toggle");settle(&mut rt);
+    rt.click("files-open-folder");rt.resolve_file_dialog(Some(root.clone())).unwrap();
+    until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
+    let root_id=child(&rt,None,"Project").unwrap();
+    let docs=child(&rt,Some(&root_id),"docs").unwrap();
+    rt.click(&docs);until(&mut rt,|rt|child(rt,Some(&docs),"first.md").is_some());
+    let row=child(&rt,Some(&docs),"first.md").unwrap();rt.click(&row);settle(&mut rt);
+    let tabs=open_ids(&rt);let active=rt.state.active_id();
+    f.file("Project/docs/added.md","# added");
+    rt.update(|s,tx|s.folders.refresh_polling(tx));
+    until(&mut rt,|rt|child(rt,Some(&docs),"added.md").is_some());
+    assert_eq!(child(&rt,Some(&docs),"first.md").as_deref(),Some(row.as_str()));
+    assert!(rt.state.folders.tree.is_expanded(&docs));
+    assert_eq!(rt.state.folders.tree.cursor(),Some(row.as_str()));
+    rt.click("workspace-toggle");settle(&mut rt);assert!(rt.find("files-panel").is_none());
+    rt.click("workspace-toggle");settle(&mut rt);assert!(rt.state.folders.tree.is_expanded(&docs));
+    assert_eq!(open_ids(&rt),tabs);assert_eq!(rt.state.active_id(),active);
+    assert_eq!(fs::read_to_string(first).unwrap(),"# first");
+}
+
+#[test]
+fn selecting_a_preview_file_from_editor_files_keeps_the_files_workspace_mounted(){
+    let f=Fixture::new();let a=f.file("A.md","# A");let b=f.file("B.md","# B");
+    let mut rt=runtime(&[a]);settle(&mut rt);rt.click("mode-editor");settle(&mut rt);
+    assert!(rt.state.workspace_visible());
+    rt.click("files-open-folder");rt.resolve_file_dialog(Some(f.0.clone())).unwrap();
+    until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
+    let root=rt.state.folders.tree.children(None).next().unwrap().to_owned();
+    let row=child(&rt,Some(&root),"B.md").unwrap();rt.click(&row);settle(&mut rt);
+    assert_eq!(active_path(&rt),Some(b.as_path()));
+    assert!(rt.state.workspace_visible() && rt.find("files-panel").is_some());
 }

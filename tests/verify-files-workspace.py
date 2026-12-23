@@ -59,11 +59,14 @@ def ordered(ui, keys):
 
 
 def choose_dark(ui):
-    ui.tap("rail-settings")
+    eventually(lambda:live(ui,key="more"), "More menu trigger did not mount")
+    ui.rpc("input",{"events":[dict(t=0,type="tap",key="more")]},timeout=30)
+    eventually(lambda:live(ui,key="settings"), "Settings menu entry did not mount")
+    ui.rpc("input",{"events":[dict(t=0,type="tap",key="settings")]},timeout=30)
     eventually(lambda: live(ui, key="settings-dark"), "Appearance Settings did not mount")
     ui.tap("settings-dark")
     ui.tap("settings-back")
-    eventually(lambda: live(ui, key="workspace-activity-rail"), "dark editor did not remount")
+    eventually(lambda: live(ui, key="workspace-top-bar"), "dark editor did not remount")
     ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
 
 
@@ -96,8 +99,8 @@ def run(binary, output, theme="light"):
             doc = tab["key"].removeprefix("select-")
             assert doc.isdecimal(), tab
             before = tabs(ui)
-            ui.tap("rail-files")
-            eventually(lambda: live(ui, key="files-open-folder"), "Files rail did not show its pane")
+            if not live(ui,key="files-panel"): ui.tap("workspace-toggle")
+            eventually(lambda: live(ui, key="files-open-folder"), "Files pane did not mount")
             assert tabs(ui) == before
             ui.tap("files-open-folder")
             eventually(lambda: (d := chooser(ui)) and d.get("kind") == "folder", "native folder dialog absent")
@@ -113,17 +116,17 @@ def run(binary, output, theme="light"):
             ui.tap(named["key"])
             assert tabs(ui) == before, "opening the current file duplicated or replaced its tab"
             assert live(ui, key="input"), "opening the current file changed the Split mode"
-            ui.tap("rail-outline")
+            ui.tap("outline-direct")
             ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
-            rect = ordered(ui, ["workspace-activity-rail", "workspace-sidebar",
-                                f"editor-scroll-{doc}", f"scroll-{doc}"])
+            rect = ordered(ui, ["workspace-sidebar", f"editor-scroll-{doc}", f"scroll-{doc}", f"outline-panel-{doc}"])
             tree = eventually(lambda: live(ui, key="files-panel"), "Files pane not visible")["rect"]
             outline = eventually(lambda: live(ui, key=f"outline-panel-{doc}"), "Outline must reuse the Files column")["rect"]
             print("logical layout", rect, "Files", tree, "Outline", outline, flush=True)
-            assert abs(tree[0] - outline[0]) <= 2. and tree[1] + tree[3] <= outline[1] + 1.
-            assert 45 <= rect["workspace-activity-rail"][2] <= 56
+            assert tree[0] < 2. and outline[0] > tree[0] + tree[2] and not live(ui,key="workspace-activity-rail")
+            tab_bar=live(ui,key="workspace-top-bar")["rect"]
+            assert abs(tree[1]-tab_bar[1])<=1 and abs(tree[0]+tree[2]+1-tab_bar[0])<=2,(tree,tab_bar)
             assert 220 <= rect["workspace-sidebar"][2] <= 255
-            assert all(rect[k][2] >= 480 for k in (f"editor-scroll-{doc}", f"scroll-{doc}"))
+            assert all(rect[k][2] >= 450 for k in (f"editor-scroll-{doc}", f"scroll-{doc}"))
             ui.wait("Rendering architecture", seconds=12)
             ui.rpc("input", {"event": {"t": 0, "type": "move", "x": 900, "y": 840}})
             ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
@@ -180,7 +183,7 @@ def routes(binary, output):
             assert doc.isdecimal(), tab
             before = tabs(ui)
 
-            ui.tap("rail-files")
+            ui.tap("workspace-toggle")
             eventually(lambda: live(ui, key="files-open-folder"), "Files panel absent in continuous preview")
             ui.tap("files-open-folder")
             eventually(lambda: (d := chooser(ui)) and d.get("kind") == "folder",
@@ -190,7 +193,7 @@ def routes(binary, output):
             ui.tap(row["key"])
             assert tabs(ui) == before and live(ui, key="continuous-view")
 
-            ui.tap("rail-outline")
+            ui.tap("outline-direct")
             panel = eventually(lambda: live(ui, key=f"outline-panel-{doc}"),
                                "Stage D outline disappeared next to Files")
             final_row = eventually(lambda: live(ui, label=target, role="button"),
@@ -227,16 +230,16 @@ def routes(binary, output):
                 assert abs(heading["rect"][1] - title_y) <= 3., (route, title_y, heading["rect"])
                 return heading["rect"][1]
 
-            ui.tap("rail-settings")
+            ui.tap("more"); ui.tap("settings")
             eventually(lambda: live(ui, key="settings-back"), "Settings rail did not open Settings")
             assert not live(ui, key="continuous-view"), "Settings did not unmount the workspace"
             ui.tap("settings-back")
             settings_y = remounted("Settings")
 
-            ui.tap("rail-history")
-            eventually(lambda: live(ui, key="history-activity-rail"), "History rail did not enter Local history")
+            ui.tap("mode-history")
+            eventually(lambda: live(ui, key="history-sidebar"), "History rail did not enter Local history")
             assert not live(ui, key="continuous-view"), "History did not unmount the workspace"
-            ui.tap("rail-files")
+            ui.tap("workspace-toggle")
             history_y = remounted("History")
             shot = ui.folder / "nomder-files-continuous.png"
             ui.rpc("snap", {"path": str(shot)}, timeout=25)
@@ -264,7 +267,7 @@ def narrow(binary, output):
             doc = tab["key"].removeprefix("select-")
             before = tabs(ui)
             ui.tap("mode-editor")
-            ui.tap("rail-files")
+            if not live(ui,key="files-panel"): ui.tap("workspace-toggle")
             eventually(lambda: live(ui, key="files-open-folder"), "narrow Files absent")
             ui.tap("files-open-folder")
             eventually(lambda: (d := chooser(ui)) and d.get("kind") == "folder", "narrow folder chooser absent")
@@ -272,9 +275,8 @@ def narrow(binary, output):
             eventually(lambda: node(ui, note.name), "narrow file row absent")
             ui.tap("mode-split")
             ui.rpc("wait", {"idle":True,"timeout":12},timeout=16)
-            compact = ordered(ui, ["workspace-activity-rail", "workspace-sidebar",
-                                   f"editor-scroll-{doc}", f"scroll-{doc}"])
-            assert compact["workspace-activity-rail"][2] == 44.
+            compact = ordered(ui, ["workspace-sidebar", f"editor-scroll-{doc}", f"scroll-{doc}"])
+            assert compact["workspace-sidebar"][0] < 2.
             assert all(compact[k][2] >= 160. for k in (f"editor-scroll-{doc}", f"scroll-{doc}")), compact
             assert compact[f"scroll-{doc}"][0] + compact[f"scroll-{doc}"][2] <= 621.
             ui.rpc("input", {"event":{"t":0,"type":"move","x":610,"y":650}})
@@ -283,12 +285,13 @@ def narrow(binary, output):
             ui.rpc("snap", {"path":str(opened)},timeout=25)
             shutil.copyfile(opened, output / opened.name)
             ui.tap("mode-editor")
-            ui.tap("rail-files")
+            ui.tap("workspace-toggle")
             ui.rpc("wait", {"idle":True,"timeout":12},timeout=16)
             eventually(lambda: not live(ui, key="files-panel"), "Files did not collapse")
-            rail = live(ui,key="workspace-activity-rail")["rect"]
+            assert not live(ui,key="workspace-activity-rail")
+            rail = [0.,0.,0.,0.]
             editor = live(ui,key=f"editor-scroll-{doc}")["rect"]
-            assert rail[2] == 44 and editor[2] >= 560, (rail,editor)
+            assert rail[2] == 0 and editor[2] >= 600, (rail,editor)
             assert tabs(ui) == before and live(ui,key="input")
             ui.rpc("input", {"event":{"t":0,"type":"move","x":570,"y":650}})
             ui.rpc("wait", {"idle":True,"timeout":12},timeout=16)

@@ -1345,7 +1345,7 @@ fn adaptive_plain_preview_records_width_without_an_extra_root_view() {
     let viewport = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()))
         .expect("mounted preview viewport");
     let width = (viewport.rect[2] - 54.).floor() as u32; // 27-point padding per side
-    assert_eq!(width, 848, "54-point rail and 1-point divider reduce the old 903-point body");
+    assert_eq!(width, 903, "focused reading reserves no left workspace width");
     assert_eq!(doc.reading_position.body_widths[0], Some(width));
     assert_eq!(rt.present_view_commits() - before, 1);
 }

@@ -36,6 +36,8 @@ pub(crate) struct FileWatch {
 #[derive(Default)]
 struct Inbox {
     opened: HashSet<PathBuf>,
+    dirs: HashSet<PathBuf>,
+    pending_dirs: HashMap<PathBuf, Burst>,
     pending: HashMap<PathBuf, Burst>,
     #[cfg(target_os = "linux")]
     atomic: atomic_publish::Evidence,
@@ -51,6 +53,7 @@ struct Burst {
 #[derive(Default)]
 pub(crate) struct Batch {
     pub(crate) ready: HashSet<PathBuf>,
+    pub(crate) ready_dirs: HashSet<PathBuf>,
     pub(crate) skip_poll: HashSet<PathBuf>,
     pub(crate) wake_after: Option<Duration>,
 }
@@ -95,6 +98,7 @@ impl FileWatch {
                             .opened
                             .iter()
                             .filter_map(|p| p.parent().map(Path::to_path_buf))
+                            .chain(state.dirs.iter().cloned())
                             .collect()
                     };
                     // Forget missing/removed roots so a recreated directory can
@@ -136,6 +140,17 @@ impl FileWatch {
         }
     }
 
+    pub(crate) fn set_dirs(&self, dirs: impl IntoIterator<Item = PathBuf>) {
+        let next: HashSet<_> = dirs.into_iter().collect();
+        let mut state = self.inbox.lock().unwrap_or_else(|err| err.into_inner());
+        if next != state.dirs {
+            state.pending_dirs.retain(|path, _| next.contains(path));
+            state.dirs = next;
+            drop(state);
+            let _ = self.update.try_send(());
+        }
+    }
+
     pub(crate) fn drain(&self, now: Instant, fallback_due: bool) -> Batch {
         self.inbox
             .lock()
@@ -146,6 +161,27 @@ impl FileWatch {
 
 impl Inbox {
     fn notice(&mut self, result: notify::Result<Event>, now: Instant) -> bool {
+        // Independent directory lane. File content/metadata edits must not rebuild the tree.
+        let dirs = match &result {
+            Ok(event) if !event.need_rescan() => {
+                if matches!(event.kind, EventKind::Create(_) | EventKind::Remove(_) | EventKind::Any
+                    | EventKind::Modify(ModifyKind::Name(_) | ModifyKind::Any | ModifyKind::Other)) {
+                    self.dirs.iter().filter(|dir| event.paths.iter().any(|path|
+                        path == *dir || same_file_path(path, dir) || path.parent().is_some_and(|parent| same_file_path(parent, dir))))
+                        .cloned().collect()
+                } else { HashSet::new() }
+            }
+            _ => self.dirs.clone(),
+        };
+        let mut dir_fresh = false;
+        for path in dirs {
+            self.pending_dirs.entry(path).and_modify(|queued| {
+                queued.due = (now + SETTLE).min(queued.first + MAX_WAIT);
+            }).or_insert_with(|| {
+                dir_fresh = true;
+                Burst { first: now, due: now + SETTLE, #[cfg(target_os = "linux")] awaiting_pair: None }
+            });
+        }
         #[cfg(target_os = "linux")]
         let hint = match &result {
             Ok(event) if !event.need_rescan() => self.atomic.observe(event, now, &self.opened),
@@ -162,7 +198,7 @@ impl Inbox {
                         EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime))
                     )
                 {
-                    return false;
+                    return dir_fresh;
                 }
                 let mut hit = HashSet::new();
                 for p in &event.paths {
@@ -184,7 +220,7 @@ impl Inbox {
             // Recheck currently open files and keep the independent poll tick.
             _ => self.opened.clone(),
         };
-        let mut fresh = false;
+        let mut fresh = dir_fresh;
         for path in paths {
             self.pending
                 .entry(path)
@@ -236,6 +272,16 @@ impl Inbox {
                 true
             }
         });
+        self.pending_dirs.retain(|path, queued| {
+            if queued.due <= now {
+                result.ready_dirs.insert(path.clone());
+                false
+            } else {
+                let left = queued.due - now;
+                result.wake_after = Some(result.wake_after.map_or(left, |earlier| earlier.min(left)));
+                true
+            }
+        });
         result
     }
 }
@@ -257,6 +303,46 @@ fn same_file_path(opened: &Path, reported: &Path) -> bool {
 mod tests {
     use super::*;
     use notify::event::{AccessKind, DataChange, RenameMode};
+
+    #[test]
+    fn directory_notifications_are_independent_and_include_both_rename_parents() {
+        let a=PathBuf::from("root/a");let b=PathBuf::from("root/b");
+        let now=Instant::now();let mut inbox=Inbox::default();
+        inbox.dirs.extend([a.clone(),b.clone()]);
+        let doc=a.join("existing.md");inbox.opened.insert(doc.clone());
+        let event=Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Any))).add_path(doc.clone());
+        assert!(inbox.notice(Ok(event),now));
+        assert!(inbox.pending_dirs.is_empty());
+        let event=Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(a.join("old.md")).add_path(b.join("new.md"));
+        assert!(inbox.notice(Ok(event),now));
+        let batch=inbox.drain(now+SETTLE,false);
+        assert_eq!(batch.ready_dirs,HashSet::from([a,b]));
+        assert_eq!(batch.ready,HashSet::from([doc]));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_native_watch_receives_folder_only_changes_without_document_or_polling() {
+        let dir = std::env::temp_dir().join(format!("nomder-dir-watch-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&dir).unwrap();
+        let dir=std::fs::canonicalize(dir).unwrap();
+        let watch=FileWatch::start(Arc::new(||{})).expect("native watcher");
+        watch.set_dirs([dir.clone()]);
+        // The registration thread is asynchronous. Trigger distinct real file
+        // additions until it sees one; drain never invokes any polling fallback.
+        let start=Instant::now();let mut seen=false;let mut index=0;
+        while start.elapsed()<Duration::from_secs(5){
+            std::fs::write(dir.join(format!("probe-{index}.md")),b"test").unwrap();index+=1;
+            thread::sleep(Duration::from_millis(150));
+            let batch=watch.drain(Instant::now(),false);
+            assert!(batch.ready.is_empty());
+            if batch.ready_dirs.contains(&dir){seen=true;break;}
+        }
+        drop(watch);std::fs::remove_dir_all(dir).unwrap();
+        assert!(seen,"real directory event never arrived");
+    }
 
     #[test]
     fn ignores_reads_and_unopened_files_and_coalesces_repeated_renames() {

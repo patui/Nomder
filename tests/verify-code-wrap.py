@@ -22,10 +22,10 @@ def frame(ui, key):
     return eventually(lambda: (n:=state(ui,key)) and n['rect'][2]>0 and n['rect'][3]>0 and n, f'{key} missing')
 
 def choose_dark(ui):
-    ui.tap("rail-settings")
+    ui.tap("more"); ui.tap("settings")
     eventually(lambda:state(ui,"settings-dark"),"Appearance Settings not mounted")
     ui.tap("settings-dark");ui.tap("settings-back")
-    eventually(lambda:state(ui,"workspace-activity-rail"),"dark workspace not mounted")
+    eventually(lambda:state(ui,"workspace-top-bar"),"dark workspace not mounted")
     ui.rpc("wait",{"idle":True,"timeout":12},timeout=16)
 
 def snap(ui, name, theme=None):

@@ -135,6 +135,8 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .min_width(225.)
         .item(action("open", "Open…", open_dialog).shortcut(format!("{modifier}O")))
         .item(action("settings", "Settings…", super::settings::open).shortcut(format!("{modifier},")))
+        .item(action("files-workspace", if s.workspace_visible() && !s.history.workbench.open() {"Hide Files"} else {"Show Files"},
+             super::window::toggle_workspace))
         .item(
             action("show-recent", "Recent Files", State::show_recent)
                 .shortcut(format!("{modifier}E")),

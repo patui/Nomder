@@ -39,7 +39,6 @@ pub(crate) mod typography;
 #[cfg(test)]
 mod typography_tests;
 mod window;
-mod workspace_rail;
 
 pub(crate) use window::HEIGHT as TITLEBAR_HEIGHT;
 
@@ -66,17 +65,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.history.workbench.open() && s.pending_close.is_none() {
         let width=cx.window_size().0;
-        let rail = workspace_rail::width(width);
         let mut overlays=Vec::new();
         let root=col().w_full().h_full().fill(p.reading)
             .child(window::titlebar(s,cx,&p))
             .child(chrome::top_bar(s,&k,&p,&mut overlays))
             .child(row().w_full().h(19.).px(12.).items_center().fill(k.c.layer_01)
                 .child(text("Workspace  /  Local history").font(k.ty.small).color(k.c.text_muted)))
-            .child(row().w_full().grow(1.).min_h(0.)
-                .child(workspace_rail::render(s, &k, &p, rail, true))
-                .child(el().w(1.).h_full().fill(p.divider))
-                .child(history_view::render(s,&k,(width-rail-1.).max(1.))));
+            .child(history_view::render(s,&k,width.max(1.)));
         return rune_kit::root(root,overlays);
     }
     let reading_bg = p.reading;
@@ -107,25 +102,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .map(|d| d.id),
     );
     let width = cx.window_size().0;
-    let rail = workspace_rail::width(width);
+    let workspace_visible = s.workspace_visible();
+    let show_files = workspace_visible && s.folders.shown;
     let show_outline = outline::shown(s);
-    let sidebar_width = if s.folders.shown { files::width(width) + 1. }
-        else if show_outline { (width * 0.28).clamp(140., 238.) + 1. } else { 0. };
-    let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.)
-        .child(workspace_rail::render(s, &k, &p, rail, false))
-        .child(el().w(1.).h_full().fill(divider));
-    if s.folders.shown {
-        let mut sidebar = col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.);
-        sidebar = sidebar.child(files::pane(s, &k, &p));
-        if show_outline {
-            let height = (cx.window_size().1 * 0.31).clamp(105., 230.);
-            sidebar = sidebar.child(el().h(1.).w_full().fill(divider))
-                .child(outline::pane(s, &p, width).w_full().h(height).min_h(0.));
-        }
-        body = body.child(sidebar).child(el().w(1.).h_full().fill(divider));
-    } else if show_outline {
-        body = body.child(outline::pane(s, &p, width)).child(el().w(1.).h_full().fill(divider));
-    }
+    let sidebar_width = if show_files { files::width(width) + 1. } else { 0. };
+    let outline_width = if show_outline { (width * 0.28).clamp(140., 238.) + 1. } else { 0. };
+    let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
     if let Some(d) = d {
         let editor = || editor::pane(s, &k, p.reading);
         let reading = || continuous::pane(s, &k, p.reading)
@@ -149,7 +131,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .min_w(0.),
         };
         body = body.child(if d.editable() && d.mode.editor() {
-            let band = formatting_toolbar::toolbar(s, &k, &p, (width - rail - 1. - sidebar_width).max(0.), &mut overlays);
+            let band = formatting_toolbar::toolbar(s, &k, &p, (width - sidebar_width - outline_width).max(0.), &mut overlays);
             slash::show(s, cx, &k, &mut overlays);
             col().key("format-document").grow(1.).h_full().min_h(0.).min_w(0.)
                 .child(band).child(document)
@@ -199,35 +181,34 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    if show_outline { body = body.child(el().w(1.).h_full().fill(divider)).child(outline::pane(s, &p, width)); }
     s.remote_images.borrow_mut().end();
-    let mut root = col()
-        .w_full()
-        .h_full()
+    let mut content = col().key("workspace-content")
+        .grow(1.).h_full().min_w(0.).min_h(0.)
         .fill(reading_bg)
-        .child(window::titlebar(s, cx, &p))
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
     if d.is_some_and(|d| d.large.is_some()) {
         if !continuous::active(s) {
-            root = root.child(panels::large_reader(s));
+            content = content.child(panels::large_reader(s));
         }
         if let Some(status) = continuous::status(s) {
-            root = root.child(status);
+            content = content.child(status);
         }
     }
     if show_find {
-        root = root.child(panels::find_panel(s, count).key("find-panel"));
+        content = content.child(panels::find_panel(s, count).key("find-panel"));
     }
-    if s.history.naming.is_some() { root=root.child(snapshot_name::panel(s)); }
+    if s.history.naming.is_some() { content=content.child(snapshot_name::panel(s)); }
     if s.tab_rename.is_some() {
-        root = root.child(tab_rename::panel(s));
+        content = content.child(tab_rename::panel(s));
     }
     if let Some(action) = s.pending_close {
         let prompt = match action {
             Close::Tab(_) => "This tab has unsaved changes.",
             Close::Window => "There are tabs with unsaved changes.",
         };
-        root = root.child(
+        content = content.child(
             row()
                 .key("pending-close")
                 .w_full()
@@ -263,9 +244,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )),
         );
     }
-    root = root.child(body);
-    if let Some(conflict) = conflict::banner(s, cx.window_size().0) {
-        root = root.child(conflict);
+    content = content.child(body);
+    if let Some(conflict) = conflict::banner(s, (width - sidebar_width).max(1.)) {
+        content = content.child(conflict);
     }
     let warning = if let Some(hint) = s.tab_drag.boundary_hint() {
         Some(hint)
@@ -290,7 +271,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .fill(t.bg)
             .child(text(message).font(type_::LABEL).color(t.text))
             .child(el().grow(1.));
-        root = root.child(if s.session_warning.as_deref() == Some(message) {
+        content = content.child(if s.session_warning.as_deref() == Some(message) {
             status
         } else {
             status.child(button("clear-status", "×", s.dark, |s, _| {
@@ -298,6 +279,18 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             }))
         });
     }
+    // The Files pane starts directly below the title bar. Tabs, document actions and
+    // the document share one keyed right-hand column, so they expand together when
+    // the Files workspace is toggled. No document/tab state is moved into the sidebar.
+    let mut shell = row().key("workspace-shell").w_full().grow(1.).min_h(0.);
+    if show_files {
+        shell = shell.child(col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.)
+            .child(files::pane(s, &k, &p)))
+            .child(el().w(1.).h_full().fill(divider));
+    }
+    let root = col().w_full().h_full().fill(reading_bg)
+        .child(window::titlebar(s, cx, &p))
+        .child(shell.child(content));
     let root = root.on_drop_files(|s: &mut State, files, tx| {
         settings::open_files(s, files, tx);
     });
@@ -305,5 +298,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     file_associations::dialog(s, &k, &mut overlays);
     let (width, height) = cx.window_size();
     preview_media::overlays(s, &k, [width, height], &mut overlays);
+    files::create_dialog(s,&k,&mut overlays);
     rune_kit::root(root, overlays)
 }

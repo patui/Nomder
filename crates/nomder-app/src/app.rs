@@ -135,12 +135,14 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         .map(|watch| watch.drain(now, polling_due));
     if let Some(batch) = &batch {
         changed |= s.refresh_watched(&batch.ready);
+        s.folders.refresh_notified(&batch.ready_dirs, tx);
         if let Some(after) = batch.wake_after {
             tx.wake_after(after);
         }
     }
     if polling_due {
         s.last_check = now;
+        s.folders.refresh_polling(tx);
         if !s.capture_continuous_position(true, tx) {
             changed |= s.persist_session();
         }
@@ -158,6 +160,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
     changed |= s.folders.poll(tx);
+    let (created, path) = s.folders.poll_create(tx);
+    changed |= created;
+    if let Some(path) = path { crate::ui::settings::open_files(s, &[path], tx); s.set_mode(crate::workspace::Mode::Editor,tx); s.set_workspace_visible(true); }
+    if let Some(watch) = &s.file_watch { watch.set_dirs(s.folders.watched_dirs()); }
     changed | s.poll_residency()
 }
 fn init() -> State {
@@ -188,7 +194,7 @@ fn init() -> State {
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // The modal owns the keyboard, not the document or application shortcuts.
-    if s.insertion_dialog().is_some() { return false; }
+    if s.insertion_dialog().is_some() || s.folders.create_dialog_open() { return false; }
     if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
         return true;
