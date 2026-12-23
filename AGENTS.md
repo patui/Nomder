@@ -27,6 +27,7 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 - Type: `Bug`, `Feature`, `UX`, `Performance`, `Refactor`, `Test`, `Docs`, `Research`, or `Process`.
 - Module: use a stable subsystem name, e.g. `Editor`, `History`, `Files`, `Preview`, `Settings`, `Rendering`, `Repository`, or another relevant established module.
 - Use a concise actionable outcome, preferably English; one issue per independent goal. Record bot owner, task branch, scope, acceptance criteria, and progress in the body/labels rather than the title. Never change another bot's ownership or acceptance criteria when normalizing its title.
+- Exactly one `agent:<name>` ownership label is required for each implementation Issue. Use `agent:unassigned` until claimed, then replace it with the responsible bot's label (not both). Existing labels: `agent:gpt`, `agent:grok`, `agent:claude`, `agent:gemini`, `agent:codex`, `agent:copilot`, `agent:cursor`, `agent:antigravity`, `agent:qwen`, `agent:opencode`, `agent:unassigned`. Reserve unused identities; do not assign a bot without agreement. Agent labels indicate developer ownership only, not model selection or reviewer identity. Non-task rule/index Issues are exempt. Keep the responsible bot and branch in the body as well. Preserve unrelated labels.
 - Check existing Issues before creating one; preserve the original issue number and discussion when renaming. Keep the [repository rules index (#9)](https://github.com/patui/Nomder/issues/9) open for easy discovery; this file is authoritative.
 
 ## 3. Verify before publishing
