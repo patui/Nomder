@@ -289,16 +289,31 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         None
     };
     let link_back = s.can_go_back_link();
+    let mut status_bar: Option<El> = None;
+    // Reading statistics sit at the right end of the status bar. The bar is
+    // shown whenever there is a message, a link Back button, or statistics.
+    let stats = s.reading_stats_label();
+    let stats_item = |label: String| {
+        text(label)
+            .key("reading-stats")
+            .truncate()
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+    };
     if let Some(message) = warning {
-        let status = row()
+        let mut status = row()
             .key("workspace-status")
             .w_full()
             .h(30.)
             .px(12.)
+            .gap(8.)
             .items_center()
             .fill(t.bg)
-            .child(text(message).font(type_::LABEL).color(t.text))
+            .child(text(message).truncate().font(type_::LABEL).color(t.text))
             .child(el().grow(1.));
+        if let Some(label) = stats {
+            status = status.child(stats_item(label));
+        }
         let status = if link_back {
             status.child(button("link-back", "← Back", s.dark, |s, tx| {
                 s.back_link(tx);
@@ -306,32 +321,39 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             status
         };
-        content = content.child(if s.session_warning.as_deref() == Some(message) {
+        status_bar = Some(if s.session_warning.as_deref() == Some(message) {
             status
         } else {
             status.child(button("clear-status", "×", s.dark, |s, _| {
                 s.status.clear()
             }))
         });
-    } else if link_back {
-        content = content.child(
-            row()
-                .key("workspace-status")
-                .w_full()
-                .h(30.)
-                .px(12.)
-                .gap(8.)
-                .items_center()
-                .fill(t.bg)
+    } else if link_back || stats.is_some() {
+        let mut status = row()
+            .key("workspace-status")
+            .w_full()
+            .h(30.)
+            .px(12.)
+            .gap(8.)
+            .items_center()
+            .fill(t.bg);
+        if link_back {
+            status = status
                 .child(button("link-back", "← Back", s.dark, |s, tx| {
                     s.back_link(tx);
                 }))
                 .child(
                     text("Back to the position before the link jump (Alt+Left)")
+                        .truncate()
                         .font(type_::LABEL)
                         .color(t.text_secondary),
-                ),
-        );
+                );
+        }
+        status = status.child(el().grow(1.));
+        if let Some(label) = stats {
+            status = status.child(stats_item(label));
+        }
+        status_bar = Some(status);
     }
     // The Files pane starts directly below the title bar. Tabs, document actions and
     // the document share one keyed right-hand column, so they expand together when
@@ -341,9 +363,21 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         shell = shell.child(col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.)
             .child(files::pane(s, &k, &p, &mut overlays)));
     }
-    let root = col().w_full().h_full().fill(if show_files { p.top } else { reading_bg })
+    let mut root = col().w_full().h_full().fill(if show_files { p.top } else { reading_bg })
         .child(window::titlebar(s, cx, &p))
         .child(shell.child(content));
+    // The status bar floats over the bottom edge of the document column instead
+    // of taking layout height, so showing it never resizes the reading viewport
+    // (which would move the reading anchor). Documents keep bottom padding.
+    if let Some(status) = status_bar {
+        let (window_w, window_h) = cx.window_size();
+        let left = if show_files { files::width(window_w) } else { 0. };
+        root = root.child(
+            status
+                .absolute(left, (window_h - 30.).max(0.))
+                .w((window_w - left).max(1.)),
+        );
+    }
     let root = root.on_drop_files(|s: &mut State, files, tx| {
         settings::open_files(s, files, tx);
     });
