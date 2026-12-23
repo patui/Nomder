@@ -29,3 +29,30 @@ impl Drop for Temp{fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
 #[cfg(unix)]#[test]fn rename_log_reconciles_either_side_of_process_restart(){use std::os::unix::fs::MetadataExt;let observe=|p:&Path,id:(u64,u64),b:&[u8]|->io::Result<bool>{let m=match fs::symlink_metadata(p){Ok(m)=>m,Err(e) if e.kind()==io::ErrorKind::NotFound=>return Ok(false),Err(e)=>return Err(e)};Ok(m.is_file()&&(m.dev(),m.ino())==id&&fs::read(p)?==b)};for moved in [false,true]{let t=Temp::new();let h=t.open();let a=t.0.join("A.md");let b=t.0.join("B.md");fs::write(&a,b"old").unwrap();let d=h.bind(Some(&a)).unwrap();let v=h.capture(d,1,Kind::Named,"keep",b"old").unwrap();let m=fs::metadata(&a).unwrap();h.stage_move(&a,&b,(m.dev(),m.ino()),b"old",2).unwrap().unwrap();
  if moved{fs::rename(&a,&b).unwrap();fs::write(&a,b"unrelated").unwrap()}drop(h);let h=t.open();h.resolve_move(observe).unwrap();assert!(h.pending_move().unwrap().is_none());let owner=if moved{&b}else{&a};assert_eq!(h.bind(Some(owner)).unwrap(),d);assert_eq!(h.read(d,v).unwrap(),b"old");if moved{assert_ne!(h.bind(Some(&a)).unwrap(),d)}}}
 #[cfg(unix)]#[test]fn ambiguous_pending_rename_does_not_alias_or_erase(){let t=Temp::new();let h=t.open();let a=t.0.join("A.md");let b=t.0.join("B.md");let d=h.bind(Some(&a)).unwrap();h.capture(d,1,Kind::Named,"",b"original").unwrap();h.stage_move(&a,&b,(7,8),b"original",2).unwrap();let before=fs::read(h.root.join("rename.pending")).unwrap();assert!(h.resolve_move(|_,_,_|Ok(false)).is_err());assert!(h.resolve_move(|_,_,_|Ok(true)).is_err());assert_eq!(h.lookup(&a).unwrap(),Some(d));assert_eq!(h.lookup(&b).unwrap(),None);assert_eq!(fs::read(h.root.join("rename.pending")).unwrap(),before);}
+
+#[test]
+fn workbench_hides_only_latest_unlabelled_auto_when_exact_bytes_match(){
+ let t=Temp::new();let h=t.open();let d=h.bind(None).unwrap();let a=b"\xef\xbb\xbfA\r\n";let b=b"\xef\xbb\xbfB\r\n";
+ let original=h.capture(d,1,Kind::Automatic,"Original on disk",a).unwrap();
+ let old=h.capture(d,2,Kind::Automatic,"",b).unwrap();
+ let latest=h.capture(d,3,Kind::Automatic,"",a).unwrap();
+ let named=h.capture(d,4,Kind::Named,"Important checkpoint",a).unwrap();
+ let p=h.versions_for_workbench(d,None,100,Some(a)).unwrap();
+ assert_eq!(p.hidden_id,Some(latest));assert_eq!(p.versions.iter().map(|v|v.id).collect::<Vec<_>>(),vec![named,latest,old,original]);
+ assert_eq!(p.different_ids.unwrap(),BTreeSet::from([old]));
+ assert_eq!(h.read(d,latest).unwrap(),a);assert_eq!(h.read(d,named).unwrap(),a);
+ let p=h.versions_for_workbench(d,None,100,Some(b)).unwrap();assert_eq!(p.hidden_id,None);assert!(p.different_ids.unwrap().contains(&latest));
+ for different in [b"A\r\n".as_slice(),b"\xef\xbb\xbfA\n".as_slice()] {assert!(h.versions_for_workbench(d,None,100,Some(different)).unwrap().hidden_id.is_none());}
+ assert!(h.versions_for_workbench(d,None,100,None).unwrap().different_ids.is_none());
+}
+
+#[test]
+fn workbench_preserves_raw_pagination_and_damaged_candidate(){
+ let t=Temp::new();let h=t.open();let d=h.bind(None).unwrap();
+ for i in 0..101{h.capture(d,i,Kind::Named,&format!("version {i}"),format!("note {i}").as_bytes()).unwrap();}
+ let last=h.capture(d,102,Kind::Automatic,"",b"latest").unwrap();
+ let p=h.versions_for_workbench(d,None,100,Some(b"latest")).unwrap();assert_eq!(p.versions.len(),100);assert_eq!(p.hidden_id,Some(last));
+ let before=p.versions.last().unwrap().id;let next=h.versions_for_workbench(d,Some(before),100,Some(b"latest")).unwrap();assert_eq!(next.versions.len(),2);assert!(next.hidden_id.is_none());
+ // A checksum match in the index is not sufficient to suppress a damaged file.
+ fs::write(disk::blob(&h.root,last),b"damage").unwrap();let p=h.versions_for_workbench(d,None,100,Some(b"latest")).unwrap();assert_eq!(p.hidden_id,None);assert!(p.versions.iter().any(|v|v.id==last));
+}

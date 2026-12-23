@@ -2,19 +2,20 @@
 //! The storage thread reads complete bounded bytes, and a separate single-flight
 //! worker prepares the native diff; neither job mutates an editor or base file.
 use super::{Intent, Live, State};
-use crate::ui::history_view::{Host, Request, model::{Model, Ready, Stamp, rows_from}};
-use nomder_core::history::{DocId,Version,adapter::{Binding,Input,PreparedRestore}};
+use crate::ui::history_view::{Host, Request, model::{Model, Ready, Stamp, rows_from_workbench}};
+use nomder_core::history::{DocId,WorkbenchPage,adapter::{Binding,Input,PreparedRestore}};
 use super::{service::Text,super::{Mode,tab_rename::HistorySource}};
 use crate::ui::history_view::model::RestoreStage;
 use std::sync::Arc;
 mod whole_restore;
 #[derive(Clone)]struct VerifiedSelection{stamp:Stamp,doc:DocId,target:u64,source:Arc<HistorySource>,generation:u64}
 use rune::{Key, KeyEvent, Tx};
-use std::{thread::{self, JoinHandle}, time::{Duration, UNIX_EPOCH}};
+use std::{thread::{self, JoinHandle}, time::Duration};
 
 struct Screen {
     binding: Live,
     revision: u64,
+    working: Option<(u64,bool)>,
     origin_offset: Option<[f32; 2]>,
     source_focus: bool,
 }
@@ -62,15 +63,19 @@ impl Workbench {
     }
 }
 
-// Explicit UTC is used instead of pretending to know the user's local timezone. Existing HTTP
-// date formatter already handles civil years, leap days and month boundaries without new deps.
+// Snapshot times remain stored as UTC seconds. Rune uses the OS time zone (including historical DST).
+fn format_local(t:rune::LocalTime)->(String,String){
+    const MONTHS:[&str;12]=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+    if !(1..=9999).contains(&t.year){return ("Unknown date".into(),"Unknown time".into())}
+    let Some(month)=t.month.checked_sub(1).and_then(|m|MONTHS.get(m as usize))else{return ("Unknown date".into(),"Unknown time".into())};
+    (format!("{:02} {month} {:04}",t.day,t.year),format!("{:02}:{:02}:{:02}",t.hour,t.minute,t.second))
+}
 fn when(seconds:u64)->(String,String){
     if seconds>253402300799 {return ("Unknown date".into(),"Unknown time".into())}
-    let Some(time)=UNIX_EPOCH.checked_add(Duration::from_secs(seconds)) else{
-        return ("Unknown date".into(),"Unknown time".into())
-    };
-    let date=httpdate::fmt_http_date(time);
-    (format!("{} UTC",&date[5..16]),format!("{} UTC",&date[17..25]))
+    format_local(rune::LocalTime::at((seconds*1000) as i64))
+}
+fn working_stamp(d:&crate::workspace::Document)->Option<(u64,bool)>{
+    (d.editable()&&d.resident()).then(||(d.editor().content_revision(),d.bom))
 }
 
 impl State {
@@ -79,7 +84,7 @@ impl State {
         let Some(d)=self.active_doc() else{return};
         let Some(path)=d.path.clone() else{return};
         let name=d.title();
-        let revision=d.preview_revision;
+        let revision=d.preview_revision;let working=working_stamp(d);
         let is_saved=!d.dirty();
         let source_focus=d.mode.editor();
         let offset=source_focus.then_some(d.scroll_sync.positions[0].offset);
@@ -92,11 +97,11 @@ impl State {
         let binding=self.history.route(id,&path);
         let view=&mut self.history.workbench;
         view.dismiss();
-        view.screen=Some(Screen{binding,revision,origin_offset:offset,source_focus});
+        view.screen=Some(Screen{binding,revision,working,origin_offset:offset,source_focus});
         view.model=Model::new(name);
         view.model.saved=is_saved;
         view.model.storage_summary="Private local snapshots".into();
-        view.model.status=if is_large{"Read-only document; timeline only."}else{"Select a version to compare · timestamps in UTC"}.into();
+        view.model.status=if is_large{"Read-only document; timeline only."}else{"Select a version to compare · local time"}.into();
         let stamp=view.model.query_reset();
         self.history_route_request(Request::List(stamp,None,String::new()),tx);
         tx.focus("history-search",false);
@@ -138,7 +143,10 @@ impl State {
                 if let Err(e)=self.submit_history_restore(&live,&stamp,part,tx){self.history_restore_error(e)}},
             Request::List(stamp,before,q)=>{
                 if !stamp.same(&self.history.workbench.model.page_stamp()){return}
-                let req=self.history.service().and_then(|w|w.page(&live.path,before).map_err(|e|e.to_string()));
+                let working=self.docs.iter().find(|d|d.id==live.tab).filter(|d|working_stamp(d).is_some())
+                    .filter(|d|d.editor().text.len().saturating_add(usize::from(d.bom)*3)<=nomder_core::history::MAX_BODY)
+                    .map(|d|Text{text:&d.editor().text,bom:d.bom});
+                let req=self.history.service().and_then(|w|w.workbench_page(&live.path,before,working).map_err(|e|e.to_string()));
                 match req {
                     Ok(id)=>{self.history.pending.insert(id,Intent::RoutePage(live,stamp,q));}
                     Err(e)=>{self.history.workbench.model.deliver_page(&stamp,Err(e));}
@@ -163,16 +171,19 @@ impl State {
             }
         }
     }
-    pub(super) fn history_page_done(&mut self,stamp:Stamp,query:String,page:Result<Vec<Version>,String>,tx:&mut Tx)->bool {
+    pub(super) fn history_page_done(&mut self,stamp:Stamp,query:String,page:Result<WorkbenchPage,String>,tx:&mut Tx)->bool {
+        // A row hidden against a stale working-copy snapshot must never reach the current page.
+        if !self.history.workbench.screen.as_ref().is_some_and(|s|self.active_doc().is_some_and(|d|d.id==s.binding.tab&&d.preview_revision==s.revision&&working_stamp(d)==s.working)){return false}
         let model=&mut self.history.workbench.model;
         if !stamp.same(&model.page_stamp()) {return false}
-        if !model.deliver_page(&stamp,page.map(|v|rows_from(v,&query,when))) {return false}
-        if model.rows.is_empty() && !query.trim().is_empty() {
-            if let Some((next,before))=model.more(){self.history_route_request(Request::List(next,Some(before),query),tx);}
-        } else if model.selected.is_none() && !model.rows.is_empty() {
-            let index=usize::from(query.trim().is_empty()&&model.rows.len()>1);
-            let rev=model.rows[index].version.id;
-            if let Some(token)=model.choose(rev){model.narrow_compare=false;self.history_route_request(Request::Compare(token,rev),tx);}
+        if !model.deliver_page(&stamp,page.map(|v|rows_from_workbench(v,&query,when))) {return false}
+        if model.selected.is_none() {
+            // Search keeps explicit matching milestones available even when equal. Without a
+            // query auto-compare only a version that metadata proves differs; no fixed row index.
+            let candidate=if query.trim().is_empty(){model.rows.iter().find(|r|r.auto_pick)}else{model.rows.first()};
+            if let Some(rev)=candidate.map(|r|r.version.id){
+                if let Some(token)=model.choose(rev){model.narrow_compare=false;self.history_route_request(Request::Compare(token,rev),tx);}
+            }else if let Some((next,before))=model.more(){self.history_route_request(Request::List(next,Some(before),query),tx);}
         }
         true
     }
@@ -217,14 +228,16 @@ impl State {
                 self.active_doc().is_some_and(|d|d.path.as_ref()==Some(&screen.binding.path));
             if !alive||self.settings.is_open(){self.leave_history(tx);changed=true}
             else if let Some(d)=self.active_doc(){
-                if d.preview_revision!=screen.revision {
-                    let next_revision=d.preview_revision;
+                if d.preview_revision!=screen.revision||working_stamp(d)!=screen.working {
+                    let next_revision=d.preview_revision;let next_working=working_stamp(d);
                     let saved=!d.dirty();
                     let view=&mut self.history.workbench;
-                    if let Some(s)=view.screen.as_mut(){s.revision=next_revision;}
+                    if let Some(s)=view.screen.as_mut(){s.revision=next_revision;s.working=next_working;}
                     view.model.invalidate_compare();view.model.current_id=None;view.model.saved=saved;
                     view.model.status="The working copy changed. Select a version to compare again.".into();
                     view.queued=None;view.proof=None;view.preparing=None;changed=true;
+                    let query=view.model.query.text.clone();let stamp=view.model.query_reset();
+                    self.history_route_request(Request::List(stamp,None,query),tx);
                 }
             }
         }
@@ -247,4 +260,19 @@ impl Host for State {
     fn panel(&self)->&Model{&self.history.workbench.model}
     fn panel_mut(&mut self)->&mut Model{&mut self.history.workbench.model}
     fn history(&mut self,req:Request,tx:&mut Tx){self.history_route_request(req,tx)}
+}
+
+#[cfg(test)]
+mod date_tests{
+    use super::*;
+    #[test]
+    fn local_wall_clock_format_and_day_boundary(){
+        let utc=1735691400_i64*1000; // 2025-01-01 00:30 UTC
+        assert_eq!(format_local(rune::LocalTime::at_offset(utc,-5*3600)),("31 Dec 2024".into(),"19:30:00".into()));
+        assert_eq!(format_local(rune::LocalTime::at_offset(utc,8*3600)),("01 Jan 2025".into(),"08:30:00".into()));
+        // Each UTC instant has its own offset (fall-back duplicated local clock).
+        assert_eq!(format_local(rune::LocalTime::at_offset(1762061400_i64*1000,-4*3600)),("02 Nov 2025".into(),"01:30:00".into()));
+        assert_eq!(format_local(rune::LocalTime::at_offset(1762065000_i64*1000,-5*3600)),("02 Nov 2025".into(),"01:30:00".into()));
+        assert_eq!(when(u64::MAX),("Unknown date".into(),"Unknown time".into()));
+    }
 }

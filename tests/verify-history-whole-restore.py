@@ -28,7 +28,7 @@ def main():
         with c.inspector.Inspector(a.binary.resolve(),t/"capture",[doc],state=state,autosave=True,size=(1720,1020)) as ui:
             c.tap(ui,"mode-editor");c.replace(ui,"input",after)
             c.wait(lambda:doc.read_bytes()==bom+after.encode(),"seed autosave")
-            c.tap(ui,"mode-history");c.wait(lambda:len(c.rows(ui))>=2,"first snapshots not durable")
+            c.tap(ui,"mode-history");c.wait(lambda:len(c.rows(ui))==1 and c.text_(ui,"Original on disk"),"original historical snapshot missing or current duplicate still shown")
             c.tap(ui,"history-back");normal_exit(ui)
         with c.inspector.Inspector(a.binary.resolve(),t/"manual",[doc],state=state,autosave=False,size=(1720,1020)) as ui:
             c.tap(ui,"mode-editor");c.replace(ui,"input",dirty);open_old(ui)

@@ -50,11 +50,11 @@ def main():
         # Seed from the actual editor, not a handcrafted history index. Each distinct save is observable on disk.
         with inspector.Inspector(exe,tmp/'run',[doc],state=state,autosave=True,size=(1720,1020),duration=240) as ui:
             tap(ui,'mode-editor')
-            for txt in (before+'\nDraft review.\n',after):
+            for txt in (before+'\nDraft review.\n',before+'\nDraft review revised.\n',after):
                 replace(ui,'input',txt)
                 wait(lambda:doc.read_text()==txt,'actual autosave timeout')
             tap(ui,'mode-split');editor,et=paint(ui,out,'editor');visual.pair(Image.open(a.editor_reference).convert('RGB'),editor,out/'editor')
-            original=hashfile(doc);tap(ui,'mode-history');wait(lambda:len(rows(ui))>=3,'actual autosave timeline missing')
+            original=hashfile(doc);tap(ui,'mode-history');wait(lambda:len(rows(ui))>=3,'actual historical changes missing after hiding current duplicate')
             ids=sorted(rows(ui),key=lambda k:int(k.rsplit('-',1)[1]))
             tap(ui,ids[0]);wait(lambda:node(ui,'history-native-diff') or text_(ui,'changes'),'real Rune diff not visible')
             wait(lambda:text_(ui,'changes') and not text_(ui,'Comparing versions…'),'diff still pending')

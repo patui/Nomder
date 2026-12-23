@@ -74,7 +74,7 @@ impl State{
    let Some(intent)=self.history.pending.remove(&done.ticket)else{continue};let valid=|s:&State,r:&Live|s.history.live(r)&&s.docs.iter().any(|d|d.id==r.tab&&d.path.as_ref()==Some(&r.path));
    match (intent,done.result){
     (Intent::RoutePage(r,stamp,query),answer) if valid(self,&r)=>{
-      let page=answer.and_then(|reply|match reply{Reply::Page(v)=>Ok(v),_=>Err(std::io::Error::other("Unexpected history page"))}).map_err(|e|e.to_string());
+      let page=answer.and_then(|reply|match reply{Reply::WorkbenchPage(v)=>Ok(v),_=>Err(std::io::Error::other("Unexpected history page"))}).map_err(|e|e.to_string());
       changed|=self.history_page_done(stamp,query,page,tx);
     }
     (Intent::RouteCompare(r,stamp),answer) if valid(self,&r)=>{

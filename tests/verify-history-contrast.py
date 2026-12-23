@@ -30,9 +30,9 @@ def check(png,tree,size):
     for n in nodes:
         t=n.get('text') or '';r=n.get('rect')
         if not r or r[2]<1 or r[3]<1 or n.get('opacity',1)<.8: continue
-        target=t if t in exact else ('timestamp' if re.fullmatch(r'\d\d:\d\d:\d\d UTC',t) else
+        target=t if t in exact else ('timestamp' if re.fullmatch(r'\d\d:\d\d:\d\d',t) else
                'revision' if re.fullmatch(r'Revision \d+( · selected)?',t) else
-               'day' if re.fullmatch(r'\d\d [A-Za-z]{3} \d{4} UTC',t) else
+               'day' if re.fullmatch(r'\d\d [A-Za-z]{3} \d{4}',t) else
                'changes' if re.fullmatch(r'\d+ changes?',t) else '')
         if not target:continue
         if n.get('role') not in ('text',None):continue

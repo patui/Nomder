@@ -109,3 +109,13 @@ fn original_replaced_before_or_after_protection_blocks_restore() {
     assert!(guard.verify(b"disk").is_err()); // path changed even if bytes are identical
     fs::write(&p,"external").unwrap(); assert!(guard.verify(b"disk").is_err());assert_eq!(fs::read(&p).unwrap(),b"external");
 }
+
+#[test]fn workbench_page_filters_only_display_and_preserves_existing_service(){
+ let t=Temp::new();let mut w=start(&t);let p=t.0.join("file.md");
+ let original=w.capture(&p,None,Text{text:"older\r\n",bom:true},Kind::Automatic,"").unwrap();let Reply::Saved(old)=receipt(&w,original)else{panic!()};
+ let latest=w.capture(&p,None,Text{text:"current\r\n",bom:true},Kind::Automatic,"").unwrap();let Reply::Saved(new)=receipt(&w,latest)else{panic!()};
+ let query=w.workbench_page(&p,None,Some(Text{text:"current\r\n",bom:true})).unwrap();let Reply::WorkbenchPage(rows)=receipt(&w,query)else{panic!()};
+ assert_eq!(rows.hidden_id,Some(new));assert_eq!(rows.versions.len(),2);assert!(rows.different_ids.unwrap().contains(&old));
+ let query=w.workbench_page(&p,None,Some(Text{text:"current\r\n",bom:false})).unwrap();let Reply::WorkbenchPage(rows)=receipt(&w,query)else{panic!()};assert_eq!(rows.hidden_id,None);
+ let query=w.page(&p,None).unwrap();let Reply::Page(rows)=receipt(&w,query)else{panic!()};assert_eq!(rows.len(),2);assert!(rows.iter().any(|r|r.id==new));
+}

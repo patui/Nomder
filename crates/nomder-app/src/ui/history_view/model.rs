@@ -1,5 +1,5 @@
 //! The history route is independent of the shared sidebar shell and the editable buffer.
-use nomder_core::history::{DocId,History,Kind,Version};
+use nomder_core::history::{DocId,History,Kind,Version,WorkbenchPage};
 use rune::TextEdit;
 use super::hunk_map::Plan;
 use rune_kit::diff::{Annotation,DiffMode,DiffState,FileDiff,PreparedDiff};
@@ -9,7 +9,7 @@ use std::{io,sync::Arc};
 pub struct Stamp { route:Arc<()>, serial:u64 }
 impl Stamp { pub fn same(&self, rhs:&Self)->bool {self.serial==rhs.serial && Arc::ptr_eq(&self.route,&rhs.route)} }
 #[derive(Clone)]
-pub struct Row { pub version:Version,pub day:String,pub clock:String,pub reason:String }
+pub struct Row { pub version:Version,pub day:String,pub clock:String,pub reason:String,pub auto_pick:bool }
 // Accurate local dates and time zones are supplied by the host, never hard-coded as "Today".
 pub fn read_page(h:&History,doc:DocId,before:Option<u64>,query:&str,
                  label:impl Fn(u64)->(String,String))->io::Result<(Vec<Row>,Option<u64>)>{
@@ -17,16 +17,22 @@ pub fn read_page(h:&History,doc:DocId,before:Option<u64>,query:&str,
     Ok(rows_from(versions,query,label))
 }
 pub fn rows_from(versions:Vec<Version>,query:&str,label:impl Fn(u64)->(String,String))->(Vec<Row>,Option<u64>){
+    rows_from_workbench(WorkbenchPage{versions,hidden_id:None,different_ids:None},query,label)
+}
+pub fn rows_from_workbench(page:WorkbenchPage,query:&str,label:impl Fn(u64)->(String,String))->(Vec<Row>,Option<u64>){
+    let WorkbenchPage{versions,hidden_id,different_ids}=page;
     let next=if versions.len()==100 {versions.last().map(|r|r.id)} else {None};
     let query=query.trim().to_lowercase();
     let rows=versions.into_iter().filter_map(|v|{
+        if hidden_id==Some(v.id){return None}
+        let auto_pick=different_ids.as_ref().is_none_or(|ids|ids.contains(&v.id));
         let (day,clock)=label(v.at);
         let reason=if !v.label.is_empty() {v.label.clone()} else {match v.kind {
             Kind::Automatic=>"Automatic snapshot",Kind::Named=>"Manual snapshot",
             Kind::External=>"External update",Kind::BeforeRestore=>"Before restore"
         }.into()};
         let matches=query.is_empty()||format!("{} {} {reason} Revision {}",day,clock,v.id).to_lowercase().contains(&query);
-        matches.then_some(Row{version:v,day,clock,reason})
+        matches.then_some(Row{version:v,day,clock,reason,auto_pick})
     }).collect();
     (rows,next)
 }

@@ -13,6 +13,8 @@ fn err(s:&str)->io::Error{io::Error::other(s)}
 #[repr(u8)]#[derive(PartialEq,Eq,Debug,Clone,Copy)]pub enum Kind{Automatic=0,Named=1,BeforeRestore=2,External=3}
 impl Kind{fn parse(v:u8)->io::Result<Self>{match v{0=>Ok(Self::Automatic),1=>Ok(Self::Named),2=>Ok(Self::BeforeRestore),3=>Ok(Self::External),_=>Err(err("Unknown snapshot reason"))}}}
 #[derive(Debug,Clone)]pub struct Version{pub id:u64,pub doc:DocId,pub at:u64,pub kind:Kind,pub label:String,pub len:u64,sum:u64}
+/// Original page order/cursor is retained; only the UI hides a verified redundant auto row.
+#[derive(Debug,Clone)]pub struct WorkbenchPage{pub versions:Vec<Version>,pub hidden_id:Option<u64>,pub different_ids:Option<BTreeSet<u64>>}
 #[derive(Clone,Copy)]pub struct Limits{pub bytes:u64,pub automatic_per_doc:usize,pub max_age_secs:u64}
 impl Default for Limits{fn default()->Self{Self{bytes:200<<20,automatic_per_doc:128,max_age_secs:90*86400}}}
 pub struct History{root:PathBuf, _guard:File, limits:Limits}
@@ -54,6 +56,20 @@ impl History {
   ix.docs.insert(id,Some(to.into()));self.commit(ix,None)
  }
  pub fn versions(&self,doc:DocId,before:Option<u64>,limit:usize)->io::Result<Vec<Version>>{Ok(page(&self.current()?,doc,before,limit))}
+ /// Uses the existing verified index and at most one exact body read. Hash/length only reject
+ /// equality, never prove it. A damaged matching body stays visible instead of hiding history.
+ pub fn versions_for_workbench(&self,doc:DocId,before:Option<u64>,limit:usize,working:Option<&[u8]>)->io::Result<WorkbenchPage>{
+  let ix=self.current()?;let versions=page(&ix,doc,before,limit);
+  let mut result=WorkbenchPage{versions,hidden_id:None,different_ids:None};
+  if let Some(bytes)=working.filter(|b|b.len()<=MAX_BODY){
+   let sum=format::checksum(bytes);let len=bytes.len()as u64;
+   result.different_ids=Some(result.versions.iter().filter(|v|v.len!=len||v.sum!=sum).map(|v|v.id).collect());
+   if let Some(v)=ix.versions.iter().rev().find(|v|v.doc==doc&&v.kind==Kind::Automatic&&v.label.is_empty()){
+    if result.versions.iter().any(|row|row.id==v.id)&&v.len==len&&v.sum==sum&&body(&self.root,v).is_ok_and(|old|old==bytes){result.hidden_id=Some(v.id);}
+   }
+  }
+  Ok(result)
+ }
  pub fn read(&self,doc:DocId,id:u64)->io::Result<Vec<u8>>{body(&self.root,selected(&self.current()?,doc,id)?)}
  /// Reject oversized revisions from verified metadata before allocating their payload. No partial comparison.
  pub fn read_bounded(&self, doc:DocId, id:u64, limit:usize)->io::Result<Vec<u8>>{
