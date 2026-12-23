@@ -19,6 +19,16 @@ Before making changes, create or claim an appropriate Issue. Record the responsi
 
 Prefer independent modules for parallel work. Shared entry points, Cargo manifests, data models, migrations, save/recovery paths, and public APIs require explicit coordination. If two tasks overlap, stop the conflicting portion and coordinate ownership; do not silently duplicate or overwrite work.
 
+### Issue title convention (all bots)
+
+Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix inline formatting after list endings`.
+
+- Priority: `P0` critical, `P1` high, `P2` normal, `P3` deferred, or `Triage` if the owner has not assigned a priority. Do not invent priority or ownership. Prioritize functional work before performance unless a safety/regression blocker requires otherwise.
+- Type: `Bug`, `Feature`, `UX`, `Performance`, `Refactor`, `Test`, `Docs`, `Research`, or `Process`.
+- Module: use a stable subsystem name, e.g. `Editor`, `History`, `Files`, `Preview`, `Settings`, `Rendering`, `Repository`, or another relevant established module.
+- Use a concise actionable outcome, preferably English; one issue per independent goal. Record bot owner, task branch, scope, acceptance criteria, and progress in the body/labels rather than the title. Never change another bot's ownership or acceptance criteria when normalizing its title.
+- Check existing Issues before creating one; preserve the original issue number and discussion when renaming. Keep the [repository rules index (#9)](https://github.com/patui/Nomder/issues/9) open for easy discovery; this file is authoritative.
+
 ## 3. Verify before publishing
 
 - For a bug, reproduce the old failure before changing code. For a feature, establish the baseline and acceptance criteria.
