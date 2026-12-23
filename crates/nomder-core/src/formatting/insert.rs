@@ -186,16 +186,28 @@ pub fn reference(
 #[derive(Clone, Copy,Debug,PartialEq,Eq)]
 pub enum BlockTemplate{Code,Math,Mermaid,Table}
 
+// Parser container spans may include trailing blank physical lines. Only
+// actual content to the right denotes an interior structural slot. The
+// generated block still has to be independently recognized at top level.
+// Unclosed code, HTML, metadata and math remain protected even at EOF.
+fn protected_blank_context(source:&str,at:&Range<usize>)->bool {
+    Parser::new_ext(source,options()).into_offset_iter().any(|(event,span)|{
+        if !touches(&span,at){return false}
+        match event{
+            Event::Start(Tag::List(_)|Tag::BlockQuote(_)|Tag::Table(_)|Tag::FootnoteDefinition(_)|Tag::DefinitionList)|Event::Rule =>
+                !source.get(at.start..span.end).is_some_and(|tail|tail.bytes().all(|b|b.is_ascii_whitespace())),
+            Event::Start(Tag::CodeBlock(_)|Tag::HtmlBlock|Tag::MetadataBlock(_))|Event::Html(_)|Event::DisplayMath(_)=>true,
+            _=>false,
+        }
+    })
+}
+
 fn blank_block_slot(source:&str,selection:[usize;2])->Result<(Range<usize>,&'static str,&'static str),Error>{
     let at=selected(source,selection)?;
     if !at.is_empty(){return Err(Error::BlankLine)}
     let range=line_start(source,at.start)..line_end(source,at.end);
     if range.end<at.end||range.len()>3||!source[range.clone()].bytes().all(|b|b==b' '){return Err(Error::BlankLine)}
-    if Parser::new_ext(source,options()).into_offset_iter().any(|(event,span)|
-        touches(&span,&at)&&matches!(event,
-            Event::Start(Tag::CodeBlock(_)|Tag::HtmlBlock|Tag::MetadataBlock(_)|Tag::Table(_)|Tag::List(_)
-                |Tag::BlockQuote(_)|Tag::FootnoteDefinition(_)|Tag::DefinitionList)
-            |Event::Html(_)|Event::DisplayMath(_)|Event::Rule)){
+    if protected_blank_context(source,&at){
         return Err(Error::Context)
     }
     let before=&source[..range.start];let tail=&source[range.end..];
@@ -251,13 +263,7 @@ pub fn rule(source: &str, selection: [usize; 2]) -> Result<Patch, Error> {
     if range.end < at.end || range.len() > 3 || !source[range.clone()].bytes().all(|b| b == b' ') {
         return Err(Error::BlankLine);
     }
-    let protected = Parser::new_ext(source, options()).into_offset_iter().any(|(event, span)| {
-        touches(&span, &at) && matches!(event,
-            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::Table(_) | Tag::List(_)
-                | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_) | Tag::DefinitionList)
-            | Event::Html(_) | Event::DisplayMath(_) | Event::Rule)
-    });
-    if protected { return Err(Error::Context); }
+    if protected_blank_context(source,&at) { return Err(Error::Context); }
 
     let tail = &source[range.end..];
     let before = &source[..range.start];
