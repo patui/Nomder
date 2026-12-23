@@ -15,6 +15,7 @@ pub(crate) mod formatting;
 pub(crate) mod table_edit;
 mod pinned;
 mod preview_search;
+mod reading_stats;
 mod residency;
 pub(crate) use preview_search::Hits;
 mod selection;
@@ -126,6 +127,7 @@ pub(crate) struct State {
     pub(crate) link_history: links::LinkHistory,
     pub(crate) pending_anchor: Option<links::PendingAnchor>,
     pub(crate) pending_top: Option<u64>,
+    pub(crate) reading_stats: std::cell::RefCell<reading_stats::Cache>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -194,6 +196,7 @@ impl Default for State {
             link_history: Default::default(),
             pending_anchor: None,
             pending_top: None,
+            reading_stats: Default::default(),
         }
     }
 }

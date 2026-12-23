@@ -15,6 +15,7 @@ pub mod links;
 pub mod outline;
 pub mod paging;
 pub mod preview_style;
+pub mod reading_stats;
 pub mod recent;
 pub mod semantic_windows;
 pub mod session;

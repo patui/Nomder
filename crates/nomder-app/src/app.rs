@@ -159,6 +159,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     tx.wake_after((s.last_check + poll_interval).saturating_duration_since(Instant::now()));
     s.reveal_session_caret(tx);
     changed |= s.poll_autosave(tx);
+    changed |= s.poll_reading_stats(tx);
     changed |= s.poll_local_history(tx);
     let folder_changed=s.folders.poll(tx);
     changed |= folder_changed;

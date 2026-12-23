@@ -39,3 +39,6 @@ mod conflict_tests;
 
 #[cfg(test)]
 mod link_tests;
+
+#[cfg(test)]
+mod reading_stats_tests;

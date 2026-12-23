@@ -1,6 +1,6 @@
 use super::scroll_sync;
 use crate::workspace::{Mode, State};
-use rune::{Color, El, ScrollSpec, col};
+use rune::{Color, El, ScrollSpec, col, el};
 use rune_kit::{CodeEditor, Kit};
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
@@ -59,5 +59,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         .child(source.build(k).on_layout_tx(move |s: &mut State, _, tx| {
             if super::scroll_sync::restore_editor_font(s, id, None, tx) { tx.live_only(); }
         }));
+    // Trailing spacer lets the last source line scroll above the floating status bar.
+    let pane = pane.child(el().w_full().h(30.));
     scroll_sync::viewport(pane, id, 0)
 }
