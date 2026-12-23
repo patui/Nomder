@@ -143,7 +143,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if polling_due {
         s.last_check = now;
         s.folders.refresh_polling(tx);
-        changed |= s.folders.persist_workspace();
+        changed |= s.persist_folder_workspace();
         if !s.capture_continuous_position(true, tx) {
             changed |= s.persist_session();
         }
@@ -160,7 +160,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     s.reveal_session_caret(tx);
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
-    changed |= s.folders.poll(tx);
+    let folder_changed=s.folders.poll(tx);
+    changed |= folder_changed;
+    // Root addition becomes durable in the same poll that publishes its UI,
+    // not on the next one-second periodic maintenance tick.
+    if folder_changed { changed |= s.persist_folder_workspace(); }
     if s.workspace_visible() && !s.settings.is_open() && !s.history.workbench.open() {
         changed |= s.folders.resume_restore(tx);
     }
@@ -184,7 +188,7 @@ fn init() -> State {
         ..State::default()
     };
     if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
-    s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
+    (s.show_reading_workspace,s.show_edit_workspace)=s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
     s.load_drafts();
     s.restore_session();
     let paths: Vec<_> = std::env::args_os()
@@ -371,7 +375,7 @@ fn finish_window(s: &mut State, tx: &mut Tx) {
     if !s.capture_continuous_position(true, tx) {
         s.persist_session();
     }
-    s.folders.persist_workspace();
+    s.persist_folder_workspace();
     s.history.shutdown();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);

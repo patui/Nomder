@@ -33,7 +33,7 @@ fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
     Menu::new("files-workspace-actions").trigger(trigger).placement(Placement::BottomStart).min_width(220.)
         .item(MenuItem::new("Add folder…").key("workspace-add-folder").on_select_tx(|s:&mut State,tx|{s.folders.menu_open=false;open_folder(s,tx);}))
         .item(MenuItem::new(label).key("workspace-remove-root").disabled(target.is_none()||!s.folders.can_remove_root())
-            .on_select_tx(move|s:&mut State,_|{s.folders.menu_open=false;if let Some(id)=&target{s.folders.remove_root(id);} }))
+            .on_select_tx(move|s:&mut State,_|{s.folders.menu_open=false;if let Some(id)=&target{if s.folders.remove_root(id){s.persist_folder_workspace();}} }))
         .open(s.folders.menu_open).on_close(|s:&mut State|s.folders.menu_open=false).build(k,overlays)
 }
 
@@ -94,6 +94,9 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
     }
     if let Some(notice) = &s.folders.notice {
         pane = pane.child(text(notice.clone()).key("files-notice").font(k.ty.small).color(k.c.text_muted).w_full().wrap());
+    }
+    if let Some(error)=&s.folders.persistence_error {
+        pane=pane.child(text(error.clone()).key("files-persistence-error").font(k.ty.small).color(k.c.text_base).w_full().wrap());
     }
     if let Some(message)=&s.folders.action_notice {
         pane=pane.child(row().key("files-action-result").w_full().items_center().gap(3.)
@@ -159,7 +162,7 @@ fn perform_action(s:&mut State,id:&str,action:Action,tx:&mut Tx){
         Action::NewNote=>s.folders.begin_create(false,tx),
         Action::NewFolder=>s.folders.begin_create(true,tx),
         Action::Import=>s.folders.begin_import(tx),
-        Action::RemoveRoot=>{s.folders.remove_root(id);},
+        Action::RemoveRoot=>{if s.folders.remove_root(id){s.persist_folder_workspace();}},
         Action::CopyPath|Action::Reveal=>match s.folders.checked_node(id){
             Ok((path,_))=>if matches!(action,Action::CopyPath){tx.copy(path.to_string_lossy().into_owned());}else if let Err(e)=tx.reveal_path(&path){s.folders.action_notice=Some(e.to_string());},
             Err(error)=>s.folders.action_notice=Some(error),

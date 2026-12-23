@@ -199,6 +199,10 @@ impl State {
     pub(crate) fn set_workspace_visible(&mut self, visible: bool) {
         if self.active_doc().is_some_and(|d| d.mode.editor()) { self.show_edit_workspace = visible; }
         else { self.show_reading_workspace = visible; }
+        self.persist_folder_workspace();
+    }
+    pub(crate) fn persist_folder_workspace(&mut self)->bool{
+        self.folders.persist_workspace(self.show_reading_workspace,self.show_edit_workspace)
     }
 }
 

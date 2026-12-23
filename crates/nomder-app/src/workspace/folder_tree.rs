@@ -74,6 +74,7 @@ pub(crate) struct FolderTree {
     pub(crate) tree: TreeModel<Node>,
     pub(crate) notice: Option<String>,
     pub(crate) action_notice: Option<String>,
+    pub(crate) persistence_error: Option<String>,
     pub(crate) create_form: Option<CreateForm>,
     pub(crate) menu_open: bool,
     pub(crate) context: Option<(String,PointerPress)>,
@@ -94,7 +95,7 @@ pub(crate) struct FolderTree {
 impl Default for FolderTree {
     fn default() -> Self {
         Self {
-            shown: true, tree: TreeModel::new().key("workspace-files-tree"), notice: None, action_notice: None, create_form: None, menu_open: false, context:None, trash:None, trash_running:false,
+            shown: true, tree: TreeModel::new().key("workspace-files-tree"), notice: None, action_notice: None, persistence_error:None, create_form: None, menu_open: false, context:None, trash:None, trash_running:false,
             store: Store::default(), pending_expanded: HashMap::new(), restore_cursor: None, epoch: 0, next: 0, queued: VecDeque::new(), working: None, wake: None, poll_cursor: 0, error_parent: None,
         }
     }
@@ -630,9 +631,13 @@ impl FolderTree {
         true
     }
 
-    pub(crate) fn restore_workspace(&mut self,store:Store){
+    pub(crate) fn restore_workspace(&mut self,store:Store)->(bool,bool){
         let value=store.value().clone();
-        self.notice=store.error().map(str::to_owned);self.store=store;
+        self.persistence_error=store.error().map(|error|format!("Could not read folder workspace: {error}"));
+        use crate::diagnostics::{Event,Trace};
+        Trace::default().emit(if self.persistence_error.is_some(){Event::WorkspaceReadFailed}else{Event::WorkspaceLoaded},value.roots.len() as u64);
+        self.store=store;
+        let visibility=(value.reading_visible,value.editing_visible);
         self.restore_cursor=value.selected;
         for root in value.roots{
             let id=self.key();
@@ -640,6 +645,7 @@ impl FolderTree {
             self.pending_expanded.insert(root.path.clone(),root.expanded.into_iter().collect());
             self.tree.insert_branch(None,id,Node{path:root.path,title,dir:true,load:Load::Unseen});
         }
+        visibility
     }
     pub(crate) fn user_selected(&mut self){self.restore_cursor=None;}
     pub(crate) fn collapsed(&mut self,id:&str){
@@ -686,7 +692,7 @@ impl FolderTree {
         changed
     }
 
-    pub(crate) fn persist_workspace(&mut self)->bool{
+    pub(crate) fn persist_workspace(&mut self,reading_visible:bool,editing_visible:bool)->bool{
         let mut roots=Vec::new();
         for id in self.tree.children(None){
             let Some(root)=self.tree.get(id)else{continue};
@@ -705,13 +711,19 @@ impl FolderTree {
             let root=self.root_path(id)?;let relative=self.tree.get(id)?.path.strip_prefix(&root).ok()?.to_owned();
             Some((root,relative))
         }).or_else(||self.restore_cursor.clone());
-        let value=Snapshot{roots,selected};
+        let value=Snapshot{roots,selected,reading_visible,editing_visible};
         if self.store.value()==&value{return false}
+        let count=value.roots.len() as u64;
+        use crate::diagnostics::{Event,Trace};
         if let Err(error)=self.store.save(value){
-            let message=format!("Could not save folder workspace: {error}");
-            let changed=self.notice.as_ref()!=Some(&message);self.notice=Some(message);return changed
+            let message=format!("Workspace not saved: {error}");
+            let changed=self.persistence_error.as_ref()!=Some(&message);
+            self.persistence_error=Some(message);
+            if changed{Trace::default().emit(Event::WorkspaceSaveFailed,count);}
+            return changed
         }
-        false
+        Trace::default().emit(Event::WorkspaceSaved,count);
+        self.persistence_error.take().is_some()
     }
 
     fn key(&mut self) -> String {

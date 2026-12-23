@@ -217,9 +217,9 @@ fn add_duplicate_remove_and_restore_root_structure_without_closing_documents(){
     assert_eq!(rt.state.folders.root_count(),2);
     assert_eq!(child(&rt,None,"A").as_deref(),Some(a_id.as_str()));
     assert!(rt.state.folders.tree.is_expanded(&docs));
-    rt.update(|s,_|{s.folders.persist_workspace();});
+    rt.update(|s,_|{s.persist_folder_workspace();});
     let mut restart=runtime(&[note.clone()]);settle(&mut restart);
-    restart.update(|s,_|s.folders.restore_workspace(nomder_core::folder_workspace::Store::load(state.clone())));
+    restart.update(|s,_|{s.folders.restore_workspace(nomder_core::folder_workspace::Store::load(state.clone()));});
     assert_eq!(restart.state.folders.root_count(),2);
     assert!(restart.state.folders.tree.children(Some(&child(&restart,None,"A").unwrap())).next().is_none(),"must start lazy");
     let end=Instant::now()+Duration::from_secs(4);
@@ -232,7 +232,7 @@ fn add_duplicate_remove_and_restore_root_structure_without_closing_documents(){
     }
     assert!(restart.state.folders.tree.is_expanded(&child(&restart,None,"B").unwrap()));
     let tabs=open_ids(&rt);
-    rt.update(|s,_|{assert!(s.folders.remove_root(&b_id));s.folders.persist_workspace();});
+    rt.update(|s,_|{assert!(s.folders.remove_root(&b_id));s.persist_folder_workspace();});
     assert_eq!(rt.state.folders.root_count(),1);assert_eq!(open_ids(&rt),tabs);
     assert_eq!(fs::read_to_string(note).unwrap(),"# original");assert!(b.join("Second.md").exists());
     assert_eq!(nomder_core::folder_workspace::Store::load(state).value().roots.len(),1);

@@ -1,5 +1,5 @@
-//! A local image-only log. Rune supplies the logging facade; this sink only accepts typed
-//! Nomder image events. It never renders upstream free-form message arguments.
+//! A local typed diagnostics log. Rune supplies the logging facade; this sink accepts
+//! Nomder image and workspace events. It never renders arbitrary message arguments.
 use std::{
     cell::Cell,
     fs,
@@ -57,6 +57,10 @@ pub(crate) enum Event {
     UpdateDecodeFailed,
     ImageUnwanted,
     ValidationQueueFull,
+    WorkspaceLoaded,
+    WorkspaceReadFailed,
+    WorkspaceSaved,
+    WorkspaceSaveFailed,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Trace {
@@ -230,10 +234,11 @@ impl<W: Write> Bounded<W> {
             return Ok(());
         }
         let line = format!(
-            "v={} platform={}/{} level=INFO module=image request={} elapsed_ms={} event={:?} value={}\n",
+            "v={} platform={}/{} level=INFO module={} request={} elapsed_ms={} event={:?} value={}\n",
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
             std::env::consts::ARCH,
+            match r.event{Event::WorkspaceLoaded|Event::WorkspaceReadFailed|Event::WorkspaceSaved|Event::WorkspaceSaveFailed=>"workspace",_=>"image"},
             r.id,
             r.elapsed_ms,
             r.event,
