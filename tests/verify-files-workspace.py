@@ -270,6 +270,9 @@ def narrow(binary, output):
             doc = tab["key"].removeprefix("select-")
             before = tabs(ui)
             ui.tap("mode-editor")
+            # Mode switch may itself restore the editor's independent Files
+            # visibility. Observe the settled mode before deciding to toggle.
+            ui.rpc("wait", {"idle":True,"timeout":12},timeout=16)
             if not live(ui,key="files-panel"): ui.tap("workspace-toggle")
             eventually(lambda: live(ui, key="files-open-folder"), "narrow Files absent")
             ui.tap("files-open-folder")

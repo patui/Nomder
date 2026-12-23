@@ -10,6 +10,7 @@ use rune::{Tx, edit::ImeText};
 pub(crate) struct Formatting {
     pub(crate) hidden: bool,
     pub(crate) menu: Option<Target>,
+    pub(crate) heading_menu: bool,
     pub(crate) insert: insert::Insertion,
     slash: slash::Slash,
     pub(crate) notice: Option<(u64, &'static str)>,

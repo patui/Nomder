@@ -100,3 +100,34 @@ fn local_path_or_picker_does_not_accept_a_symlink_outside_the_document_folder() 
     assert!(local_file(Some(&note), "redirect.svg", Kind::Image).is_err());
     assert!(local_file(Some(&note), "redirect.svg", Kind::Link).is_err());
 }
+
+#[test]
+fn wide_toolbar_direct_controls_use_same_verified_source_transactions() {
+    let fixture=Fixture::new();
+    let path=fixture.file("toolbar-direct.md","Alpha\n\nBeta");
+    let mut rt=runtime(&[path.clone()]);
+    rt.click("mode-editor");settle(&mut rt);
+    for key in ["format-heading-trigger","format-link","format-image","format-rule","format-menu-trigger"]{
+        assert!(rt.find(key).is_some(),"missing {key}");
+    }
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    rt.click("format-heading-trigger");settle(&mut rt);
+    assert!(rt.find("format-heading-h2").is_some());
+    rt.click("format-heading-h2");settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"## Alpha\n\nBeta");
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"Alpha\n\nBeta");
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_selection(5,0));
+    rt.click("format-link");settle(&mut rt);
+    assert_eq!(rt.state.formatting.insert.label.text,"Alpha");
+    rt.click("format-insert-cancel");settle(&mut rt);
+    rt.click("format-image");settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_some());
+    rt.click("format-insert-cancel");settle(&mut rt);
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_caret(6));
+    rt.click("format-rule");settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"Alpha\n\n---\n\nBeta");
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"Alpha\n\nBeta");
+    assert_eq!(std::fs::read(path).unwrap(),b"Alpha\n\nBeta");
+}

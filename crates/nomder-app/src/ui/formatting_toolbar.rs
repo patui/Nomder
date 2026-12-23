@@ -21,13 +21,20 @@ const HEADING: [(&str, &str, Action); 7] = [
 const ACTIONS: [(&str, &str, &str, Action); 8] = [
     ("bold", "B", "Bold", Action::Bold),
     ("italic", "I", "Italic", Action::Italic),
-    ("strike", "S̶", "Strikethrough", Action::Strike),
-    ("code", "‹/›", "Inline code", Action::Code),
-    ("bullet", "• List", "Bulleted list", Action::Bullet),
-    ("number", "1. List", "Numbered list", Action::Number),
-    ("task", "Task", "Task", Action::Task),
+    ("strike", "S", "Strikethrough", Action::Strike),
     ("quote", "Quote", "Quote", Action::Quote),
+    ("bullet", "List", "Bulleted list", Action::Bullet),
+    ("number", "Number", "Numbered list", Action::Number),
+    ("task", "Task", "Task", Action::Task),
+    ("code", "Code", "Inline code", Action::Code),
 ];
+fn open_menu(s:&mut State,heading:bool){
+    s.menu=false;
+    let same=s.formatting.menu.is_some()&&s.formatting.heading_menu==heading;
+    s.formatting.heading_menu=heading;
+    s.formatting.menu=if same{None}else{s.format_target()};
+}
+fn separator(p:&Palette)->El{el().w(1.).h(19.).fill(p.divider)}
 
 pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !s.can_format_source() || s.active_id() != Some(id) { return false; }
@@ -52,45 +59,81 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
     let enabled = s.format_target().is_some();
     let scale = k.text_scale().max(1.);
     let usable = width / scale;
-    let wide = if cfg!(feature = "table-structure-edit") { 680. } else { 620. };
-    let display_count = if usable >= wide { ACTIONS.len() } else if usable >= 380. { 2 } else { 0 };
+    let wide = if cfg!(feature = "table-structure-edit") { 680. } else { 550. };
+    let display_count = if usable >= wide { ACTIONS.len() } else if usable >= 330. { 2 } else { 0 };
+    let wide_layout=display_count==ACTIONS.len();
     let visible = !s.formatting.hidden;
     let mut body = row().key("markdown-format-toolbar").role("toolbar").label("Markdown formatting")
-        .w_full().min_w(0.).min_h(if visible { 41. } else { 32. }).px(8.).gap(6.).items_center()
-        .fill(k.c.layer_01).border_sides([0., 0., 1., 0.], p.divider)
+        .w_full().min_w(0.).min_h(if visible { 37. } else { 30. }).px(8.).gap(3.).items_center()
+        .fill(p.top).border_sides([0., 0., 1., 0.], p.divider)
         .on_key(|_: &mut State, ev, tx| {
             if ev.key == Key::Escape || (ev.key == Key::Function(6) && ev.mods.shift) {
                 tx.focus("input", true);
                 true
             } else { false }
         });
+    // The collapsed Source outline affordance stays in the document toolbar,
+    // so it never paints above editable source line numbers.
+    if !super::outline::shown(s) {
+        body=body.child(super::outline::toggle_button(s,p,false));
+        if visible{body=body.child(separator(p));}
+    }
     if visible {
-        let trigger = control(k, "format-menu-trigger", "Format ▾", "Formatting commands", enabled, |s, _| {
-            s.menu = false;
-            s.formatting.menu = if s.formatting.menu.is_some() { None } else { s.format_target() };
-        }).preserve_focus_on_press(true);
-        let target = s.formatting.menu.filter(|t| Some(*t) == s.format_target());
-        let mut menu = Menu::new("markdown-format-menu").trigger(trigger).label("Formatting commands")
+        let direct=|a:(&str,&str,&str,Action)|{
+            let (key,caption,label,action)=a;
+            control(k,format!("format-{key}"),caption,label,enabled,
+                move |s,tx|s.format_source(id,action,tx)).preserve_focus_on_press(true)
+        };
+        for a in ACTIONS.into_iter().take(if wide_layout{3}else{display_count}){
+            body=body.child(direct(a));
+        }
+        if wide_layout{
+            body=body.child(separator(p));
+            let heading_target=s.formatting.menu.filter(|t|s.formatting.heading_menu&&Some(*t)==s.format_target());
+            let heading_trigger=control(k,"format-heading-trigger","H","Heading",enabled,|s,_|open_menu(s,true))
+                .preserve_focus_on_press(true);
+            let mut headings=Menu::new("markdown-heading-menu").trigger(heading_trigger).label("Heading")
+                .placement(Placement::BottomStart).gutter(4.).min_width(140.).open(heading_target.is_some())
+                .on_close(|s:&mut State|{if s.formatting.heading_menu{s.formatting.menu=None;}});
+            for (key,label,action) in HEADING{
+                headings=headings.item(MenuItem::new(label).key(format!("format-heading-{key}")).on_select_tx(move |s:&mut State,tx|{
+                    if let Some(target)=heading_target{s.format_from_menu(target,action,tx);}
+                }));
+            }
+            body=body.child(headings.build(k,overlays));
+            body=body.child(control(k,"format-rule","Rule","Insert horizontal rule",enabled,|s,tx|{
+                if let Some(target)=s.format_target(){s.insert_rule(target,tx);}
+            }).preserve_focus_on_press(true));
+            for a in ACTIONS.into_iter().skip(3).take(4){body=body.child(direct(a));}
+            body=body.child(separator(p));
+            for (key,label,kind) in [
+                ("format-link","Insert link",nomder_core::formatting::insert::Kind::Link),
+                ("format-image","Insert image",nomder_core::formatting::insert::Kind::Image),
+            ]{
+                body=body.child(control(k,key,label,label,enabled,move|s,tx|{
+                    if let Some(target)=s.format_target(){s.begin_insert(target,kind,tx);}
+                }).preserve_focus_on_press(true));
+            }
+            body=body.child(direct(ACTIONS[7]));
+            body=body.child(separator(p));
+        }
+        // Keep the accessible, keyboard-focusable command menu on all widths.
+        // On narrow windows the same menu also contains all hidden actions.
+        let trigger=control(k,"format-menu-trigger","More ▾","Formatting commands",enabled,|s,_|open_menu(s,false))
+            .preserve_focus_on_press(true);
+        let target=s.formatting.menu.filter(|t|!s.formatting.heading_menu&&Some(*t)==s.format_target());
+        let mut menu=Menu::new("markdown-format-menu").trigger(trigger).label("Formatting commands")
             .placement(Placement::BottomStart).gutter(4.).min_width(168.).open(target.is_some())
-            .on_close(|s: &mut State| s.formatting.menu = None);
-        for (key, label, action) in HEADING {
-            menu = menu.item(item(target, key, label, action));
-        }
-        if display_count < ACTIONS.len() {
-            menu = menu.separator();
-            for (key, _, label, action) in ACTIONS.into_iter().skip(display_count) {
-                menu = menu.item(item(target, key, label, action));
+            .on_close(|s:&mut State|{if !s.formatting.heading_menu{s.formatting.menu=None;}});
+        for (key,label,action) in HEADING{menu=menu.item(item(target,key,label,action));}
+        if display_count<ACTIONS.len(){
+            menu=menu.separator();
+            for (key,_,label,action) in ACTIONS.into_iter().skip(display_count){
+                menu=menu.item(item(target,key,label,action));
             }
         }
-        menu = insert::append(menu.separator(), target);
-        body = body.child(menu.build(k, overlays));
-        for (index, (key, caption, label, action)) in ACTIONS.into_iter().take(display_count).enumerate() {
-            if index == 4 {
-                body = body.child(el().w(1.).h(22.).fill(p.divider));
-            }
-            body = body.child(control(k, format!("format-{key}"), caption, label, enabled,
-                move |s, tx| s.format_source(id, action, tx)).preserve_focus_on_press(true));
-        }
+        menu=insert::append(menu.separator(),target);
+        body=body.child(menu.build(k,overlays));
     }
     #[cfg(feature = "table-structure-edit")]
     {
@@ -136,9 +179,13 @@ fn control(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled:
         "Bold" => Some(&icons::BOLD), "Italic" => Some(&icons::ITALIC),
         "Strikethrough" => Some(&icons::STRIKE), "Inline code" => Some(&icons::CODE),
         "Bulleted list" => Some(&icons::BULLET), "Numbered list" => Some(&icons::NUMBER),
-        "Task" => Some(&icons::TASK), "Quote" => Some(&icons::QUOTE), _ => None,
+        "Task" => Some(&icons::TASK), "Quote" => Some(&icons::QUOTE),
+        "Heading"=>Some(&icons::HEADING),"Insert horizontal rule"=>Some(&icons::RULE),
+        "Insert link"=>Some(&icons::LINK),"Insert image"=>Some(&icons::IMAGE),
+        "Hide formatting toolbar"=>Some(&icons::HIDE),"Show formatting toolbar"=>Some(&icons::SHOW),
+        _ => None,
     };
-    let mut button = el().key(key.into()).min_w(30.).min_h(28.).px(7.).py(3.)
+    let mut button = el().key(key.into()).min_w(29.).min_h(29.).px(if glyph.is_some(){5.}else{7.}).py(3.)
         .items_center().justify_center().radius(5.).role("button").label(label)
         .help(label).focusable(enabled).disabled(!enabled)
         .child(match glyph {

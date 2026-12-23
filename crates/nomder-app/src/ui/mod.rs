@@ -139,9 +139,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(el().w(1.).h_full().fill(divider))
                 .child(document)
         } else {
-            col().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
-                .child(document)
-                .child(outline::toggle_button(s, &p, false).absolute(2., 3.))
+            let wrapper=col().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
+                .child(document);
+            // Source has a line-number gutter at this edge. Put its Outline
+            // control in the document toolbar rather than cover gutter text.
+            if d.editable()&&d.mode.editor(){wrapper}
+            else{wrapper.child(outline::toggle_button(s, &p, false).absolute(2., 3.))}
         };
         body = body.child(if d.editable() && d.mode.editor() {
             let band = formatting_toolbar::toolbar(s, &k, &p, doc_width, &mut overlays);
