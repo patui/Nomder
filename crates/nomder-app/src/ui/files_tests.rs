@@ -140,7 +140,7 @@ fn keyboard_activation_uses_the_tab_opener_and_history_returns_to_the_same_files
 }
 
 #[test]
-fn choosing_a_second_root_prevents_an_old_scan_from_replacing_it() {
+fn choosing_two_roots_concurrently_preserves_both_and_each_own_contents() {
     let fixture = Fixture::new();
     fs::create_dir(fixture.0.join("First")).unwrap();
     fs::create_dir(fixture.0.join("Second")).unwrap();
@@ -151,10 +151,12 @@ fn choosing_a_second_root_prevents_an_old_scan_from_replacing_it() {
         s.folders.begin(fixture.0.join("First"), tx);
         s.folders.begin(fixture.0.join("Second"), tx);
     });
-    until(&mut rt, |rt| child(rt, None, "Second").is_some());
+    until(&mut rt, |rt| child(rt,None,"Second").is_some() && child(rt,None,"First").is_some());
     let root = child(&rt, None, "Second").unwrap();
     assert!(child(&rt, Some(&root), "current.md").is_some());
-    assert!(child(&rt, None, "First").is_none());
+    let first=child(&rt,None,"First").unwrap();
+    assert!(child(&rt,Some(&first),"stale.md").is_some());
+    assert_eq!(rt.state.folders.root_count(),2);
 }
 
 #[test]
@@ -195,4 +197,80 @@ fn selecting_a_preview_file_from_editor_files_keeps_the_files_workspace_mounted(
     let row=child(&rt,Some(&root),"B.md").unwrap();rt.click(&row);settle(&mut rt);
     assert_eq!(active_path(&rt),Some(b.as_path()));
     assert!(rt.state.workspace_visible() && rt.find("files-panel").is_some());
+}
+
+#[test]
+fn add_duplicate_remove_and_restore_root_structure_without_closing_documents(){
+    let f=Fixture::new();let a=f.0.join("A");let b=f.0.join("B");
+    fs::create_dir_all(a.join("docs")).unwrap();fs::create_dir_all(&b).unwrap();
+    let note=f.file("A/docs/Note.md","# original");f.file("B/Second.md","# second");
+    let state=f.0.join("workspace-state");
+    let mut rt=runtime(&[note.clone()]);settle(&mut rt);
+    rt.update(|s,tx|{s.folders.restore_workspace(nomder_core::folder_workspace::Store::load(state.clone()));s.folders.begin(a.clone(),tx);s.folders.begin(b.clone(),tx);});
+    until(&mut rt,|rt|rt.state.folders.root_count()==2);
+    let a_id=child(&rt,None,"A").unwrap();let b_id=child(&rt,None,"B").unwrap();
+    let docs=child(&rt,Some(&a_id),"docs").unwrap();
+    rt.update(|s,tx|{s.folders.tree.set_expanded(&docs,true);s.folders.expand(&docs,tx);});
+    until(&mut rt,|rt|child(rt,Some(&docs),"Note.md").is_some());
+    rt.update(|s,tx|s.folders.begin(a.clone(),tx));
+    until(&mut rt,|rt|rt.state.folders.notice.as_deref().is_some_and(|v|v.contains("already")));
+    assert_eq!(rt.state.folders.root_count(),2);
+    assert_eq!(child(&rt,None,"A").as_deref(),Some(a_id.as_str()));
+    assert!(rt.state.folders.tree.is_expanded(&docs));
+    rt.update(|s,_|{s.folders.persist_workspace();});
+    let mut restart=runtime(&[note.clone()]);settle(&mut restart);
+    restart.update(|s,_|s.folders.restore_workspace(nomder_core::folder_workspace::Store::load(state.clone())));
+    assert_eq!(restart.state.folders.root_count(),2);
+    assert!(restart.state.folders.tree.children(Some(&child(&restart,None,"A").unwrap())).next().is_none(),"must start lazy");
+    let end=Instant::now()+Duration::from_secs(4);
+    loop {
+        restart.update(|s,tx|{s.folders.poll(tx);s.folders.resume_restore(tx);});
+        settle(&mut restart);
+        if child(&restart,None,"A").and_then(|id|child(&restart,Some(&id),"docs"))
+            .is_some_and(|id|child(&restart,Some(&id),"Note.md").is_some()){break;}
+        assert!(Instant::now()<end,"saved expansion did not restore");std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(restart.state.folders.tree.is_expanded(&child(&restart,None,"B").unwrap()));
+    let tabs=open_ids(&rt);
+    rt.update(|s,_|{assert!(s.folders.remove_root(&b_id));s.folders.persist_workspace();});
+    assert_eq!(rt.state.folders.root_count(),1);assert_eq!(open_ids(&rt),tabs);
+    assert_eq!(fs::read_to_string(note).unwrap(),"# original");assert!(b.join("Second.md").exists());
+    assert_eq!(nomder_core::folder_workspace::Store::load(state).value().roots.len(),1);
+}
+
+#[test]
+fn file_tree_context_targets_clicked_row_and_trash_requires_confirmation(){
+    let f=Fixture::new();let a=f.file("A.md","# A");let b=f.file("B.md","# B");
+    let mut rt=runtime(&[a.clone()]);settle(&mut rt);
+    rt.update(|s,tx|{s.set_workspace_visible(true);s.folders.begin(f.0.clone(),tx);});
+    until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
+    let root=rt.state.folders.tree.children(None).next().unwrap().to_owned();
+    let b_row=child(&rt,Some(&root),"B.md").unwrap();
+    let board=rune::clipboard::memory();rt.use_clipboard(&board);
+    fn context(rt:&mut Runtime<State>,id:&str){
+        let (x,y)=rt.find(id).unwrap();rt.secondary_down(x,y);rt.secondary_up(x,y);settle(rt);
+        assert!(rt.state.folders.context.is_some());
+    }
+    context(&mut rt,&b_row);
+    rt.click("files-context-copy-path");settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(),b.to_string_lossy());
+    assert_eq!(active_path(&rt),Some(a.as_path()));
+    context(&mut rt,&b_row);rt.click("files-context-reveal");settle(&mut rt);
+    assert_eq!(rt.take_path_requests(),vec![rune::PathRequest{path:b.clone(),action:rune::PathAction::Reveal}]);
+    context(&mut rt,&b_row);rt.click("files-context-trash");settle(&mut rt);
+    assert!(rt.state.folders.trash.is_some());assert!(rt.take_trash_requests().is_empty());
+    rt.click("files-trash-cancel");settle(&mut rt);assert!(rt.take_trash_requests().is_empty());assert!(b.exists());
+    context(&mut rt,&b_row);rt.click("files-context-trash");settle(&mut rt);
+    rt.click("files-trash-apply");settle(&mut rt);
+    let reqs=rt.take_trash_requests();assert_eq!(reqs.len(),1);assert_eq!(reqs[0].paths,vec![b.clone()]);
+    // Simulate a declined system trash operation without any destructive fallback.
+    assert!(rt.complete_trash(reqs[0].id,Err(rune::TrashError::Failed("denied".into()))));settle(&mut rt);
+    assert!(b.exists());assert!(rt.state.folders.action_notice.as_deref().unwrap().contains("denied"));
+    context(&mut rt,&b_row);rt.click("files-context-rename");settle(&mut rt);
+    assert!(rt.state.tab_rename.is_some());
+    rt.update(|s,_|s.rename_name=rune::TextEdit::new("Renamed.md"));
+    rt.click("rename-apply");settle(&mut rt);
+    assert!(!b.exists());assert_eq!(fs::read_to_string(f.0.join("Renamed.md")).unwrap(),"# B");
+    context(&mut rt,&root);rt.click("files-context-remove-root");settle(&mut rt);
+    assert!(rt.state.folders.tree.is_empty()&&a.exists()&&f.0.join("Renamed.md").exists());
 }

@@ -285,7 +285,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut shell = row().key("workspace-shell").w_full().grow(1.).min_h(0.);
     if show_files {
         shell = shell.child(col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.)
-            .child(files::pane(s, &k, &p)))
+            .child(files::pane(s, &k, &p, &mut overlays)))
             .child(el().w(1.).h_full().fill(divider));
     }
     let root = col().w_full().h_full().fill(reading_bg)
@@ -299,5 +299,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (width, height) = cx.window_size();
     preview_media::overlays(s, &k, [width, height], &mut overlays);
     files::create_dialog(s,&k,&mut overlays);
+    files::trash_dialog(s,&k,&mut overlays);
     rune_kit::root(root, overlays)
 }

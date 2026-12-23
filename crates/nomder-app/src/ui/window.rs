@@ -128,6 +128,8 @@ pub(super) fn titlebar(s: &State, cx: &Cx<State>, p: &Palette) -> El {
 
 pub(super) fn toggle_workspace(s: &mut State, tx: &mut Tx) {
     if s.pending_close.is_some() || s.file_picker_is_open() { return; }
+    s.folders.menu_open=false;
+    s.folders.context=None;
     if s.history.workbench.open() {
         s.back_from_history(tx);
         s.set_workspace_visible(true);

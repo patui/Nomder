@@ -7,6 +7,7 @@ pub mod continuous_bookmark;
 pub mod disk_pages;
 pub mod files;
 pub mod formatting;
+pub mod folder_workspace;
 pub mod html;
 pub mod history;
 pub mod images;

@@ -143,6 +143,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if polling_due {
         s.last_check = now;
         s.folders.refresh_polling(tx);
+        changed |= s.folders.persist_workspace();
         if !s.capture_continuous_position(true, tx) {
             changed |= s.persist_session();
         }
@@ -160,6 +161,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
     changed |= s.folders.poll(tx);
+    if s.workspace_visible() && !s.settings.is_open() && !s.history.workbench.open() {
+        changed |= s.folders.resume_restore(tx);
+    }
     let (created, path) = s.folders.poll_create(tx);
     changed |= created;
     if let Some(path) = path { crate::ui::settings::open_files(s, &[path], tx); s.set_mode(crate::workspace::Mode::Editor,tx); s.set_workspace_visible(true); }
@@ -180,6 +184,7 @@ fn init() -> State {
         ..State::default()
     };
     if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
+    s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
     s.load_drafts();
     s.restore_session();
     let paths: Vec<_> = std::env::args_os()
@@ -194,7 +199,8 @@ fn init() -> State {
 }
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // The modal owns the keyboard, not the document or application shortcuts.
-    if s.insertion_dialog().is_some() || s.folders.create_dialog_open() { return false; }
+    if s.insertion_dialog().is_some() || s.folders.create_dialog_open() || s.folders.trash.is_some() { return false; }
+    if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
     if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
         return true;
@@ -365,6 +371,7 @@ fn finish_window(s: &mut State, tx: &mut Tx) {
     if !s.capture_continuous_position(true, tx) {
         s.persist_session();
     }
+    s.folders.persist_workspace();
     s.history.shutdown();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);

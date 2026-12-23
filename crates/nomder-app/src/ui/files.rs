@@ -2,7 +2,7 @@
 use super::{Palette, controls::button, settings};
 use crate::workspace::State;
 use rune::{Cursor, El, FileDialogOptions, Icon, Key, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, TextInput, Tree, TreeItem, TreeStyle, glyphs};
+use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, Menu, MenuItem, Placement, TextInput, Tree, TreeItem, TreeStyle, glyphs};
 
 // Original, scalable outline glyphs; one monochrome family for the Files tree.
 static MARKDOWN: Icon = Icon { name:"nomder-files-markdown",view:16.,body:r#"<rect x="2.7" y="1.9" width="10.6" height="12.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M5.1 10.6V5.6l2.9 3 2.9-3v5" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/>"# };
@@ -21,7 +21,23 @@ pub(super) fn width(window_width: f32) -> f32 {
     (window_width * 0.24).clamp(146., 248.)
 }
 
-pub(super) fn pane(s: &State, k: &Kit, p: &Palette) -> El {
+static MORE: Icon = Icon{name:"nomder-files-more",view:16.,body:r#"<path d="M8 2.5h.01M8 8h.01M8 13.5h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#};
+
+fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
+    let trigger=row().key("files-more").role("button").label("Workspace folders").help("Workspace folders")
+        .w(25.).h(25.).items_center().justify_center().radius(4.).cursor(Cursor::Pointer).focusable(true).press_on_return()
+        .hover(k.c.hover).press(rune::tok::theme(s.dark).press).child(icon(&MORE,15.).color(k.c.icon_muted))
+        .on_press(|s:&mut State|s.folders.menu_open=!s.folders.menu_open);
+    let target=s.folders.selected_root();
+    let label=target.as_ref().and_then(|id|s.folders.tree.get(id)).map(|node|format!("Remove {} from workspace",node.title)).unwrap_or_else(||"Remove folder from workspace".into());
+    Menu::new("files-workspace-actions").trigger(trigger).placement(Placement::BottomStart).min_width(220.)
+        .item(MenuItem::new("Add folder…").key("workspace-add-folder").on_select_tx(|s:&mut State,tx|{s.folders.menu_open=false;open_folder(s,tx);}))
+        .item(MenuItem::new(label).key("workspace-remove-root").disabled(target.is_none()||!s.folders.can_remove_root())
+            .on_select_tx(move|s:&mut State,_|{s.folders.menu_open=false;if let Some(id)=&target{s.folders.remove_root(id);} }))
+        .open(s.folders.menu_open).on_close(|s:&mut State|s.folders.menu_open=false).build(k,overlays)
+}
+
+pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El {
     let current = if s.dark { super::theme::rgb(44, 61, 91) } else { super::theme::rgb(223, 234, 255) };
     let mut style = TreeStyle::from_kit(k).gap(4.).radius(4.).label(k.ty.ui,k.c.text_base,k.c.text_base);
     style.row_height = 24.;
@@ -48,7 +64,13 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette) -> El {
     })
     .open_on_click(true)
     .on_open(open_file)
-    .on_toggle(|s, id, open, tx| { if open { s.folders.expand(id, tx); } })
+    .on_select(|s,_,_|s.folders.user_selected())
+    .on_menu(|s,id,point,_|{
+        if s.file_picker_is_open()||s.pending_close.is_some()||s.folders.create_dialog_open()||s.folders.trash.is_some(){return}
+        s.folders.tree.select(id);s.folders.user_selected();
+        s.folders.menu_open=false;s.folders.context=Some((id.to_owned(),point));
+    })
+    .on_toggle(|s, id, open, tx| { if open { s.folders.expand(id, tx); } else { s.folders.collapsed(id); } })
     .scroll_bar(true)
     .build(s, k)
     .label("Local folder files")
@@ -58,7 +80,8 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette) -> El {
         .child(row().h(32.).px(5.).items_center()
             .child(text("Files").font(k.ty.ui_medium).color(k.c.text_base).grow(1.))
             .child(create_button(s,k,"files-new-markdown","New Markdown file",&NEW_NOTE,false))
-            .child(create_button(s,k,"files-new-folder","New folder",&NEW_FOLDER,true)));
+            .child(create_button(s,k,"files-new-folder","New folder",&NEW_FOLDER,true))
+            .child(folder_menu(s,k,overlays)));
     let frame = col().key("files-tree-frame").w_full().grow(1.).min_h(0.).radius(6.).border(1., k.c.border_base);
     if s.folders.tree.is_empty() {
         pane = pane.child(frame.px(5.).py(5.).child(
@@ -72,18 +95,126 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette) -> El {
     if let Some(notice) = &s.folders.notice {
         pane = pane.child(text(notice.clone()).key("files-notice").font(k.ty.small).color(k.c.text_muted).w_full().wrap());
     }
+    if let Some(message)=&s.folders.action_notice {
+        pane=pane.child(row().key("files-action-result").w_full().items_center().gap(3.)
+            .child(text(message.clone()).key("files-action-message").font(k.ty.small).color(k.c.text_muted).grow(1.).wrap())
+            .child(button("files-action-dismiss","×",s.dark,|s,_|s.folders.action_notice=None)));
+    }
+    if let Some(menu)=context_menu(s,k,overlays){pane=pane.child(menu);}
     pane.child(el().h(1.).w_full().fill(p.divider))
         .child(row().w_full().items_center().gap(3.)
             .child(icon(&glyphs::FOLDER_OPEN, 14.).color(k.c.icon_muted).a11y_hidden())
-            .child(button("files-open-folder", "Open folder…", s.dark, open_folder)
-                .label("Open folder").help("Choose a local folder")))
+            .child(button("files-open-folder", "Add folder…", s.dark, open_folder)
+                .label("Add folder").help("Add a local project folder without moving files"))
+            .child(el().grow(1.))
+            .child(button("files-import","Import…",s.dark,|s,tx|s.folders.begin_import(tx))
+                .label("Import Markdown").help("Copy selected files into the chosen folder without moving or overwriting originals")
+                .disabled(!s.folders.can_create() || s.file_picker_is_open() || s.pending_close.is_some())))
+}
+
+#[derive(Clone,Copy)]
+enum Action{Open,Rename,NewNote,NewFolder,Import,CopyPath,Reveal,RemoveRoot,Trash}
+fn can_trash(s:&State,id:&str)->bool{
+    let Some(node)=s.folders.tree.get(id)else{return false};
+    !s.folders.is_root(id)&&!s.folders.trash_running&&!s.folders.create_dialog_open()&&
+        !s.folders.root_is_nested_under(&node.path)&&!s.docs.iter().filter_map(|d|d.path.as_ref()).any(|p|
+            if node.dir{p.starts_with(&node.path)}else{p==&node.path})
+}
+fn context_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->Option<El>{
+    let (id,point)=s.folders.context.as_ref()?;
+    let node=s.folders.tree.get(id)?;
+    let directory=node.dir;let root=s.folders.is_root(id);let allowed=s.folders.can_create();
+    let action=|key:&str,title:&str,action:Action|{
+        let id=id.clone();
+        MenuItem::new(title).key(key).on_select_tx(move|s:&mut State,tx|{
+            s.folders.context=None;perform_action(s,&id,action,tx);
+        })
+    };
+    let mut menu=rune_kit::context_menu("files-row-actions",el().size(0.,0.),Some(*point))
+        .label("File and folder actions").min_width(205.);
+    if directory{
+        menu=menu.item(action("files-context-new-markdown","New Markdown…",Action::NewNote).disabled(!allowed))
+            .item(action("files-context-new-folder","New Folder…",Action::NewFolder).disabled(!allowed))
+            .item(action("files-context-import","Import…",Action::Import).disabled(!allowed));
+    }else{
+        menu=menu.item(action("files-context-open","Open",Action::Open))
+            .item(action("files-context-rename","Rename…",Action::Rename));
+    }
+    menu=menu.separator().item(action("files-context-copy-path","Copy Path",Action::CopyPath))
+        .item(action("files-context-reveal","Show in File Manager",Action::Reveal));
+    if root{
+        menu=menu.separator().item(action("files-context-remove-root","Remove from Workspace",Action::RemoveRoot).disabled(!s.folders.can_remove_root()));
+    }else{
+        let enabled=can_trash(s,id);
+        menu=menu.separator().item(action("files-context-trash",if enabled{"Move to Trash…"}else{"Move to Trash… (item in use)"},Action::Trash).disabled(!enabled));
+    }
+    Some(menu.on_close(|s:&mut State|s.folders.context=None).build(k,overlays))
+}
+fn perform_action(s:&mut State,id:&str,action:Action,tx:&mut Tx){
+    if s.file_picker_is_open()||s.pending_close.is_some()||s.folders.create_dialog_open()||s.folders.trash.is_some(){return}
+    if !s.folders.tree.contains(id){return}
+    s.folders.tree.select(id);s.folders.user_selected();
+    match action{
+        Action::Open=>open_file(s,id,tx),
+        Action::NewNote=>s.folders.begin_create(false,tx),
+        Action::NewFolder=>s.folders.begin_create(true,tx),
+        Action::Import=>s.folders.begin_import(tx),
+        Action::RemoveRoot=>{s.folders.remove_root(id);},
+        Action::CopyPath|Action::Reveal=>match s.folders.checked_node(id){
+            Ok((path,_))=>if matches!(action,Action::CopyPath){tx.copy(path.to_string_lossy().into_owned());}else if let Err(e)=tx.reveal_path(&path){s.folders.action_notice=Some(e.to_string());},
+            Err(error)=>s.folders.action_notice=Some(error),
+        },
+        Action::Rename=>match s.folders.checked_file(id){
+            Ok(path)=>{
+                // Reuse the application path/history/conflict transaction even for
+                // a previously unopened Markdown file. No alternate disk writer.
+                if !s.docs.iter().any(|d|d.path.as_deref()==Some(path.as_path())){
+                    settings::open_files(s,&[path.clone()],tx);s.set_workspace_visible(true);
+                }
+                if let Some(tab)=s.docs.iter().find(|d|d.path.as_deref()==Some(path.as_path())).map(|d|d.id){s.begin_tab_rename(tab,tx);}
+            }
+            Err(e)=>s.folders.action_notice=Some(e),
+        },
+        Action::Trash=>{
+            if !can_trash(s,id){s.folders.action_notice=Some("Close affected tabs or remove nested project roots first.".into());return}
+            if let Err(e)=s.folders.prepare_trash(id){s.folders.action_notice=Some(e);}
+        }
+    }
+}
+
+pub(super) fn trash_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
+    let Some(prompt)=s.folders.trash.as_ref()else{return};
+    let explanation=if prompt.directory{"This folder and its contents will be moved to the system Trash."}else{"This file will be moved to the system Trash."};
+    Dialog::new("files-trash-confirm","Move to Trash?").width(420.).fit().body_padded(true).open(true).click_outside(false)
+        .focus_return("workspace-files-tree").on_close_tx(|s:&mut State,_|s.folders.trash=None)
+        .child(col().gap(8.).child(text(explanation).font(k.ty.ui).color(k.c.text_base).w_full().wrap())
+            .child(text(prompt.path.display().to_string()).font(k.ty.small).color(k.c.text_muted).w_full().wrap()))
+        .footer(row().gap(7.)
+            .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large)
+                .on_press(|s:&mut State|s.folders.trash=None).build(k).key("files-trash-cancel"))
+            .child(Button::new("Move to Trash").variant(ButtonVariant::Submit).control_size(ControlSize::Large)
+                .on_press(confirm_trash).build(k).key("files-trash-apply")))
+        .build(k,overlays);
+}
+fn confirm_trash(s:&mut State,tx:&mut Tx){
+    if !s.folders.trash_node().is_some_and(|id|can_trash(s,id)){
+        s.folders.trash=None;s.folders.action_notice=Some("The selected item is in use. Close affected tabs first.".into());return
+    }
+    let (root,path)=match s.folders.verified_trash(){Ok(result)=>result,Err(e)=>{s.folders.action_notice=Some(e);return}};
+    s.folders.trash_running=true;
+    let destination=path.clone();
+    if let Err(e)=tx.trash_paths([path],move|s:&mut State,result,tx|{
+        s.folders.finish_trash(&root,&destination,result.map_err(|e|e.to_string()),tx);
+    }){
+        s.folders.trash_running=false;s.folders.action_notice=Some(e.to_string());
+    }
 }
 
 fn open_folder(s: &mut State, tx: &mut Tx) {
     if s.file_picker_is_open() || s.pending_close.is_some() || s.folders.create_dialog_open() { return; }
     s.open_picker_pending = true;
     s.menu = false;
-    tx.open_folder(FileDialogOptions { title: "Open Folder".into(), ..Default::default() },
+    tx.open_folder(FileDialogOptions { title: "Add Workspace Folder".into(), ..Default::default() },
         |s: &mut State, result, tx| {
             s.open_picker_pending = false;
             match result {
@@ -109,8 +240,41 @@ fn open_file(s: &mut State, id: &str, tx: &mut Tx) {
     }
 }
 
+fn open_import_picker(s:&mut State,tx:&mut Tx){
+    let Some(form)=s.folders.create_form.as_ref().filter(|f|f.import&&f.ready())else{return};
+    if s.file_picker_is_open(){return}
+    let title=format!("Copy Markdown files into {}",form.parent_label);
+    s.open_picker_pending=true;
+    tx.open_files(FileDialogOptions{title,filters:vec![("Markdown and text".into(),nomder_core::files::MARKDOWN_EXTENSIONS.into_iter().map(str::to_owned).collect())],..Default::default()},
+        |s:&mut State,result,tx|{
+            s.open_picker_pending=false;
+            match result{
+                Ok(Some(paths))=>s.folders.submit_import(paths,tx),
+                Ok(None)=>{},
+                Err(e)=>if let Some(form)=s.folders.create_form.as_mut(){form.error=Some(format!("Could not open file picker: {e}"));},
+            }
+        });
+}
+
+fn import_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
+    let Some(form)=s.folders.create_form.as_ref()else{return};
+    let mut body=col().gap(10.).w_full().child(text(format!("Copy into {}",form.parent_label)).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(text("Original files stay where they are. Existing filenames are never overwritten.").font(k.ty.small).color(k.c.text_muted).w_full().wrap());
+    if form.preparing(){body=body.child(text("Checking the selected folder…").font(k.ty.ui).color(k.c.text_muted));}
+    if form.writing{body=body.child(text("Importing Markdown files…").font(k.ty.ui).color(k.c.text_muted));}
+    if let Some(error)=&form.error{body=body.child(text(error.clone()).key("files-import-error").font(k.ty.small).color(k.c.danger.fg).w_full().wrap());}
+    Dialog::new("files-import-dialog","Import Markdown").width(410.).fit().body_padded(true).open(true).click_outside(false).focus_return("files-import")
+        .on_close_tx(|s:&mut State,_|s.folders.cancel_create()).child(body).footer(row().gap(6.)
+            .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large).disabled(form.writing||s.file_picker_is_open())
+                .on_press(|s:&mut State|s.folders.cancel_create()).build(k).key("files-import-cancel"))
+            .child(Button::new("Choose files…").variant(ButtonVariant::Submit).control_size(ControlSize::Large).disabled(!form.ready()||s.file_picker_is_open())
+                .on_press(open_import_picker).build(k).key("files-import-choose")))
+        .build(k,overlays);
+}
+
 pub(super) fn create_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>) {
     let Some(form)=s.folders.create_form.as_ref().filter(|f|!f.cancelled)else{return};
+    if form.import{import_dialog(s,k,overlays);return}
     let title=if form.directory{"New folder"}else{"New Markdown file"};
     let hint=if form.directory{"Folder name"}else{"Filename (defaults to .md)"};
     let mut body=col().gap(8.).w_full()
