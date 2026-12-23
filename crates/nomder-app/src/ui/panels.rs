@@ -6,14 +6,58 @@ use rune::{
 };
 use rune_kit::Markdown;
 
+fn toggle_button(
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    active: bool,
+    dark: bool,
+    click: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let t = tok::theme(dark);
+    button(key, label, dark, click)
+        .label(help)
+        .help(help)
+        .a11y_selected(active)
+        .fill(if active { t.hover } else { t.card })
+}
+
+fn input_style(input: El, t: tok::Theme) -> El {
+    input
+        .single_line()
+        .w(235.)
+        .h(27.)
+        .px(8.)
+        .align_y(rune::Align::Center)
+        .color(t.text)
+        .fill(t.bg)
+        .radius(4.)
+}
+
+/// Reset navigation after the query or an option changes.
+fn reset_find_results(s: &mut State) {
+    s.search_index = None;
+    if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut()) {
+        // Drop any in-flight or shown large-file hit computed under the old query/options.
+        r.invalidate_disk_find();
+        r.hit = None;
+        r.reveal_hit = false;
+        if s.status == SEARCHING_DISK {
+            s.status.clear();
+        }
+    }
+}
+
 pub(super) fn find_panel(s: &State, count: usize) -> El {
+    use rune::col;
     let t = tok::theme(s.dark);
     let label = if s.active_doc().expect("pane requires an active tab").large.is_some() {
         "Find in file source"
     } else {
         "Find in preview"
     };
-    row()
+    let replace_available = s.replace_available();
+    let mut find_row = row()
         .w_full()
         .h(37.)
         .items_center()
@@ -21,18 +65,13 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
         .px(12.)
         .fill(t.card)
         .child(
-            text_input(&s.query, type_::LABEL)
-                .key("find")
-                .label(label)
-                .single_line()
-                .w(235.)
-                .h(27.)
-                .px(8.)
-                .align_y(rune::Align::Center)
-                .placeholder(label, t.text_secondary)
-                .color(t.text)
-                .fill(t.bg)
-                .radius(4.)
+            input_style(
+                text_input(&s.query, type_::LABEL)
+                    .key("find")
+                    .label(label)
+                    .placeholder(label, t.text_secondary),
+                t,
+            )
                 .on_edit(|s: &mut State| &mut s.query)
                 .on_input_key(|s: &mut State, ev, tx| {
                     if ev.key == rune::Key::Enter && s.active_doc().is_some_and(|d| d.large.is_some()) {
@@ -42,17 +81,19 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                         false
                     }
                 })
-                .on_input_change(|s: &mut State, _| {
-                    s.search_index = None;
-                    if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut())
-                        && r.continuous.as_ref().is_some_and(|view| view.engine.screen.is_some())
-                    {
-                        r.invalidate_disk_find();
-                        if s.status == SEARCHING_DISK {
-                            s.status.clear();
-                        }
-                    }
-                }),
+                .on_input_change(|s: &mut State, _| reset_find_results(s)),
+        )
+        .child(
+            toggle_button("find-match-case", "Aa", "Match Case", s.find_match_case, s.dark, |s, _| {
+                s.find_match_case = !s.find_match_case;
+                reset_find_results(s);
+            }),
+        )
+        .child(
+            toggle_button("find-whole-word", "ab", "Whole Word", s.find_whole_word, s.dark, |s, _| {
+                s.find_whole_word = !s.find_whole_word;
+                reset_find_results(s);
+            }),
         )
         .child(
             text(if let Some(r) = s.active_doc().expect("pane requires an active tab").large.as_ref() {
@@ -67,21 +108,70 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
         }))
         .child(button("next", "↓", s.dark, |s, tx| {
             find_step(s, tx, true)
-        }))
-        .child(button("close-find", "×", s.dark, |s, _| {
-            s.find_open = false;
-            s.query = TextEdit::new("");
-            if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut())
-                && r.continuous.as_ref().is_some_and(|view| view.engine.screen.is_some())
-            {
-                r.invalidate_disk_find();
-                if s.status == SEARCHING_DISK {
-                    s.status.clear();
-                }
+        }));
+    if replace_available {
+        find_row = find_row.child(toggle_button(
+            "toggle-replace",
+            "Replace",
+            "Toggle Replace (Ctrl+H)",
+            s.replace_open,
+            s.dark,
+            |s, _| s.toggle_replace_row(),
+        ));
+    }
+    find_row = find_row.child(button("close-find", "×", s.dark, |s, _| {
+        s.find_open = false;
+        s.replace_open = false;
+        s.query = TextEdit::new("");
+        if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut())
+            && r.continuous.as_ref().is_some_and(|view| view.engine.screen.is_some())
+        {
+            r.invalidate_disk_find();
+            if s.status == SEARCHING_DISK {
+                s.status.clear();
             }
-            s.preview_search.clear();
-            s.search_index = None;
-        }))
+        }
+        s.preview_search.clear();
+        s.search_index = None;
+    }));
+    let mut panel = col().w_full().child(find_row);
+    if replace_available && s.replace_open {
+        panel = panel.child(
+            row()
+                .key("replace-row")
+                .w_full()
+                .h(37.)
+                .items_center()
+                .gap(4.)
+                .px(12.)
+                .fill(t.card)
+                .child(
+                    input_style(
+                        text_input(&s.replace_text, type_::LABEL)
+                            .key("replace-input")
+                            .label("Replace with")
+                            .placeholder("Replace with", t.text_secondary),
+                        t,
+                    )
+                    .on_edit(|s: &mut State| &mut s.replace_text)
+                    .on_input_key(|s: &mut State, ev, tx| {
+                        if ev.key == rune::Key::Enter {
+                            s.replace_current(tx);
+                            true
+                        } else {
+                            false
+                        }
+                    }),
+                )
+                .child(button("replace-one", "Replace", s.dark, |s, tx| {
+                    s.replace_current(tx)
+                }))
+                .child(button("replace-all", "Replace All", s.dark, |s, tx| {
+                    s.replace_all(tx)
+                })),
+        );
+    }
+    panel
 }
 
 pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
@@ -89,6 +179,7 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     let Some(d) = s.active_doc() else { return };
     let needs_preview = !d.mode.preview();
     s.find_open = true;
+    s.replace_open = false;
     if needs_preview {
         s.set_mode(Mode::Split, tx);
     }
@@ -98,9 +189,10 @@ pub(crate) const SEARCHING_DISK: &str = "Searching file source…";
 
 pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     let q = s.query.text.clone();
+    let options = s.find_options();
     if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut()) {
         if q.is_empty() { return; }
-        s.status = match r.start_find(&q, forward) {
+        s.status = match r.start_find(&q, forward, options) {
             Ok(()) => SEARCHING_DISK.into(),
             Err(error) => error,
         };
@@ -111,7 +203,7 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     if !d.mode.preview() || d.literal_page() {
         return;
     }
-    let hits = s.preview_search.hits(d, &s.query.text);
+    let hits = s.preview_search.hits(d, &s.query.text, s.find_options());
     let count = hits.len();
     if count == 0 {
         return;

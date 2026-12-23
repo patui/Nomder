@@ -45,3 +45,6 @@ mod reading_stats_tests;
 
 #[cfg(test)]
 mod image_assets_tests;
+
+#[cfg(test)]
+mod find_replace_tests;

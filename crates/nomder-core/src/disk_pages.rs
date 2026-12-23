@@ -288,10 +288,50 @@ mod tests {
 impl Source {
     pub fn find(&self, query: &str, anchor: Option<u64>, forward: bool,
         cancelled: &std::sync::atomic::AtomicBool) -> Result<Option<(usize,u64)>> {
+        self.find_with_options(query, anchor, forward, cancelled, crate::find_options::FindOptions::default())
+    }
+
+    /// Decode the character that ends just before absolute byte at, if any.
+    fn char_before(&self, at: u64) -> Result<Option<char>> {
+        if at <= self.start { return Ok(None); }
+        let from = at.saturating_sub(4).max(self.start);
+        let mut reader = self.reader(from)?;
+        let mut bytes = vec![0; (at - from) as usize];
+        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        // Walk back over UTF-8 continuation bytes.
+        let mut i = bytes.len();
+        while i > 0 && bytes[i - 1] & 0b1100_0000 == 0b1000_0000 { i -= 1; }
+        if i == 0 { return Ok(None); }
+        Ok(std::str::from_utf8(&bytes[i - 1..]).ok().and_then(|s| s.chars().next()))
+    }
+
+    /// Decode the character that starts at absolute byte at, if any.
+    fn char_at(&self, at: u64) -> Result<Option<char>> {
+        if at >= self.len() { return Ok(None); }
+        let end = (at + 4).min(self.len());
+        let mut reader = self.reader(at)?;
+        let mut bytes = vec![0; (end - at) as usize];
+        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        for n in 1..=bytes.len() {
+            if let Ok(s) = std::str::from_utf8(&bytes[..n]) {
+                return Ok(s.chars().next());
+            }
+        }
+        Ok(None)
+    }
+
+    /// Source Find with Match Case and Whole Word options.
+    ///
+    /// Without Match Case, matching stays ASCII-case-insensitive as before. With
+    /// Whole Word, a hit must be bounded by non-word characters (checked on the
+    /// original bytes, including across page boundaries).
+    pub fn find_with_options(&self, query: &str, anchor: Option<u64>, forward: bool,
+        cancelled: &std::sync::atomic::AtomicBool,
+        options: crate::find_options::FindOptions) -> Result<Option<(usize,u64)>> {
         use std::sync::atomic::Ordering;
         if query.is_empty() { return Ok(None); }
         if query.len() > PAGE_BYTES { return Err("Search query is longer than one page".into()); }
-        let needle = query.as_bytes().to_ascii_lowercase();
+        let needle = if options.match_case { query.as_bytes().to_vec() } else { query.as_bytes().to_ascii_lowercase() };
         let mut prefix = vec![0; needle.len()];
         let mut k = 0;
         for i in 1..needle.len() {
@@ -316,13 +356,21 @@ impl Source {
             while ranges.front().is_some_and(|(_, p)| p.end.saturating_add(needle.len() as u64) <= page.start) {
                 ranges.pop_front();
             }
-            for (i,b) in text.bytes().enumerate() {
-                let b = b.to_ascii_lowercase();
+            for (i,raw) in text.bytes().enumerate() {
+                let b = if options.match_case { raw } else { raw.to_ascii_lowercase() };
                 while matched > 0 && b != needle[matched] { matched = prefix[matched-1]; }
                 if b == needle[matched] { matched += 1; }
                 if matched == needle.len() {
                     let pos = page.start + i as u64 + 1 - needle.len() as u64;
-                    if let Some(&(idx, _)) = ranges.iter().find(|(_, p)| p.start <= pos && pos < p.end) {
+                    let owner = ranges.iter().find(|(_, p)| p.start <= pos && pos < p.end).map(|&(idx, _)| idx);
+                    let mut accepted = owner.is_some();
+                    if accepted && options.whole_word {
+                        let before = self.char_before(pos)?;
+                        let after = self.char_at(pos + needle.len() as u64)?;
+                        accepted = crate::find_options::whole_word_bounded(query, before, after);
+                    }
+                    if accepted {
+                        let idx = owner.unwrap_or(0);
                         let hit = (idx,pos);
                         if forward && anchor.is_none_or(|a| pos > a) {
                             self.validate(scan.reader.get_ref())?;

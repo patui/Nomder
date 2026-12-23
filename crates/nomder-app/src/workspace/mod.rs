@@ -16,9 +16,25 @@ pub(crate) mod formatting;
 pub(crate) mod table_edit;
 mod pinned;
 mod preview_search;
+mod replace;
 mod reading_stats;
 mod residency;
 pub(crate) use preview_search::Hits;
+
+impl State {
+    pub(crate) fn find_options(&self) -> nomder_core::find_options::FindOptions {
+        nomder_core::find_options::FindOptions {
+            match_case: self.find_match_case,
+            whole_word: self.find_whole_word,
+        }
+    }
+
+    /// Replace is only offered where the source editor is visible and editable.
+    pub(crate) fn replace_available(&self) -> bool {
+        self.active_doc()
+            .is_some_and(|d| d.editable() && d.mode.editor())
+    }
+}
 mod selection;
 pub(crate) use selection::Selection;
 mod session;
@@ -69,6 +85,13 @@ pub(crate) struct State {
     pub(crate) next_id: u64,
     pub(crate) next_untitled: u64,
     pub(crate) query: TextEdit,
+    /// Match Case toggle in the Find bar.
+    pub(crate) find_match_case: bool,
+    /// Whole Word toggle in the Find bar.
+    pub(crate) find_whole_word: bool,
+    /// Replace row visible in the Find bar (Ctrl/Cmd+H or the toggle).
+    pub(crate) replace_open: bool,
+    pub(crate) replace_text: TextEdit,
     pub(crate) dark: bool,
     pub(crate) appearance: nomder_core::appearance::Store,
     pub(crate) font_picker: crate::ui::settings_font_picker::FontPicker,
@@ -140,6 +163,10 @@ impl Default for State {
             next_id: 1,
             next_untitled: 1,
             query: TextEdit::new(""),
+            find_match_case: false,
+            find_whole_word: false,
+            replace_open: false,
+            replace_text: TextEdit::new(""),
             dark: false,
             appearance: Default::default(),
             font_picker: Default::default(),

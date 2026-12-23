@@ -690,7 +690,7 @@ fn replacing_large_reader_drops_outstanding_search() {
         s.find_open = true;
         s.query = rune::TextEdit::new("Old needle");
         let large = s.docs[1].large.as_mut().unwrap();
-        large.start_find("Old needle", true).unwrap();
+        large.start_find("Old needle", true, Default::default()).unwrap();
         assert!(large.find.is_some());
     });
     fs::write(&p, "# Replacement\n").unwrap();
@@ -734,7 +734,7 @@ fn large_tab_limit_releases_slot_on_close_or_smaller_reload() {
     let remove = state.docs.iter().position(|d| d.path.as_ref()==Some(&paths[0])).unwrap();
     let reader = state.docs[remove].large.as_mut().unwrap();
     let index_stop = reader.cancel.clone();
-    reader.start_find("Large fixture", true).unwrap();
+    reader.start_find("Large fixture", true, Default::default()).unwrap();
     let find_stop = reader.find.as_ref().unwrap().stop.clone();
     state.request_close(remove);
     assert!(index_stop.load(std::sync::atomic::Ordering::Relaxed));
@@ -1506,7 +1506,7 @@ fn windowed_find_reuses_or_falls_back_without_stale_offsets_after_tab_and_reload
     assert_ne!(before.epoch, after.epoch);
     let src = doc.preview_source();
     for query in ["token-b", "label", "value", "link"] {
-        assert_eq!(*rt.state.preview_search.hits(doc, query),
+        assert_eq!(*rt.state.preview_search.hits(doc, query, Default::default()),
                    markdown::find(src, query, Case::Insensitive));
     }
     rt.click("close-find");
@@ -1539,7 +1539,7 @@ fn windowed_find_matches_ordinary_rendered_search_for_math_fences_and_tables() {
     assert!(doc.preview_key().is_some());
     for match_text in ["Visible", "highlight", "x+y", "A --> B", "value", "missing"] {
         assert_eq!(
-            *rt.state.preview_search.hits(doc, match_text),
+            *rt.state.preview_search.hits(doc, match_text, Default::default()),
             markdown::find(doc.preview_source(), match_text, Case::Insensitive),
             "{match_text:?} must preserve default rendered-text search semantics"
         );

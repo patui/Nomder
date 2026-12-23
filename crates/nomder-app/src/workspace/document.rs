@@ -59,7 +59,12 @@ impl Drop for DiskFind {
     fn drop(&mut self) { self.stop.store(true, std::sync::atomic::Ordering::Relaxed); }
 }
 impl LargeReader {
-    pub(crate) fn start_find(&mut self, query: &str, forward: bool) -> Result<(), String> {
+    pub(crate) fn start_find(
+        &mut self,
+        query: &str,
+        forward: bool,
+        options: nomder_core::find_options::FindOptions,
+    ) -> Result<(), String> {
         use std::sync::{Arc, atomic::AtomicBool, mpsc};
         if query.len() > nomder_core::paging::PAGE_BYTES {
             return Err("Search query is longer than one page".into());
@@ -78,7 +83,7 @@ impl LargeReader {
         let input = query.to_owned();
         super::large_jobs::enqueue_find(move || {
             if !token.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = sender.send(source.find(&input, anchor, forward, &token));
+                let _ = sender.send(source.find_with_options(&input, anchor, forward, &token, options));
             }
         })?;
         self.find = Some(DiskFind { query: query.to_owned(), inbox, stop, waiting_for_page: None });
@@ -132,13 +137,22 @@ impl LargeReader {
 
     /// Page reads verify the file’s snapshot; also check the actual visible
     /// portion before highlighting it. Matches may span a page boundary.
-    pub(crate) fn page_has_hit_prefix(&self, offset: u64, query: &str) -> bool {
+    pub(crate) fn page_has_hit_prefix(
+        &self,
+        offset: u64,
+        query: &str,
+        options: nomder_core::find_options::FindOptions,
+    ) -> bool {
         let Some(start) = self.pages.get(self.current)
             .and_then(|page| offset.checked_sub(page.start))
             .and_then(|relative| usize::try_from(relative).ok()) else { return false };
         let Some(tail) = self.text.get(start..) else { return false };
         let visible = tail.len().min(query.len());
-        visible > 0 && tail.as_bytes()[..visible].eq_ignore_ascii_case(&query.as_bytes()[..visible])
+        if visible == 0 {
+            return false;
+        }
+        let (tail, query) = (&tail.as_bytes()[..visible], &query.as_bytes()[..visible]);
+        if options.match_case { tail == query } else { tail.eq_ignore_ascii_case(query) }
     }
 
     /// An uncovered hit waits for its page metadata, not for the whole index.
