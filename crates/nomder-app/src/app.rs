@@ -264,6 +264,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if ev.is_command('f') {
         reveal_find(s, tx);
         true
+    } else if ev.is_command('h') {
+        s.reveal_replace(tx);
+        true
     } else if ev.is_command('w') {
         if let Some(i) = s.active_index() {
             s.request_close(i);

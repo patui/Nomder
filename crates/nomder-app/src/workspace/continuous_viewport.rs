@@ -84,6 +84,7 @@ pub(crate) enum Aim {
         page: usize,
         query: String,
         find_request: u64,
+        options: nomder_core::find_options::FindOptions,
     },
     Visible,
 }
@@ -176,7 +177,9 @@ impl Engine {
         let stop = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&stop);
         let search = match &request.aim {
-            Aim::Find { span, row, query, .. } => Some((span.clone(), *row, query.clone())),
+            Aim::Find { span, row, query, options, .. } => {
+                Some((span.clone(), *row, query.clone(), *options))
+            }
             _ => None,
         };
         super::large_jobs::enqueue_viewport(move || {
@@ -188,10 +191,10 @@ impl Engine {
                         return Err("Reading was cancelled.".into());
                     }
                     let text = source.read_semantic_unit(&unit)?;
-                    if let Some((span, row, query)) = &search
+                    if let Some((span, row, query, options)) = &search
                         && *row == index
                     {
-                        find_mark = visible_disk_match(&text, &unit.range, span, query);
+                        find_mark = visible_disk_match(&text, &unit.range, span, query, *options);
                     }
                     data.push((index, text));
                 }
@@ -284,14 +287,32 @@ fn visible_disk_match(
     unit: &Range<u64>,
     span: &Range<u64>,
     query: &str,
+    options: nomder_core::find_options::FindOptions,
 ) -> Option<Range<usize>> {
     use rune_kit::markdown::{self, Case};
     let local = usize::try_from(span.start.checked_sub(unit.start)?).ok()?
         ..usize::try_from(span.end.checked_sub(unit.start)?).ok()?;
-    if !source.get(local.clone())?.as_bytes().eq_ignore_ascii_case(query.as_bytes()) {
+    let bytes = source.get(local.clone())?.as_bytes();
+    let same = if options.match_case {
+        bytes == query.as_bytes()
+    } else {
+        bytes.eq_ignore_ascii_case(query.as_bytes())
+    };
+    if !same {
         return None;
     }
-    markdown::find_with(source, query, Case::Insensitive, crate::ui::preview::dialect())
+    if options.whole_word {
+        let (start, end) = (local.start, local.end);
+        // Neighbours outside this unit are unknown here; the disk scan already
+        // checked them, so only reject boundaries visible inside the unit.
+        let before = source.get(..start).and_then(|s| s.chars().next_back());
+        let after = source.get(end..).and_then(|s| s.chars().next());
+        if !nomder_core::find_options::whole_word_bounded(query, before, after) {
+            return None;
+        }
+    }
+    let case = if options.match_case { Case::Sensitive } else { Case::Insensitive };
+    markdown::find_with(source, query, case, crate::ui::preview::dialect())
         .into_iter()
         .any(|fragments| fragments.as_slice() == [local.clone()])
         .then_some(local)
@@ -334,12 +355,13 @@ pub(crate) fn row_key(epoch: u64, start: u64) -> String {
 
 impl State {
     pub(crate) fn show_disk_find_page(&mut self, page: usize, pos: u64, query: String, tx: &mut Tx) {
+        let options = self.find_options();
         // Preserve the validated original pager for source text the continuous
         // renderer cannot represent. Do not silently skip a raw source match.
         self.go_to_page(Some(page + 1), tx);
         if self.status.is_empty() && let Some(d) = self.active_doc_mut()
             && let Some(r) = &mut d.large && r.current == page {
-            if r.page_has_hit_prefix(pos, &query) {
+            if r.page_has_hit_prefix(pos, &query, options) {
                 r.hit = Some((query, pos));
                 r.reveal_hit = true;
                 tx.wake_after(Duration::from_millis(32));
@@ -355,6 +377,7 @@ impl State {
         &mut self, page: usize, byte: u64, query: &str, tx: &mut Tx,
     ) -> bool {
         let owner = self.selection();
+        let options = self.find_options();
         let wake = self.continuous_wake.clone();
         let Some(d) = self.active_doc_mut() else { return false };
         let id = d.id;
@@ -365,7 +388,7 @@ impl State {
         let Some((row, span)) = disk_find_span(units, byte, query.len()) else { return false };
         let request = Request {
             doc: id, epoch: reading.epoch, owner, serial: 0,
-            aim: Aim::Find { span, row, page, query: query.to_owned(), find_request: r.find_request },
+            aim: Aim::Find { span, row, page, query: query.to_owned(), find_request: r.find_request, options },
         };
         let data = copy_units(units, near(row, units.len()), |_| false, CACHE_UNITS);
         if reading.engine.load(request, Arc::clone(&r.source), data, wake).is_err() {
@@ -1093,9 +1116,34 @@ mod tests {
     fn only_exact_visible_raw_spans_are_routed() {
         let text = "# Search rotor\n\n***\n";
         let unit = 24..24 + text.len() as u64;
-        assert_eq!(visible_disk_match(text, &unit, &(26..32), "search"), Some(2..8));
-        assert!(visible_disk_match(text, &unit, &(24..25), "#").is_none());
-        assert!(visible_disk_match(text, &unit, &(25..31), "search").is_none());
+        assert_eq!(visible_disk_match(text, &unit, &(26..32), "search", Default::default()), Some(2..8));
+        assert!(visible_disk_match(text, &unit, &(24..25), "#", Default::default()).is_none());
+        assert!(visible_disk_match(text, &unit, &(25..31), "search", Default::default()).is_none());
+    }
+
+    #[test]
+    fn continuous_find_highlight_honors_match_case_and_whole_word() {
+        use nomder_core::find_options::FindOptions;
+        let text = "Search searching search Searcher search.
+";
+        let unit = 100..100 + text.len() as u64;
+        let case = FindOptions { match_case: true, whole_word: false };
+        let word = FindOptions { match_case: false, whole_word: true };
+        let at = |needle: &str, from: usize| {
+            let i = text[from..].find(needle).unwrap() + from;
+            100 + i as u64..100 + (i + needle.len()) as u64
+        };
+        // Case-insensitive default highlights the capitalized word too.
+        assert_eq!(visible_disk_match(text, &unit, &at("Search", 0), "search", Default::default()), Some(0..6));
+        assert!(visible_disk_match(text, &unit, &at("Search", 0), "search", case).is_none());
+        let lower = at("search", 1);
+        let local = (lower.start - 100) as usize..(lower.end - 100) as usize;
+        assert_eq!(visible_disk_match(text, &unit, &lower, "search", case), Some(local.clone()));
+        // "searching" starts with the query but is not a whole word.
+        assert!(visible_disk_match(text, &unit, &lower, "search", word).is_none());
+        let whole = at("search Searcher", 0); let whole = { let i = text.find("search Searcher").unwrap(); 100 + i as u64..106 + i as u64 };
+        let whole_local = (whole.start - 100) as usize..(whole.start - 100 + 6) as usize;
+        assert_eq!(visible_disk_match(text, &unit, &whole, "search", word), Some(whole_local));
     }
 
     #[test]
