@@ -16,8 +16,11 @@ fn plain_slot(source: &str, at: usize) -> bool {
         || source[at..].chars().next().is_some_and(ambiguous_neighbor) { return false; }
     let line = &source[line_start(source, at)..line_end(source, at)];
     if line.bytes().all(|b| b == b' ') {
-        // Same bounded, top-level blank-line proof as native block insertion.
-        return insert::rule(source, [at; 2]).is_ok();
+        // Inline text need not occupy a top-level horizontal rule slot. A
+        // Markdown container may include its trailing blank lines. Prove the
+        // actual placeholder in the complete result below, not an unrelated
+        // block insertion. Code/table/HTML and ambiguous contexts still reject.
+        return line.len() <= 3;
     }
     let mut text_slot = false;
     for (event, span) in Parser::new_ext(source, options()).into_offset_iter() {
@@ -77,6 +80,95 @@ mod tests {
                 assert_eq!(patch.replacement,wrapper);
                 let result = [&source[..at],&patch.replacement,&source[at..]].concat();
                 assert_eq!(&result[patch.selection[0]..patch.selection[1]],PLACEHOLDER);
+            }
+        }
+    }
+
+    #[test]
+    fn inline_caret_matrix_across_surrounding_markdown_blocks() {
+        let eof=["", "\n", " ", "  ", "   ", "Plain\n\n", "- One\n- Two\n", "- One\n- Two\n\n", "- One\n- Two\n\n\n",
+            "3. One\n4. Two\n\n", "- [x] Done\n- [ ] Next\n\n", "- Root\n  - Leaf\n\n",
+            "> Quote\n\n", "```md\ntext\n```\n\n", "|a|b|\n|---|---|\n|1|2|\n\n", "---\n", "你好\r\n\r\n",
+            "<div>\ntext\n</div>\n\n", "---\na: b\n---\n\n"];
+        let interior=[("- One\n\n## Next\n",6),("- One\n\n- Two\n",6),("Plain\n\nNext\n",6)];
+        for (source,at) in eof.into_iter().map(|s|(s,s.len())).chain(interior) {
+            for action in [Action::Bold,Action::Italic,Action::Strike,Action::Code] {
+                let p=plan_caret(source,at,action).unwrap_or_else(|e|panic!("{source:?} at {at}, {action:?}: {e:?}")).unwrap();
+                assert_eq!(p.range,at..at);
+                let result=[&source[..at],&p.replacement,&source[at..]].concat();
+                assert_eq!(&result[p.selection[0]..p.selection[1]],PLACEHOLDER);
+                assert_eq!(&result[..at],&source[..at]);
+                assert_eq!(&result[at+p.replacement.len()..],&source[at..]);
+            }
+        }
+    }
+
+    #[test]
+    fn inline_caret_matrix_rejects_unsafe_or_ambiguous_blocks() {
+        let cases=[("```md\ninside\n\n",None),("~~~md\ninside\n\n",None),("    ",None),("\t",None),("    code\n    ",None),
+            ("|a|b|\n|---|---|\n|1|2|\n",None),("# Heading",Some(0)),("**bold**",Some(3)),("a `code`",Some(4)),
+            ("[link](https://example.com)",Some(3)),("![alt](image.png)",Some(3)),("x\\*y",Some(2)),("a\r\nb",Some(2)),("你好",Some(1)),("$x+y$",Some(2)),
+            ("<script>\ninside\n\n",None),("<!--\ninside\n\n",None)];
+        for (source,at) in cases {
+            let at=at.unwrap_or(source.len());
+            for action in [Action::Bold,Action::Italic,Action::Strike,Action::Code] {
+                assert!(plan_caret(source,at,action).is_err(),"{source:?}, {at}, {action:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn list_tail_cross_product_including_crlf_and_selected_text() {
+        let list_families=[("- 天气", "- 你好"),("+ One","+ Two"),("* One","* Two"),
+            ("7. One","8. Two"),("7) One","8) Two"),("- [x] One","- [ ] Two"),
+            ("- Root","  - Leaf")];
+        for (first,last) in list_families {
+            for eol in ["\n","\r\n"] {
+                for blanks in 1..=3 {
+                    let source=format!("{first}{eol}{last}{}",eol.repeat(blanks));
+                    let at=source.len();
+                    for action in [Action::Bold,Action::Italic,Action::Strike,Action::Code] {
+                        let p=plan_caret(&source,at,action).unwrap_or_else(|e|panic!("{source:?}, {action:?}: {e:?}")).unwrap();
+                        assert_eq!(p.range,at..at);
+                        assert_eq!(&p.replacement[p.selection[0]-at..p.selection[1]-at],PLACEHOLDER);
+                    }
+                }
+                let source=format!("{first}{eol}{last}{eol}普通 plain{eol}");
+                let start=source.find("普通").unwrap();let end=start+"普通".len();
+                for action in [Action::Bold,Action::Italic,Action::Strike,Action::Code] {
+                    for selection in [[start,end],[end,start]] {
+                        let p=plan(&source,selection,action).unwrap().unwrap();
+                        assert_eq!(p.range,start..end);
+                        let next=[&source[..start],&p.replacement,&source[end..]].concat();
+                        assert_eq!(&next[..start],&source[..start]);
+                        assert_eq!(&next[start+p.replacement.len()..],&source[end..]);
+                        let [a,b]=p.selection;assert_eq!(&next[a.min(b)..a.max(b)],"普通");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn top_level_block_commands_share_safe_trailing_container_boundaries() {
+        let positives=["", "- One\n- Two\n", "- One\n- Two\n\n", "3. One\n4. Two\n\n",
+            "- [x] Done\n- [ ] Still\n\n", "- Root\n  - Leaf\n\n", "> Quote\n\n",
+            "|a|b|\n|---|---|\n|1|2|\n", "```md\ntext\n```\n\n", "- 一\r\n- 二\r\n\r\n"];
+        for source in positives {
+            let at=source.len();
+            let patch=insert::rule(source,[at;2]).unwrap_or_else(|e|panic!("rule {source:?}: {e:?}"));
+            assert_eq!(patch.range,at..at);
+            for kind in [insert::BlockTemplate::Code,insert::BlockTemplate::Table,insert::BlockTemplate::Math,insert::BlockTemplate::Mermaid] {
+                let patch=insert::template(source,[at;2],kind).unwrap_or_else(|e|panic!("{kind:?} {source:?}: {e:?}"));
+                assert_eq!(patch.range,at..at);
+            }
+        }
+        // The same block-level command must not silently break a still-open
+        // fenced block or split the interior of a list around a following item.
+        for (source,at) in [("```md\ninside\n\n",13),("- One\n\n- Two\n",6),("- Root\n  - Leaf\n\n  - Next\n",16)] {
+            assert!(insert::rule(source,[at;2]).is_err(),"{source:?}");
+            for kind in [insert::BlockTemplate::Code,insert::BlockTemplate::Table,insert::BlockTemplate::Math,insert::BlockTemplate::Mermaid] {
+                assert!(insert::template(source,[at;2],kind).is_err(),"{kind:?}, {source:?}");
             }
         }
     }
