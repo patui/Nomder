@@ -34,7 +34,53 @@ fn plain_slot(source: &str, at: usize) -> bool {
             text_slot = true;
         }
     }
-    text_slot
+    if text_slot { return true; }
+    // An empty container line (`- `, `3. `, `- [ ] `, `  - `, `> `, `# `) has no
+    // Text event, and trailing spaces are excluded from Text spans. Both are
+    // plain inline positions when the caret is at or after the line's block
+    // content start and only spaces follow it. The complete-result proof in
+    // plan_caret remains the final gate for code, tables, HTML and the like.
+    let start = line_start(source, at);
+    let end = line_end(source, at);
+    content_start(&source[start..end]).is_some_and(|content| at >= start + content)
+        && at <= end && source.as_bytes()[at..end].iter().all(|&b| b == b' ')
+        // A thematic break (`---`, `- - -`) or a Setext underline (`===` under a
+        // paragraph) has no Text event either; appending there would turn that
+        // block into a paragraph, so keep refusing those lines.
+        && !(source[start..end].trim().bytes().all(|b| matches!(b, b'-' | b'=' | b' '))
+            && Parser::new_ext(source, options()).into_offset_iter().any(|(event, span)| {
+                span.start <= end && start <= span.end && matches!(event,
+                    Event::Rule | Event::Start(Tag::Heading { .. }))
+            }))
+}
+
+/// Byte offset within `line` where its inline content begins, or None when the
+/// line's container prefix is not recognized (nested quotes, indented code...).
+fn content_start(line: &str) -> Option<usize> {
+    let (indent, len, kind) = super::prefix(line);
+    if kind != super::Prefix::Invalid { return Some(indent + len); }
+    // prefix() rejects indentation beyond three spaces, but a nested list item
+    // such as `    - ` is still a list item. Recognize that marker only.
+    let indent = line.bytes().take_while(|&b| b == b' ').count();
+    if indent <= 3 { return None; }
+    let rest = &line[indent..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let marker_end = if matches!(rest.as_bytes().first(), Some(b'-' | b'+' | b'*')) {
+        1
+    } else if (1..=9).contains(&digits) && matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) {
+        digits + 1
+    } else { return None; };
+    let separator = rest[marker_end..].bytes().take_while(|&b| b == b' ').count();
+    if separator == 0 || separator > 4 { return None; }
+    let mut body = marker_end + separator;
+    for check in ["[ ]", "[x]", "[X]", "[~]"] {
+        if rest[body..].strip_prefix(check).is_some_and(|tail| tail.is_empty() || tail.starts_with(' ')) {
+            body += check.len();
+            body += rest[body..].bytes().take_while(|&b| b == b' ').count();
+            break;
+        }
+    }
+    Some(indent + body)
 }
 
 pub fn plan_caret(source: &str, at: usize, action: Action) -> Result<Option<Patch>, Rejection> {
@@ -180,5 +226,62 @@ mod tests {
             assert_eq!(plan_caret(source,at,Action::Bold),Err(Rejection::Unsupported),"source {source:?}, caret {at}");
         }
         assert_eq!(plan_caret(&"x".repeat(insert::MAX_COMMAND_SOURCE_BYTES),0,Action::Bold),Err(Rejection::TooLarge));
+    }
+
+
+    fn apply_caret(source: &str, at: usize, action: Action) -> Result<String, Rejection> {
+        let patch = plan_caret(source, at, action)?.unwrap();
+        assert_eq!(patch.range, at..at);
+        let result = [&source[..at], &patch.replacement, &source[at..]].concat();
+        let [x, y] = patch.selection; assert_eq!(&result[x.min(y)..x.max(y)], PLACEHOLDER);
+        Ok(result)
+    }
+
+    #[test]
+    fn caret_on_empty_continued_items_and_after_trailing_spaces_inserts_inline_markup() {
+        const ACTIONS: [(Action, &str); 4] = [(Action::Bold, "**text**"), (Action::Italic, "*text*"),
+            (Action::Strike, "~~text~~"), (Action::Code, "`text`")];
+        // Empty items as Enter continuation creates them, plus manually typed ones.
+        for item in ["- ", "+ ", "* ", "3. ", "3) ", "- [ ] ", "- [x] ", "- [~] ", "  - ", "  - [ ] ", "> ", "# "] {
+            for eol in ["\n", "\r\n"] {
+                for source in [item.to_owned(), format!("- One{eol}  - Leaf{eol}{item}"), format!("> Quote{eol}{item}"),
+                    format!("{item}{eol}")] {
+                    let at = source.rfind(item).unwrap() + item.len();
+                    for (action, wrapper) in ACTIONS {
+                        let result = apply_caret(&source, at, action)
+                            .unwrap_or_else(|e| panic!("{source:?} at {at}, {action:?}: {e:?}"));
+                        assert_eq!(result, format!("{}{wrapper}{}", &source[..at], &source[at..]), "{source:?}");
+                    }
+                }
+            }
+        }
+        // Caret right after trailing spaces, on plain and container lines.
+        for line in ["Plain text ", "Plain text  ", "- Two ", "1. Two ", "- [ ] todo ", "> Quote ", "# Heading ", "  - Leaf "] {
+            for eol in ["", "\n", "\r\n"] {
+                let source = format!("- One\n{line}{eol}");
+                let at = "- One\n".len() + line.len();
+                for (action, wrapper) in ACTIONS {
+                    let result = apply_caret(&source, at, action)
+                        .unwrap_or_else(|e| panic!("{source:?} at {at}, {action:?}: {e:?}"));
+                    assert_eq!(result, format!("{}{wrapper}{}", &source[..at], &source[at..]), "{source:?}");
+                }
+            }
+        }
+        // Caret before the trailing spaces is also a plain slot.
+        assert_eq!(apply_caret("text  ", 5, Action::Bold).unwrap(), "text **text** ");
+    }
+
+    #[test]
+    fn caret_inside_markers_rules_and_unsafe_blocks_stays_rejected() {
+        for (source, at) in [("- ", 0), ("- ", 1), ("1. ", 1), ("1. ", 2), ("> ", 1), ("# ", 1),
+            ("- [ ] ", 3), ("- Two", 0), ("- Two", 1), ("  - ", 2), ("> > ", 4), ("\t- ", 3),
+            ("---", 3), ("- - -", 5), ("- One\n---", 9), ("Para\n===", 8), ("***", 3),
+            ("```md\n- \n", 8), ("```\n\n- ", 8), ("```md\ninside \n", 14), ("    - code", 10),
+            ("- One\n\n    code ", 16), ("    code ", 9),             ("| a | b |\n| - | - |\n| c | ", 25), ("<div>\n ", 6), ("- **b**", 4), ("- `c` ", 5),
+            ("- [link](x) ", 7), ("$x$ ", 2)] {
+            for action in [Action::Bold, Action::Italic, Action::Strike, Action::Code] {
+                assert!(plan_caret(source, at, action).is_err(), "{source:?}, {at}, {action:?}");
+            }
+        }
     }
 }

@@ -96,7 +96,25 @@ fn inline(source: &str, selected: Range<usize>, backward: bool, action: Action) 
     let lead = original.len() - original.trim_start().len();
     let end = original.trim_end().len();
     if lead >= end { return Err(SelectText); }
-    let selected = selected.start + lead..selected.start + end;
+    let mut selected = selected.start + lead..selected.start + end;
+    // A selection that starts inside the line's block marker (`- `, `1. `,
+    // `- [ ] `, `> `, `# `) must not wrap that marker and silently turn the
+    // item, quote or heading into a paragraph. Format only the content after it.
+    let start = line_start(source, selected.start);
+    let (indent, len, kind) = prefix(&source[start..line_end(source, selected.start)]);
+    let content = start + indent + len;
+    if kind == Prefix::Invalid {
+        // Unrecognized container (`> > `, deeply indented lines): refuse only when
+        // the selection itself begins with a block marker; plain content is unchanged.
+        if selected.start < content || starts_with_block_marker(&source[selected.clone()]) {
+            return Err(Unsupported);
+        }
+    } else if selected.start < content {
+        if content >= selected.end { return Err(Unsupported); }
+        let rest = &source[content..selected.end];
+        selected.start = content + rest.len() - rest.trim_start().len();
+        if selected.start >= selected.end { return Err(Unsupported); }
+    }
     if escaped(source, selected.start) { return Err(Unsupported); }
 
     // The parser sees the original absolute context, including open fences before the cursor.
@@ -173,6 +191,14 @@ fn inline(source: &str, selected: Range<usize>, backward: bool, action: Action) 
     if !confirmed { return Err(Unsupported); }
     let selection = oriented(selected.start + opening.len(), selected.end + opening.len());
     Ok(Some(Patch { range: selected, replacement, selection }))
+}
+
+/// Whether `text` begins with a list, task, quote or ATX heading marker.
+fn starts_with_block_marker(text: &str) -> bool {
+    let text = text.trim_start_matches(' ');
+    if text.starts_with(['-', '+', '*', '>', '#']) { return true; }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    (1..=9).contains(&digits) && matches!(text.as_bytes().get(digits), Some(b'.' | b')'))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -110,3 +110,54 @@ fn explicit_checked_task_preserves_markers_and_existing_state(){
 
 ```",[4,4],TaskChecked).is_err());
 }
+
+fn selected_line(source: &str) -> usize {
+    source.rfind('\n').map_or(0, |i| i + 1)
+}
+
+#[test]
+fn selection_including_block_markers_formats_only_the_line_content() {
+    for (source, content, expected) in [
+        ("- One\n- Two", "Two", "- One\n- **Two**"), ("- One\r\n- Two", "Two", "- One\r\n- **Two**"),
+        ("+ Two", "Two", "+ **Two**"), ("* Two", "Two", "* **Two**"), ("1. Two", "Two", "1. **Two**"),
+        ("1) Two", "Two", "1) **Two**"), ("- [ ] Two", "Two", "- [ ] **Two**"), ("- [x] Two", "Two", "- [x] **Two**"),
+        ("- [~] Two", "Two", "- [~] **Two**"), ("> Quote", "Quote", "> **Quote**"), ("# Heading", "Heading", "# **Heading**"),
+        ("  # Heading", "Heading", "  # **Heading**"), ("- Root\n  - Leaf", "Leaf", "- Root\n  - **Leaf**"),
+        ("- Two more", "Two", "- **Two** more"), ("- Two ", "Two", "- **Two** "),
+    ] {
+        let line = selected_line(source);
+        let end = if source == "- Two more" { source.find("Two").unwrap() + 3 } else { line + source[line..].trim_end().len() };
+        for (anchor, focus) in [(line, end), (end, line)] {
+            let patch = plan(source, [anchor, focus], Bold).unwrap_or_else(|e| panic!("{source:?} [{anchor},{focus}]: {e:?}")).unwrap();
+            let mut out = source.to_owned();
+            out.replace_range(patch.range.clone(), &patch.replacement);
+            assert_eq!(out, expected, "{source:?} [{anchor},{focus}]");
+            let [a, b] = patch.selection;
+            assert_eq!(a > b, anchor > focus, "orientation {source:?}");
+            assert_eq!(&out[a.min(b)..a.max(b)], content);
+        }
+        for (action, open, close) in [(Italic, "*", "*"), (Strike, "~~", "~~"), (Code, "`", "`")] {
+            let patch = plan(source, [line, end], action).unwrap_or_else(|e| panic!("{source:?} {action:?}: {e:?}")).unwrap();
+            let mut out = source.to_owned();
+            out.replace_range(patch.range.clone(), &patch.replacement);
+            assert_eq!(out, expected.replace("**Two**", &format!("{open}Two{close}")).replace("**Quote**", &format!("{open}Quote{close}"))
+                .replace("**Heading**", &format!("{open}Heading{close}")).replace("**Leaf**", &format!("{open}Leaf{close}")), "{source:?} {action:?}");
+        }
+    }
+}
+
+#[test]
+fn selection_of_only_the_block_marker_is_refused_without_changes() {
+    for (source, a, b) in [("- One\n- Two", 6, 7), ("- One\n- Two", 7, 6), ("- One\n- Two", 6, 8),
+        ("- [ ] Two", 0, 5), ("- [ ] Two", 0, 6), ("> Quote", 0, 1), ("> Quote", 0, 2), ("> Quote", 2, 0),
+        ("# Heading", 0, 2), ("1. Two", 0, 3), ("- Root\n  - Leaf", 7, 10), ("- ", 0, 2),
+        ("> > nested", 0, 10), ("> > nested", 0, 4), ("> > nested", 2, 4)] {
+        assert_eq!(plan(source, [a, b], Bold), Err(Rejection::Unsupported), "{source:?} [{a},{b}]");
+    }
+    // Selecting just the separating space trims to nothing and asks for text, as before.
+    assert_eq!(plan("- One\n- Two", [7, 8], Bold), Err(Rejection::SelectText));
+    // Content inside an unrecognized container keeps its previous behavior.
+    assert_eq!(apply("> > nested", 4, 10, Bold).0, "> > **nested**");
+    // Selecting only the content still formats exactly that content.
+    assert_eq!(apply("- One\n- Two", 8, 11, Bold).0, "- One\n- **Two**");
+}
