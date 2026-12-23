@@ -90,12 +90,18 @@ enum Invocation { Direct(u64), Menu(Target), Slash(Target, Slot) }
 
 impl State {
     pub(crate) fn run_editor_command(&mut self, expected: u64, spec: Spec, tx: &mut Tx) {
+        self.run_editor_command_from(expected, spec, "toolbar", tx);
+    }
+    pub(crate) fn run_editor_command_from(&mut self, expected: u64, spec: Spec, trigger: &'static str, tx: &mut Tx) {
+        crate::op_log::set_trigger(trigger);
         self.dispatch_editor_command(spec, Invocation::Direct(expected), tx);
     }
     pub(crate) fn run_editor_menu_command(&mut self, target: Target, spec: Spec, tx: &mut Tx) {
+        crate::op_log::set_trigger("more_menu");
         self.dispatch_editor_command(spec, Invocation::Menu(target), tx);
     }
     pub(super) fn run_editor_slash_command(&mut self, target: Target, slot: Slot, spec: Spec, tx: &mut Tx) {
+        crate::op_log::set_trigger("slash");
         self.dispatch_editor_command(spec, Invocation::Slash(target, slot), tx);
     }
 
@@ -121,6 +127,12 @@ impl State {
     }
 
     fn dispatch_editor_command(&mut self, spec: Spec, invocation: Invocation, tx: &mut Tx) {
+        let trace = crate::op_log::CommandTrace::begin(self, spec.key);
+        self.dispatch_editor_command_inner(spec, invocation, tx);
+        trace.finish(self);
+    }
+
+    fn dispatch_editor_command_inner(&mut self, spec: Spec, invocation: Invocation, tx: &mut Tx) {
         // The slash token is a specialized proven selection, not a second
         // editor or writer. It must retain its existing exact replacement guard.
         if let Invocation::Slash(target, slot) = invocation {

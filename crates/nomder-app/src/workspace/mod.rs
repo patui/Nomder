@@ -310,6 +310,7 @@ impl State {
     }
 
     fn open_batch(&mut self, paths: &[PathBuf], remember: bool) {
+        let opened_before = self.docs.len();
         if remember && self.should_stage_large_batch(paths) {
             self.open_many_named(paths);
             return;
@@ -323,6 +324,8 @@ impl State {
                 Err(e) => {
                     errors += 1;
                     self.status = format!("{}: {e}", p.display());
+                    crate::app_log::app_log!(crate::app_log::Level::Warn, "files", "open_failed",
+                        "reason" => crate::app_log::Value::Code(crate::app_log::classify(&e.to_string())));
                     continue;
                 }
             };
@@ -370,9 +373,15 @@ impl State {
                 Err(e) => {
                     errors += 1;
                     self.status = format!("{}: {e}", path.display());
+                    crate::app_log::app_log!(crate::app_log::Level::Warn, "files", "open_failed",
+                        "reason" => crate::app_log::Value::Code(crate::app_log::classify(&e.to_string())));
                 }
             }
         }
+        crate::app_log::app_log!(if errors > 0 { crate::app_log::Level::Warn } else { crate::app_log::Level::Info }, "files", "open_batch",
+            "requested" => crate::app_log::Value::Count(paths.len() as u64),
+            "opened" => crate::app_log::Value::Count(self.docs.len().saturating_sub(opened_before) as u64),
+            "failed" => crate::app_log::Value::Count(errors as u64));
         if errors > 1 {
             self.status = format!(
                 "{errors} files could not be opened. Last error: {}",

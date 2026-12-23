@@ -4,6 +4,8 @@
 mod app;
 mod cjk_font;
 mod continuous_harness;
+mod app_log;
+mod op_log;
 mod diagnostics;
 mod local_images;
 mod remote_images;
@@ -48,3 +50,6 @@ mod image_assets_tests;
 
 #[cfg(test)]
 mod find_replace_tests;
+
+#[cfg(test)]
+mod diagnostics_tests;

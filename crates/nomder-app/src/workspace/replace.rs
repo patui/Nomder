@@ -67,6 +67,15 @@ impl State {
     /// The current match is the editor selection when it is exactly a match;
     /// otherwise the first match at or after the caret (wrapping to the start).
     pub(crate) fn replace_current(&mut self, tx: &mut Tx) {
+        let before = self.active_doc().map(|d| d.editor().content_revision());
+        self.replace_current_inner(tx);
+        let applied = self.active_doc().map(|d| d.editor().content_revision()) != before;
+        crate::op_log::operation(crate::app_log::Level::Info, "replace_current", &[
+            ("outcome", crate::app_log::Value::Code(if applied { "applied" } else { "noop_or_rejected" })),
+            ("query_len", crate::app_log::Value::Count(self.query.text.chars().count() as u64))]);
+    }
+
+    fn replace_current_inner(&mut self, tx: &mut Tx) {
         let Some(id) = self.replace_guard() else { return };
         let query = self.query.text.clone();
         if query.is_empty() {
@@ -118,6 +127,15 @@ impl State {
 
     /// Replace every source match in one Undo step.
     pub(crate) fn replace_all(&mut self, tx: &mut Tx) {
+        let before = self.active_doc().map(|d| d.editor().content_revision());
+        self.replace_all_inner(tx);
+        let applied = self.active_doc().map(|d| d.editor().content_revision()) != before;
+        crate::op_log::operation(crate::app_log::Level::Info, "replace_all", &[
+            ("outcome", crate::app_log::Value::Code(if applied { "applied" } else { "noop_or_rejected" })),
+            ("query_len", crate::app_log::Value::Count(self.query.text.chars().count() as u64))]);
+    }
+
+    fn replace_all_inner(&mut self, tx: &mut Tx) {
         let Some(id) = self.replace_guard() else { return };
         if self.query.text.is_empty() {
             self.status = "Type text to find before replacing.".into();

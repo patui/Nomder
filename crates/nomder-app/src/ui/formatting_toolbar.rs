@@ -17,6 +17,14 @@ fn open_menu(s:&mut State,heading:bool){
 fn separator(p:&Palette)->El{el().w(1.).h(19.).fill(p.divider)}
 
 pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // Observe (never consume) source-editor Undo/Redo shortcuts for diagnostics.
+    if ev.is_command('z') && !ev.mods.alt {
+        crate::op_log::operation(crate::app_log::Level::Info, if ev.mods.shift { "redo" } else { "undo" },
+            &[("trigger", crate::app_log::Value::Code("shortcut")), ("mode", crate::app_log::Value::Code("source"))]);
+    } else if ev.is_command('y') && !ev.mods.alt && !cfg!(target_os = "macos") {
+        crate::op_log::operation(crate::app_log::Level::Info, "redo",
+            &[("trigger", crate::app_log::Value::Code("shortcut")), ("mode", crate::app_log::Value::Code("source"))]);
+    }
     if !s.can_format_source() || s.active_id() != Some(id) { return false; }
     if ev.key == Key::Function(6) && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd {
         tx.focus(if s.formatting.hidden { "format-visibility" } else { "format-menu-trigger" }, true);
@@ -25,10 +33,15 @@ pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> 
     #[cfg(feature = "table-structure-edit")]
     if table::source_key(s, id, ev, tx) { return true; }
     if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.logo
-        && s.run_list_enter(id, tx) { return true; }
+        && s.run_list_enter(id, tx) {
+            crate::op_log::enter_key(s, "applied");
+            return true;
+        } else if ev.key == Key::Enter && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.logo {
+            crate::op_log::enter_key(s, "native");
+        }
     let Some(spec) = ev.edit_command().and_then(commands::shortcut) else { return false; };
     if s.active_doc().is_some_and(|d| d.editor().is_composing()) { return false; }
-    s.run_editor_command(id, spec, tx);
+    s.run_editor_command_from(id, spec, "shortcut", tx);
     true
 }
 

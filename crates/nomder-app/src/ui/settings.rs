@@ -145,6 +145,59 @@ pub(super) fn diagnostics(s: &mut State, tx: &mut Tx) {
     }
 }
 
+fn report_input(s: &State) -> crate::app_log::ReportInput {
+    crate::app_log::ReportInput {
+        autosave: s.autosave,
+        remote_images: s.remote_images_enabled,
+        tabs: s.docs.len(),
+        unavailable_tabs: s.unavailable_tabs.len(),
+        dirty_tabs: s.docs.iter().filter(|d| d.dirty()).count(),
+    }
+}
+
+pub(super) fn open_app_log(s: &mut State, tx: &mut Tx) {
+    let file = crate::app_log::dir().map(|dir| dir.join(crate::app_log::FILE));
+    match file {
+        Some(file) if file.is_file() && tx.open_path(file.clone()).is_ok() => {
+            s.status = "Opened the application log.".into();
+        }
+        Some(_) if crate::app_log::dir().is_some_and(|dir| dir.is_dir() && tx.open_path(dir).is_ok()) => {
+            s.status = "No application log yet. Opened the diagnostics folder.".into();
+        }
+        _ => s.status = "Application log unavailable.".into(),
+    }
+}
+
+pub(super) fn export_diagnostics(s: &mut State, _tx: &mut Tx) {
+    crate::app_log::app_log!(crate::app_log::Level::Info, "diagnostics", "export_requested");
+    let input = report_input(s);
+    s.status = match crate::app_log::dir() {
+        Some(dir) => match crate::app_log::export(&dir, &input) {
+            Ok(name) => {
+                crate::app_log::app_log!(crate::app_log::Level::Info, "diagnostics", "export_ok");
+                format!("Diagnostics report saved to the diagnostics folder: {name}")
+            }
+            Err(error) => {
+                crate::app_log::app_log!(crate::app_log::Level::Error, "diagnostics", "export_failed",
+                    "reason" => crate::app_log::Value::Code(crate::app_log::classify(&error.to_string())));
+                "Could not save the diagnostics report.".into()
+            }
+        },
+        None => "Diagnostics folder unavailable.".into(),
+    };
+}
+
+pub(super) fn clear_logs(s: &mut State, _tx: &mut Tx) {
+    s.status = match crate::app_log::clear() {
+        Ok(removed) => {
+            crate::app_log::app_log!(crate::app_log::Level::Info, "diagnostics", "logs_cleared",
+                "removed" => crate::app_log::Value::Count(removed as u64));
+            "Application logs cleared.".into()
+        }
+        Err(_) => "Could not clear the application logs.".into(),
+    };
+}
+
 fn choice(
     key: &'static str,
     label: &'static str,
@@ -357,5 +410,26 @@ fn system(body: El, s: &State, k: &Kit) -> El {
                 s.dark,
                 diagnostics,
             ),
+        ))
+        .child(form::action(
+            k,
+            button("settings-open-log", "Open application log…", s.dark, open_app_log),
+        ))
+        .child(form::action(
+            k,
+            button(
+                "settings-export-diagnostics",
+                "Export diagnostics report",
+                s.dark,
+                export_diagnostics,
+            ),
+        ))
+        .child(form::action(
+            k,
+            button("settings-clear-logs", "Clear application logs", s.dark, clear_logs),
+        ))
+        .child(hint(
+            k,
+            "Logs record app events and operations (commands, caret offsets, outcomes) without document text.",
         ))
 }

@@ -23,10 +23,19 @@ impl State {
             self.status =
                 "Local draft storage is unavailable. Named files will still try to auto-save."
                     .into();
+            crate::app_log::app_log!(crate::app_log::Level::Warn, "recovery", "draft_storage_unavailable",
+                "reason" => crate::app_log::Value::Code("no_state_dir"));
             return;
         };
-        if let Err(err) = self.load_drafts_at(&path) {
-            self.status = format!("Local draft storage is unavailable: {err}");
+        let before = self.docs.len();
+        match self.load_drafts_at(&path) {
+            Ok(()) => crate::app_log::app_log!(crate::app_log::Level::Info, "recovery", "drafts_loaded",
+                "restored_tabs" => crate::app_log::Value::Count(self.docs.len().saturating_sub(before) as u64)),
+            Err(err) => {
+                self.status = format!("Local draft storage is unavailable: {err}");
+                crate::app_log::app_log!(crate::app_log::Level::Error, "recovery", "draft_storage_unavailable",
+                    "reason" => crate::app_log::Value::Code(crate::app_log::classify(&err)));
+            }
         }
     }
 
@@ -287,6 +296,11 @@ impl State {
         let d = &mut self.docs[i];
         match recovery {
             Ok(()) => {
+                if let Some(err) = &write_error {
+                    let conflict = d.has_disk_conflict();
+                    crate::app_log::app_log!(crate::app_log::Level::Warn, "autosave", if conflict { "autosave_conflict_draft_kept" } else { "autosave_failed_draft_kept" },
+                        "reason" => crate::app_log::Value::Code(crate::app_log::classify(err)));
+                }
                 d.autosave_note = Some(match write_error {
                     Some(err) => {
                         format!("Auto-save did not complete: {err} Edits stored in a local draft.")
@@ -298,6 +312,8 @@ impl State {
                 true
             }
             Err(err) => {
+                crate::app_log::app_log!(crate::app_log::Level::Error, "autosave", "autosave_and_recovery_failed",
+                    "reason" => crate::app_log::Value::Code(crate::app_log::classify(write_error.as_deref().unwrap_or(&err))));
                 d.autosave_note = Some(format!(
                     "Could not auto-save your changes: {}",
                     write_error.unwrap_or(err)
