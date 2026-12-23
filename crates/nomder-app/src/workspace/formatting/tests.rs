@@ -125,6 +125,41 @@ fn task_on_blank_line_after_list_inserts_marker_and_undoes() {
 }
 
 #[test]
+fn task_on_blank_line_before_rule_inserts_marker_and_undoes() {
+    let fixture = Fixture::new();
+    let original = "**关联事项**\n\n\n---\n";
+    let source = fixture.file("blank-before-rule.md", original);
+    let mut rt = runtime(&[source.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.update(|s, tx| {
+        let text = s.active_doc().unwrap().editor().text.clone();
+        let at = text.find("\n\n---").unwrap() + 1;
+        s.active_doc_mut().unwrap().editor_mut().set_caret(at);
+        s.format_source(id, Action::Task, tx);
+        assert_eq!(s.active_doc().unwrap().editor().text, "**关联事项**\n\n- [ ] \n---\n");
+        assert!(s.formatting.notice.is_none());
+        s.active_doc_mut().unwrap().editor_mut().undo();
+        assert_eq!(s.active_doc().unwrap().editor().text, original);
+    });
+    assert_eq!(std::fs::read(&source).unwrap(), original.as_bytes());
+
+    let blocked = fixture.file("text-before-paragraph.md", "Alpha\nOutside\n");
+    let mut rt = runtime(&[blocked.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.update(|s, tx| {
+        s.active_doc_mut().unwrap().editor_mut().set_caret(0);
+        s.format_source(id, Action::Quote, tx);
+        assert_eq!(s.active_doc().unwrap().editor().text, "Alpha\nOutside\n");
+        assert!(s.formatting.notice.is_some());
+    });
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"Alpha\nOutside\n");
+}
+
+#[test]
 fn list_enter_is_one_undo_and_falls_back_for_ineligible_editor_contexts() {
     let fixture=Fixture::new();
     let source=fixture.file("list.md","- First\r\n- [x] Done");

@@ -91,7 +91,9 @@ def main():
     case("paragraph-blank-control", "**text**\n\n\n## Heading\n", 1, ["task"], True)
     case("narrow-more", logged, 2, ["menu:task", "menu:checked-task", "menu:quote"], not a.red, width=580)
     case("interior-blank-refused", "- One\n\n- Two\n", 1, ["task", "checked-task"], False)
-    case("blank-before-heading-refused", "- One\n\n## Heading\n", 1, ["task"], False)
+    case("blank-before-heading", "- One\n\n## Heading\n", 1, ["task"], not a.red)
+    case("blank-before-rule", "**关联事项**\n\n\n---\n", 2, ["task", "checked-task", "quote"], not a.red)
+    case("text-line-before-paragraph-refused", "Alpha\nOutside\n", 0, ["quote", "bullet"], False)
     case("unclosed-fence-refused", "```md\ninside\n\n", 2, ["task"], False)
 
     summary = {"red": a.red, "cases": len(result), "checks": checks, "failed": len(failures),

@@ -303,8 +303,11 @@ fn block(source: &str, selection: [usize; 2], raw: Range<usize>, action: Action)
     let remove = !matches!(action,Action::Task|Action::TaskChecked) && prefixes.iter().all(|p| is_same(p.2));
     if action == Action::Task && prefixes.iter().all(|p| p.2 == Prefix::Task) { return Ok(None); }
     // A following unselected line can turn into a CommonMark lazy continuation when we add
-    // a quote/list marker. Keep this first slice conservative instead of changing its meaning.
-    if !remove && !matches!(action, Action::Heading(_))
+    // a quote/list marker to a line that already has text. An empty list or quote item does
+    // not absorb the next block, so a blank caret line may insert even when the next line
+    // is a paragraph, heading or thematic break.
+    let blank_insert = prefixes.iter().all(|p| p.2 == Prefix::Blank);
+    if !remove && !blank_insert && !matches!(action, Action::Heading(_))
         && !(action==Action::TaskChecked&&prefixes.iter().all(|p|p.2==Prefix::Task))
         && source[b..].strip_prefix("\r\n").or_else(|| source[b..].strip_prefix('\n'))
             .is_some_and(|rest| !rest.split('\n').next().unwrap_or("").trim().is_empty())
