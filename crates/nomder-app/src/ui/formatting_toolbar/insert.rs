@@ -47,7 +47,7 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
         body = body.child(text("Save this document to insert a local file.")
             .font(k.ty.small).color(k.c.text_muted).w_full().wrap());
     }
-    if let Some(error) = form.error {
+    if let Some(error) = form.error.as_deref() {
         body = body.child(text(error).key("format-insert-error").role("status")
             .font(k.ty.small).color(k.c.danger.fg).w_full().wrap());
     }
