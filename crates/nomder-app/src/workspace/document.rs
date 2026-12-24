@@ -235,6 +235,8 @@ pub(crate) struct Document {
     pub(crate) saved: String,
     pub(crate) large: Option<LargeReader>,
     pub(crate) mode: Mode,
+    /// Live Edit fell back to Source because its projection was unavailable (#82 safety escape).
+    pub(crate) live_source_fallback: bool,
     pub(crate) split: f32,
     pub(crate) bom: bool,
     pub(crate) disk_changed: bool,
@@ -312,6 +314,7 @@ impl Document {
             saved: source,
             large: None,
             mode: Mode::Preview,
+            live_source_fallback: false,
             split: 0.5,
             bom: false,
             disk_changed: false,

@@ -458,6 +458,7 @@ impl Document {
         }
         if next.is_none() {
             self.mode = Mode::Editor;
+            self.live_source_fallback = true;
         }
         self.live = next;
         true

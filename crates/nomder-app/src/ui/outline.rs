@@ -84,7 +84,7 @@ fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     s.outline = true;
     s.menu = false;
     if editor_only {
-        s.set_mode(Mode::Split, tx);
+        s.request_mode(Mode::Split, tx);
     }
     let Some(doc) = s.active_doc() else { return };
     if rows(doc).len() == 0 {

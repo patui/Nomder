@@ -43,6 +43,7 @@ mod session_restore;
 mod split_scroll;
 mod tab_rename;
 mod untitled;
+mod view_modes;
 
 #[cfg(test)]
 pub(crate) use document::DISK_HYDRATIONS;
@@ -98,6 +99,13 @@ pub(crate) struct State {
     pub(crate) appearance: nomder_core::appearance::Store,
     pub(crate) font_picker: crate::ui::settings_font_picker::FontPicker,
     pub(crate) preview_style: nomder_core::preview_style::Store,
+    /// Ordinary view modes kept available in Settings (#82).
+    pub(crate) view_modes: nomder_core::view_modes::Store,
+    /// Tabs intentionally shown in Source through the Live Edit safety escape
+    /// while the ordinary Source Editor is hidden (#82).
+    pub(crate) source_escape: HashSet<u64>,
+    /// View-mode fallback deferred while a tab has pending Live input or IME composition.
+    pub(crate) view_mode_fallback_pending: bool,
     pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) outline: bool,
     pub(crate) folders: folder_tree::FolderTree,
@@ -173,6 +181,9 @@ impl Default for State {
             appearance: Default::default(),
             font_picker: Default::default(),
             preview_style: Default::default(),
+            view_modes: Default::default(),
+            source_escape: Default::default(),
+            view_mode_fallback_pending: false,
             settings: Default::default(),
             outline: false,
             folders: Default::default(),

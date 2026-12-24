@@ -7,7 +7,10 @@ use super::{
     window,
 };
 use crate::workspace::State;
-use nomder_core::preview_style::Style;
+use nomder_core::{
+    preview_style::Style,
+    view_modes::{ALL as VIEW_MODES, ViewMode},
+};
 use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::Kit;
 
@@ -308,7 +311,50 @@ fn appearance(body: El, s: &State, k: &Kit, stacked: bool, overlays: &mut Vec<El
         .child(form::group(k, "Display"))
         .child(form::field(k, "Interface theme", theme, stacked))
         .child(form::field(k, "Preview style", previews, stacked));
-    super::typography::options(body, s, k, stacked, overlays)
+    let body = super::typography::options(body, s, k, stacked, overlays);
+    view_modes(body, s, k, stacked)
+}
+
+pub(crate) const LAST_VIEW_MODE: &str =
+    "At least one view mode must stay available. Enable another mode before hiding this one.";
+
+fn view_mode_keys(mode: ViewMode) -> (&'static str, &'static str) {
+    match mode {
+        ViewMode::Preview => ("settings-view-mode-preview-show", "settings-view-mode-preview-hide"),
+        ViewMode::Live => ("settings-view-mode-live-show", "settings-view-mode-live-hide"),
+        ViewMode::Source => ("settings-view-mode-source-show", "settings-view-mode-source-hide"),
+        ViewMode::Split => ("settings-view-mode-split-show", "settings-view-mode-split-hide"),
+    }
+}
+
+fn view_modes(body: El, s: &State, k: &Kit, stacked: bool) -> El {
+    let available = s.available_modes();
+    let mut body = body.child(form::group(k, "Available View Modes")).child(hint(
+        k,
+        "Choose which document view modes appear in the top-right switcher. Hidden modes keep your documents unchanged.",
+    ));
+    for mode in VIEW_MODES {
+        let on = available.enabled(mode);
+        let last = available.is_last(mode);
+        let (show_key, hide_key) = view_mode_keys(mode);
+        let show = choice(show_key, "Shown", on, s, k, move |s, _| {
+            s.set_view_mode_available(mode, true);
+        });
+        let hide = choice(hide_key, "Hidden", !on, s, k, move |s, _| {
+            if !s.set_view_mode_available(mode, false) {
+                s.status = LAST_VIEW_MODE.into();
+            } else if s.status == LAST_VIEW_MODE {
+                s.status.clear();
+            }
+        })
+        .disabled(last);
+        let control = form::segments(k).child(show).child(hide);
+        body = body.child(form::field(k, mode.label(), control, stacked));
+    }
+    if available.count() == 1 {
+        body = body.child(hint(k, LAST_VIEW_MODE));
+    }
+    body
 }
 fn editing(body: El, s: &State, k: &Kit) -> El {
     let saving = if s.autosave {

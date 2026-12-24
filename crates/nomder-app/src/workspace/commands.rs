@@ -404,7 +404,7 @@ impl State {
         self.tab_drag.cancel();
         self.add_untitled(None);
         self.menu = false;
-        self.set_mode(Mode::Editor, tx);
+        self.request_mode(Mode::Editor, tx);
         self.reveal_active_tab(tx);
     }
 }

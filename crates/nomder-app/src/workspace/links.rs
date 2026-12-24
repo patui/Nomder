@@ -190,7 +190,7 @@ impl State {
 
     fn show_preview(&mut self, tx: &mut Tx) {
         if self.active_doc().is_some_and(|d| !d.mode.preview()) {
-            self.set_mode(Mode::Preview, tx);
+            self.request_mode(Mode::Preview, tx);
         }
     }
 
@@ -363,7 +363,7 @@ impl State {
                         .active_doc()
                         .is_some_and(|d| d.mode != Mode::Editor && d.large.is_none())
                     {
-                        self.set_mode(Mode::Editor, tx);
+                        self.request_mode(Mode::Editor, tx);
                     }
                 }
                 Place::Continuous { byte } => {

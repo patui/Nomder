@@ -60,10 +60,12 @@ impl State {
     }
 
     pub(crate) fn poll_residency(&mut self) -> bool {
+        // Tabs hydrated or opened after startup may still carry a hidden mode (#82).
+        let modes_changed = self.enforce_view_modes_if_needed();
         if self.pending_close.is_some() || !std::mem::take(&mut self.residency.pending) {
-            return false;
+            return modes_changed;
         }
-        self.trim_background(HOT_DOCUMENTS, HOT_BYTES)
+        self.trim_background(HOT_DOCUMENTS, HOT_BYTES) | modes_changed
     }
 
     fn trim_background(&mut self, count_limit: usize, byte_limit: usize) -> bool {
