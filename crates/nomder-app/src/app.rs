@@ -392,12 +392,15 @@ pub(crate) fn build() -> App<State> {
         })
 }
 
-/// Windows x64 keeps a fast CPU first frame, then uses GPU drag-resize sync after handover.
+/// Every Windows target (x64 and ARM64) opens directly on the GPU with a pure GPU
+/// first frame (`CpuFirst::Off`); Linux and macOS already use Rune's GPU first frame.
 ///
-/// Windows ARM64 uses a pure GPU first frame (`CpuFirst::Off`) as a workaround for #86:
-/// on Adreno X2-85 the CPU-first-frame to GPU / DirectComposition handover flashes the
+/// This extends the Windows ARM64 workaround for #86 to all Windows targets: on
+/// Adreno X2-85 the CPU-first-frame to GPU / DirectComposition handover flashes the
 /// whole window blank white for one frame after content is already on screen, while
-/// `RUNE_CPU_FIRST=off` did not flash. #86 stays open for the underlying handover fix.
+/// `RUNE_CPU_FIRST=off` did not flash. The trade-off is a slower first appearance of
+/// the window. #86 stays open for the underlying handover fix. `RUNE_CPU_FIRST` still
+/// overrides this default for comparison (for example `RUNE_CPU_FIRST=auto`).
 ///
 /// `resize_sync(On)` applies to every Windows target, including ARM64. Rune keeps the
 /// normal GPU swap chain outside a drag, and gates its synchronous drag path on the
@@ -405,34 +408,22 @@ pub(crate) fn build() -> App<State> {
 fn desktop_presentation(app: App<State>) -> App<State> {
     #[cfg(target_os = "windows")]
     let app = app
-        .cpu_first(windows_cpu_first(cfg!(target_arch = "aarch64")))
+        .cpu_first(WINDOWS_CPU_FIRST)
         .resize_sync(rune::ResizeSync::On);
     app
 }
 
-/// Windows first-frame strategy: ARM64 opens directly on the GPU (#86 workaround),
-/// other Windows architectures keep the CPU first frame.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn windows_cpu_first(is_arm64: bool) -> rune::CpuFirst {
-    if is_arm64 {
-        rune::CpuFirst::Off
-    } else {
-        rune::CpuFirst::Auto
-    }
-}
+/// Windows first-frame strategy on every architecture: pure GPU, no CPU first frame.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+const WINDOWS_CPU_FIRST: rune::CpuFirst = rune::CpuFirst::Off;
 
 #[cfg(test)]
 mod desktop_presentation_tests {
-    use super::windows_cpu_first;
+    use super::WINDOWS_CPU_FIRST;
 
     #[test]
-    fn windows_arm64_uses_pure_gpu_first_frame() {
-        assert_eq!(windows_cpu_first(true), rune::CpuFirst::Off);
-    }
-
-    #[test]
-    fn other_windows_targets_keep_cpu_first_frame() {
-        assert_eq!(windows_cpu_first(false), rune::CpuFirst::Auto);
+    fn windows_uses_pure_gpu_first_frame_on_every_architecture() {
+        assert_eq!(WINDOWS_CPU_FIRST, rune::CpuFirst::Off);
     }
 }
 
