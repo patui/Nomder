@@ -35,8 +35,8 @@ VIEWS = {
     "A07": ("Before\r\n中文\r\n\r\nTail\r\n", "Before\r\n中好文\r\n\r\nTail\r\n"),
     "A08": ("Before 中文 after\r\n\r\nTail", "Before 中字文 after\r\n\r\nTail"),
     "A09": (
-        "原文\r\n\r\n```md\r\n- [x] literal\r\n> [link](./a.md)\r\n```\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
-        "原生文\r\n\r\n```md\r\n- [x] literal\r\n> [link](./a.md)\r\n```\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
+        "原文\r\n\r\n- [x] literal\r\n> [link](./a.md)\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
+        "原生文\r\n\r\n- [x] literal\r\n> [link](./a.md)\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
     ),
     "A10": ("First\r\n\r\nLast\r\n", "First\r\n\r\n\r\n\r\nLast\r\n"),
     "A11": ("中文\r\n", "新中文\r\n"),
@@ -641,13 +641,13 @@ def a09(binary,root,c):
         initial_bullet=adornment(ui,root,"actual-list-bullet",0,"bullet",visible_offset(ui,"Tail"))
         hint=until(lambda:node(ui,"live-source-hint"),"mixed raw fallback has no explicit status")
         original_tabs=tabs(ui)
-        # Exact fallback text must still include raw fence, task spelling, link,
+        # Exact code body must still include literal task spelling, link,
         # HTML and escaped syntax. The body-only list must coexist with them.
         display(ui,expected)
         at=visible_offset(ui,"[x]",1)
         pos=actual_point(ui,at,at+1)
         event(ui,type="tap",x=pos[0],y=pos[1])
-        until(lambda:node(ui,"live-source-open"),"raw fenced literal not identified as source")
+        until(lambda:node(ui,"live-code-source-open"),"native fenced literal lacks explicit Source route")
         # A fenced fake checkbox must not acquire a genuine task widget.
         assert not semantic_nodes(ui,"live-task-"), "fence text produced a task control"
         save(ui,p,c,c["source"]);no_write(p,c,c["source"],st)
@@ -691,21 +691,21 @@ def a10(binary,root,c):
         _,pts=contrast_points(im)
         assert len(pts)>=20 and max(x for x,y in pts)-min(x for x,y in pts)>=im.width*.5,("rule lacks horizontal painted stroke",str(png))
         undo_redo(ui,p,c)
-    # Rule insertion is deliberately unsupported inside an actual fenced raw
-    # source block. Use fresh isolation, check command disabled or explicit
+    # Rule insertion is deliberately unsupported inside an actual native fenced
+    # code block. Use fresh isolation, check command disabled or explicit
     # blocked outcome; **not** just that the rendered view contains raw fence.
     neg=root/"fenced-negative";neg.mkdir();f=neg/"Fence.md"
     raw="```text\r\nAlpha\r\n```\r\n"
     f.write_bytes(BOM+raw.encode());original_stamp=stamp(f)
     with Inspector(binary,neg/"host",[f],watching=False,autosave=False,
                    size=SCREEN,duration=120,scale=1,theme="light") as ui:
-        ui.rpc("hello",timeout=45);mode(ui,"live",raw)
+        ui.rpc("hello",timeout=45);mode(ui,"live","Alpha\r\n")
         at=visible_offset(ui,"Alpha",2);click_boundary(ui,at)
-        until(lambda:node(ui,"live-source-open"),"fence is not explicitly marked raw")
+        until(lambda:node(ui,"live-code-source-open"),"native code lacks explicit Source route")
         rule=until(lambda:node(ui,"format-rule"),"rule toolbar command absent in fenced context")
         if not rule.get("disabled"):
             ui.tap("format-rule")
-        display(ui,raw);key(ui,"s",cmd=True);idle(ui)
+        display(ui,"Alpha\r\n");key(ui,"s",cmd=True);idle(ui)
         assert f.read_bytes()==BOM+raw.encode() and stamp(f)==original_stamp, "invalid rule insertion in fence wrote source"
         screenshot(ui,neg/"fenced-rule-refused.png")
     return dict(rule_crop=str(png.relative_to(root)),rule_node=rules[0]["key"],exact_source=True,fenced_invalid_rule_blocked=True)

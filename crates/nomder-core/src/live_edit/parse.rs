@@ -39,7 +39,7 @@ impl Projection {
         }
         let rows = SourceLines::new(source);
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
-        let (mut roots, mut items) = (vec![], vec![]);
+        let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
         let mut depth = 0usize;
         let mut prev_end = 0;
         let mut tokens: Vec<Token<'_>> = vec![];
@@ -74,9 +74,18 @@ impl Projection {
                             kind: super::structures::classify(&tokens[0].0),
                         });
                     }
+                    Ok(block)
+                        if !block.codes.is_empty() && codes.len() >= super::MAX_STRUCTURAL_ROWS =>
+                    {
+                        raw_blocks.push(RawBlock {
+                            range: tokens[0].1.clone(),
+                            kind: RawKind::Code,
+                        });
+                    }
                     Ok(mut block) => {
                         supported = true;
                         items.append(&mut block.items);
+                        codes.append(&mut block.codes);
                         hidden.append(&mut block.hidden);
                         styles.append(&mut block.styles);
                         lines.append(&mut block.lines);
@@ -100,6 +109,7 @@ impl Projection {
             roots,
             items,
             lines: vec![],
+            code_blocks: vec![],
             raw_blocks: vec![],
             hidden: vec![],
             runs: vec![],
@@ -118,10 +128,38 @@ impl Projection {
         }
         p.visible
             .push_str(source.get(pos..).ok_or(Refusal::Boundary)?);
+        let display_rows = SourceLines::new(&p.visible);
         for mut line in lines {
             line.body_start = p.to_display(line.body_start);
             line.body_end = p.to_display(line.body_end);
+            line.display_row = display_rows.row(line.body_start);
+            let bounds = display_rows.bounds(&p.visible, line.display_row);
+            if line.body_start < bounds.start
+                || line.body_end > bounds.end
+                || line.body_start > line.body_end
+                || p.lines
+                    .last()
+                    .is_some_and(|prev| prev.display_row >= line.display_row)
+            {
+                return Err(Refusal::Structural);
+            }
             p.lines.push(line);
+        }
+        for mut code in codes {
+            code.visible = p.to_display(code.body.start)..p.to_display(code.body.end);
+            code.display_rows =
+                display_rows.row(code.visible.start)..display_rows.row(code.visible.end) + 1;
+            if p.visible.get(code.visible.clone()) != source.get(code.body.clone())
+                || p.code_blocks
+                    .last()
+                    .is_some_and(|prev| prev.display_rows.end > code.display_rows.start)
+                || p.lines
+                    .iter()
+                    .any(|line| code.display_rows.contains(&line.display_row))
+            {
+                return Err(Refusal::Structural);
+            }
+            p.code_blocks.push(code);
         }
         for block in raw_blocks {
             let a = p.to_display(block.range.start);

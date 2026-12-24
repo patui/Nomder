@@ -7,6 +7,62 @@ use rune::{
     col, row, text, text_input, tok::Family,
 };
 use rune_kit::Kit;
+use std::{cell::RefCell, collections::BTreeMap};
+
+// The built-in Rune highlighter intentionally resolves unknown code tags to
+// its universal AUTO lexer. Live code instead honors an explicit lexer name
+// or an explicitly authored auto tag, never guesses an unknown language.
+// Cache the upstream canonical resolution by normalized tag, with a bounded
+// metadata-only cache. No user source text or independent editor is retained.
+std::thread_local! {
+    static CODE_LEXERS: RefCell<BTreeMap<String, Option<&'static str>>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
+fn code_lexer(tag: &str) -> Option<&'static str> {
+    let tag = tag.trim_ascii().to_ascii_lowercase();
+    CODE_LEXERS.with(|cache| {
+        if let Some(found) = cache.borrow().get(&tag).copied() {
+            return found;
+        }
+        // Public language resolver on an EMPTY lexical session. The actual
+        // visible body still uses the existing bounded Highlighter below.
+        let canonical = rune_kit::syntax::SyntaxSession::new(Some(&tag), "").lang_name();
+        let resolved = match canonical {
+            "plain" => None,
+            "auto" if tag != "auto" => None,
+            _ => Some(canonical),
+        };
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 256 {
+            cache.clear();
+        }
+        cache.insert(tag, resolved);
+        resolved
+    })
+}
+
+#[cfg(test)]
+mod code_language_tests {
+    use super::code_lexer;
+    #[test]
+    fn explicit_known_alias_and_auto_while_unknown_and_plain_have_no_lexer() {
+        for tag in ["rust", "rs", "RUST", " RS "] {
+            assert_eq!(code_lexer(tag), Some("rust"));
+        }
+        assert_eq!(code_lexer("Python"), Some("python"));
+        assert_eq!(code_lexer("AUTO"), Some("auto"));
+        for tag in [
+            "",
+            "Plain text",
+            "text",
+            "txt",
+            "plain",
+            "nomder-unknown-language",
+        ] {
+            assert_eq!(code_lexer(tag), None, "{tag}");
+        }
+    }
+}
 
 fn source_label(kind: RawKind) -> &'static str {
     match kind {
@@ -67,6 +123,38 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
             )),
         }
     }
+    // Reuse the existing Rune lexer as presentation only. The body certificate
+    // and native layout own every position; token colors never grant edits or
+    // alter text/shaping. Upstream caches a bounded 128 KiB colored prefix.
+    let lexer = rune_kit::syntax::Highlighter::builtin();
+    let theme = rune_kit::syntax::SyntaxTheme::from_kit(k);
+    for code in &l.view.code_blocks {
+        let Some(body) = l.view.visible.get(code.visible.clone()) else {
+            continue;
+        };
+        if body.is_empty() {
+            continue;
+        }
+        spans.push(Span::new(code.visible.start, code.visible.end).mono());
+        if let Some(language) = code_lexer(&code.language)
+            && let Some(colors) = lexer.shared_color_spans(Some(language), body, &theme, 0)
+            && colors.windows(2).all(|w| w[0].end <= w[1].start)
+            && colors.iter().all(|c| {
+                c.start < c.end
+                    && body.is_char_boundary(c.start as usize)
+                    && body.is_char_boundary(c.end as usize)
+            })
+        {
+            spans.extend(colors.iter().map(|c| {
+                Span::new(
+                    code.visible.start + c.start as usize,
+                    code.visible.start + c.end as usize,
+                )
+                .mono()
+                .color(c.color)
+            }));
+        }
+    }
     // Raw fallback is an explicit source block, not an imitation rendered object.
     for raw in &l.view.raw_blocks {
         spans.push(Span::new(raw.range.start, raw.range.end).mono());
@@ -106,7 +194,7 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
         .on_edit_opt(move |s: &mut State| s.live_input(target))
         .on_input_change(move |s: &mut State, tx| s.live_changed(target, tx))
         .on_input_copy(move |s: &mut State, cut, tx| s.live_copy(target, cut, tx))
-        .on_input_paste(move |s: &mut State, content, _| s.live_paste_guard(target, content))
+        .on_input_paste(move |s: &mut State, content, tx| s.live_paste_guard(target, content, tx))
         .on_input_selection(move |s: &mut State, _| s.live_selection(target))
         .on_input_key(move |s: &mut State, ev, tx| {
             if !s.active_doc().is_some_and(|d| target.matches(d)) {
@@ -116,6 +204,19 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
                 if !super::live_rows::focus_task_controls(s, target, size, tx) {
                     s.status = "No available task checkboxes in Live Edit.".into();
                 }
+                return true;
+            }
+            // The Markdown commands are disabled in native code, not the
+            // toolbar navigation itself. Keep F6 / Shift+F6 keyboard access.
+            if ev.key == rune::Key::Function(6)
+                && !ev.mods.shift
+                && !ev.mods.alt
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.logo
+                && s.active_doc().is_some_and(|d| d.live_code_selection())
+            {
+                tx.focus("format-visibility", true);
                 return true;
             }
             if s.live_input_key(target, ev, tx) {
@@ -212,7 +313,52 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
                 )),
         );
     }
-    let pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
+    let mut pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
+    // A compact language/command cue outside the editable/clipboard bytes.
+    // A single code object advertises its language even when the caret is
+    // outside. In a multi-code document, the active object owns the cue.
+    if !l.view.code_blocks.is_empty() {
+        let active = l.view.code_at(l.field.focus);
+        let badge =
+            active.or_else(|| (l.view.code_blocks.len() == 1).then(|| &l.view.code_blocks[0]));
+        let mut hint = row()
+            .key("live-code-hint")
+            .w_full()
+            .h(24.)
+            .px(18.)
+            .gap(8.)
+            .items_center();
+        if let Some(code) = badge {
+            let label = format!("Code block: {}  ·  Tab / Shift+Tab indent", code.language);
+            hint = hint.child(
+                text(label.clone())
+                    .key(format!("live-code-language-{}", code.source_row))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .label(label),
+            );
+        } else {
+            let n = l.view.code_blocks.len();
+            hint = hint.child(
+                text(format!("{n} code blocks  ·  Select a block to edit"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
+        if l.pending.is_none() && active.is_some() {
+            hint = hint.child(
+                super::controls::button(
+                    "live-code-source-open",
+                    "Edit fence in Source",
+                    s.dark,
+                    |s, tx| s.set_mode(crate::workspace::Mode::Editor, tx),
+                )
+                .py(2.)
+                .px(6.),
+            );
+        }
+        pane = pane.child(hint);
+    }
     if let Some(hint) = source_hint {
         pane.child(hint)
     } else {

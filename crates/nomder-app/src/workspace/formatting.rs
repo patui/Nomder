@@ -39,7 +39,7 @@ impl State {
     }
 
     fn format_surface(&self) -> bool {
-        self.active_doc().is_some_and(|d| d.editable() && d.mode.editor() && d.mapped_live_selection())
+        self.active_doc().is_some_and(|d| d.editable() && d.mode.editor() && d.mapped_live_selection() && !d.live_code_selection())
             && !self.settings.is_open()
             && !self.history.workbench.open()
             && !self.file_picker_is_open()

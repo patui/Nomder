@@ -255,12 +255,18 @@ fn eligible(
     let mut starts = vec![0];
     starts.extend(visible.match_indices('\n').map(|(i, _)| i + 1));
     let count = starts.len();
-    lines.windows(2).all(|w| w[0].row < w[1].row)
+    lines
+        .windows(2)
+        .all(|w| w[0].row < w[1].row && w[0].display_row < w[1].display_row)
         && lines.iter().zip(indents).all(|(l, x)| {
-            l.row < count
+            l.display_row < count
                 && l.body_start <= l.body_end
-                && l.body_start >= starts[l.row]
-                && l.body_end <= starts.get(l.row + 1).copied().unwrap_or(visible.len())
+                && l.body_start >= starts[l.display_row]
+                && l.body_end
+                    <= starts
+                        .get(l.display_row + 1)
+                        .copied()
+                        .unwrap_or(visible.len())
                 && visible.is_char_boundary(l.body_start)
                 && visible.is_char_boundary(l.body_end)
                 && x.is_finite()

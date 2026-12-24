@@ -30,6 +30,7 @@ impl Projection {
             || self.hidden != next.hidden
             || self.raw_blocks != next.raw_blocks
             || self.items != next.items
+            || self.code_blocks != next.code_blocks
             || self.roots != next.roots
             || next.task_change(&candidate, row)?.0 != source
         {
@@ -39,6 +40,7 @@ impl Projection {
             source,
             replacement,
             next,
+            exact_code: false,
         })
     }
     /// A UI field can edit only a transient string. The canonical writer may apply
@@ -84,7 +86,18 @@ impl Projection {
         {
             return Err(Refusal::Structural);
         }
+        let code = self.code_selection(start, end)?;
         let (sa, sb) = self.source_selection(start, end)?;
+        if let Some(index) = code {
+            self.require_current(raw)?;
+            let body = &self.code_blocks[index].body;
+            if !(body.start <= sa && sb <= body.end)
+                || !super::boundary::valid_endpoint(raw, sa)
+                || !super::boundary::valid_endpoint(raw, sb)
+            {
+                return Err(Refusal::Boundary);
+            }
+        }
         if self.hidden.iter().any(|h| start < h.at && h.at < end) {
             return Err(Refusal::Structural);
         }
@@ -118,10 +131,18 @@ impl Projection {
         if next.visible != new || !stable_tokens {
             return Err(Refusal::Structural);
         }
+        if !self.code_blocks.is_empty() || !next.code_blocks.is_empty() {
+            let edits = [super::boundary::Splice {
+                source: sa..sb,
+                insert: insert.to_owned(),
+            }];
+            self.verify_code_regions(raw, &candidate, &next, &edits, code)?;
+        }
         Ok(Change {
             source: sa..sb,
             replacement: insert.to_owned(),
             next,
+            exact_code: code.is_some(),
         })
     }
 }

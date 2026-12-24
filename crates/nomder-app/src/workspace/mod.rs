@@ -31,7 +31,7 @@ impl State {
     /// Replace is only offered where the source editor is visible and editable.
     pub(crate) fn replace_available(&self) -> bool {
         self.active_doc()
-            .is_some_and(|d| d.editable() && d.mode.editor())
+            .is_some_and(|d| d.editable() && matches!(d.mode,Mode::Editor | Mode::Split))
     }
 }
 pub(crate) mod live_edit;

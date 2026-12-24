@@ -50,8 +50,8 @@ impl State {
             self.status = READ_ONLY.into();
             return None;
         }
-        if !d.mode.editor() {
-            self.status = PREVIEW_ONLY.into();
+        if !matches!(d.mode,Mode::Editor | Mode::Split) {
+            self.status = if d.mode == Mode::Live { "Open in Source or Split to replace Markdown source." } else { PREVIEW_ONLY }.into();
             return None;
         }
         if d.editor().is_composing() || d.live_guarded() || !d.mapped_live_selection() {
@@ -202,5 +202,27 @@ impl State {
         self.search_index = None;
         self.note_source_change(id, tx);
         true
+    }
+}
+
+
+#[cfg(test)]
+mod live_replace_mode_tests {
+    use super::*;
+    use crate::menu_tests::{Fixture,runtime,settle};
+    #[test]
+    fn stale_literal_replace_operation_cannot_write_the_live_fence() {
+        let f=Fixture::new();
+        let raw="```rust\nAlpha\n```\n";
+        let file=f.file("fence.md",raw);
+        let mut rt=runtime(&[file]);
+        rt.click("mode-live");settle(&mut rt);
+        assert!(rt.state.replace_guard().is_none());
+        assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
+        assert!(rt.state.status.contains("Source or Split"));
+        rt.click("mode-editor");settle(&mut rt);
+        assert!(rt.state.replace_guard().is_some());
+        rt.click("mode-split");settle(&mut rt);
+        assert!(rt.state.replace_guard().is_some());
     }
 }

@@ -5,14 +5,15 @@ use super::{
     BlockRoot, LineKind, Projection, Refusal, RootKind, Run, StructuralChange, StructuralEdit,
 };
 use std::ops::Range;
+mod code_commands;
 mod indentation;
 mod joins;
 mod proof;
 
 #[derive(Debug)]
-struct Splice {
-    source: Range<usize>,
-    insert: String,
+pub(super) struct Splice {
+    pub(super) source: Range<usize>,
+    pub(super) insert: String,
 }
 
 /// In ascending source coordinates. Verify all edges and the total byte limit
@@ -81,7 +82,7 @@ fn map_span(edits: &[Splice], span: &Range<usize>) -> Option<Range<usize>> {
 fn intersects(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
-fn valid_endpoint(text: &str, pos: usize) -> bool {
+pub(super) fn valid_endpoint(text: &str, pos: usize) -> bool {
     text.is_char_boundary(pos)
         && !(pos > 0
             && text.as_bytes().get(pos - 1) == Some(&b'\r')
@@ -164,6 +165,28 @@ impl Projection {
         let (a, b) = (selection.0.min(selection.1), selection.0.max(selection.1));
         if !valid_endpoint(&self.visible, a) || !valid_endpoint(&self.visible, b) {
             return Err(Refusal::Boundary);
+        }
+        if let Some(i) = self.code_selection(a, b)? {
+            // Do not let a literal list marker inside code reach the list/
+            // paragraph planner or the Source Markdown formatting key path.
+            if a == b
+                && ((command == StructuralEdit::Backspace
+                    && a == self.code_blocks[i].visible.start)
+                    || (command == StructuralEdit::Delete && b == self.code_blocks[i].visible.end))
+            {
+                return Err(Refusal::Structural);
+            }
+            if matches!(
+                command,
+                StructuralEdit::Enter | StructuralEdit::Indent | StructuralEdit::Outdent
+            ) {
+                self.require_current(raw)?;
+                return self.code_key(raw, i, selection, command).map(Some);
+            }
+            return Ok(None);
+        }
+        if command == StructuralEdit::Enter {
+            return Ok(None);
         }
         if matches!(command, StructuralEdit::Indent | StructuralEdit::Outdent) {
             self.require_current(raw)?;
@@ -296,7 +319,7 @@ impl Projection {
             .map(Some)
     }
 
-    fn require_current(&self, raw: &str) -> Result<(), Refusal> {
+    pub(super) fn require_current(&self, raw: &str) -> Result<(), Refusal> {
         // Recheck derived parser relationships from the actual source snapshot.
         let now = self.reproject(raw)?;
         if now.visible != self.visible
@@ -305,6 +328,7 @@ impl Projection {
             || now.lines != self.lines
             || now.raw_blocks != self.raw_blocks
             || now.items != self.items
+            || now.code_blocks != self.code_blocks
             || now.roots != self.roots
         {
             return Err(Refusal::Stale);

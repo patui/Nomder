@@ -496,3 +496,29 @@ fn replace_schedules_autosave_and_never_overwrites_an_external_change() {
     assert_eq!(source(&rt), local, "local replacement kept in the editor");
     assert!(rt.state.active_doc().unwrap().has_disk_conflict());
 }
+
+
+#[test]
+fn native_live_fence_has_no_literal_replace_route_until_source_is_explicitly_opened() {
+    let f=Fixture::new();let raw="```rust\r\nAlpha\r\n```\r\n";
+    let file=f.file("fence.md",raw);
+    let mut rt=runtime(&[file]);
+    split(&mut rt);chord(&mut rt,'h',false);
+    key(&mut rt,Key::Text("rust".into()));settle(&mut rt);
+    set_replace(&mut rt,"python");
+    assert!(rt.find("replace-all").is_some());
+    rt.click("mode-live");settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Live);
+    assert!(rt.find("find").is_some());
+    assert!(rt.find("replace-row").is_none());
+    assert!(rt.find("replace-all").is_none());
+    assert!(!rt.state.replace_available());
+    assert_eq!(source(&rt),raw);
+    rt.click("live-replace-source");settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode,Mode::Editor);
+    assert!(rt.find("replace-row").is_some());
+    rt.click("replace-all");settle(&mut rt);
+    assert_eq!(source(&rt),raw.replace("rust","python"));
+    rt.state.active_doc_mut().unwrap().editor_mut().undo();
+    assert_eq!(source(&rt),raw);
+}

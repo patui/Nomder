@@ -54,14 +54,27 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
     if let Some(indents) = indents.as_ref().filter(|_| can_layout) {
         for (line, origin) in lines.iter().zip(indents) {
             let x = origin - PAD;
-            layouts[line.row] = LineLayout {
+            layouts[line.display_row] = LineLayout {
                 first_line_x: x,
                 wrap_x: x,
                 nowrap: false,
             };
         }
     }
-    let marks = match ticket.as_ref().filter(|_| can_layout) {
+    // A fenced body's display rows may differ from all subsequent physical
+    // source rows. Native layout only ever indexes display rows.
+    for code in &l.view.code_blocks {
+        for i in code.display_rows.clone() {
+            if let Some(r) = layouts.get_mut(i) {
+                *r = LineLayout {
+                    first_line_x: 12.,
+                    wrap_x: 12.,
+                    nowrap: false,
+                };
+            }
+        }
+    }
+    let mut marks = match ticket.as_ref().filter(|_| can_layout) {
         Some(t) => lines
             .iter()
             .enumerate()
@@ -95,10 +108,47 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
             quote_fills.push(line.body_start..line.body_end);
         }
     }
-    let fills = quote_fills
+    let mut fills = quote_fills
         .into_iter()
         .map(|r| LineFill::new(r.start, r.end).left_bar(2., k.c.text_muted.alpha(0.7)))
         .collect::<Vec<_>>();
+    // Same native field line fill as other decorations; no rich buffer or
+    // independent scroll/caret. Use the closing-line separator for *paint*
+    // only, so a final intentional empty row still has a visual surface.
+    let code_bg = if s.dark {
+        crate::ui::theme::rgb(37, 40, 46)
+    } else {
+        crate::ui::theme::rgb(243, 245, 247)
+    };
+    for code in &l.view.code_blocks {
+        let end = code.visible.end;
+        let rest = &l.view.visible[end..];
+        let paint_end = end
+            + if rest.starts_with("\r\n") {
+                2
+            } else if rest.starts_with('\n') {
+                1
+            } else {
+                0
+            };
+        fills.push(
+            LineFill::new(code.visible.start, paint_end)
+                .bg(code_bg)
+                .radius(5.),
+        );
+        if code.visible.is_empty()
+            || (rest.is_empty() && l.view.visible[code.visible.clone()].ends_with('\n'))
+        {
+            // Empty EOF has no intersection for LineFill. A native caret
+            // decoration marks that exact real body row, without owning input.
+            marks.push(
+                TextHighlight::caret(code.visible.end, k.c.text_muted.alpha(0.55))
+                    .caret_width(3.)
+                    .downstream()
+                    .key(format!("live-empty-code-{}", code.source_row)),
+            );
+        }
+    }
     let field = field
         .w_full()
         .line_layouts(layouts)
