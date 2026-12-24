@@ -38,6 +38,55 @@ fn refuses_hidden_authority_traversal_and_control_input() {
     assert!(Destination::parse("https://example.test/图.png").is_ok());
 }
 
+/// Destinations parsed back by pulldown-cmark from the planned Markdown.
+fn parsed_destinations(markdown: &str) -> Vec<String> {
+    Parser::new_ext(markdown, options())
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { dest_url, .. }) | Event::Start(Tag::Image { dest_url, .. }) => {
+                Some(dest_url.into_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn local_paths_reject_fragment_and_percent_characters_but_https_keeps_them() {
+    for bad in [
+        "note#1.md", "docs/note#1.md", "./x#.md", "#anchor.md", "assets/图#1.png",
+        "100%done.md", "a%20b.md", "docs/50%.png", "%E5%9B%BE.png",
+    ] {
+        assert_eq!(Destination::parse(bad), Err(Error::Destination), "accepted {bad:?}");
+    }
+    for good in [
+        "https://example.test/page#section", "https://example.test/a%20b.png?x=1#top",
+        "https://example.test/#", "docs/A (B) & C.md", "Photo One.png", "inside logo.png",
+        "图 片/照片 (1).png", "[draft] v1.2.md", "a&copy;b.md", "trail.", "dir /a.md",
+    ] {
+        assert!(Destination::parse(good).is_ok(), "rejected {good:?}");
+    }
+    assert!(Destination::parse("https://example.test/page#section").unwrap().local().is_none());
+}
+
+#[test]
+fn inserted_local_destinations_round_trip_through_pulldown_cmark() {
+    for dest in [
+        "docs/A (B) & C.md", "Photo One.png", "[draft] v1.2.md", "a&copy;b.md", "a&b.md",
+        "图 片/照片 (1).png", "a)b.md", "note.md", "./assets/A (1).png",
+    ] {
+        let destination = Destination::parse(dest).unwrap();
+        for kind in [Kind::Link, Kind::Image] {
+            let patch = reference("", [0, 0], kind, "t", &destination).unwrap();
+            assert_eq!(parsed_destinations(&patch.replacement), [dest], "{}", patch.replacement);
+        }
+    }
+    for dest in ["https://example.test/page#section", "https://example.test/a%20b.png"] {
+        let destination = Destination::parse(dest).unwrap();
+        let patch = reference("", [0, 0], Kind::Link, "t", &destination).unwrap();
+        assert_eq!(parsed_destinations(&patch.replacement), [dest], "{}", patch.replacement);
+    }
+}
+
 #[test]
 fn existing_code_html_and_syntax_are_unchanged() {
     let dest = Destination::parse("https://example.test/path").unwrap();
