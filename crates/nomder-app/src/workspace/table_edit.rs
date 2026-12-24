@@ -17,6 +17,7 @@ pub(crate) struct TableEdit {
     menu: Option<Menu>,
     confirmation: Option<Confirmation>,
     next: u64,
+    pub(crate) live: super::live_edit::LiveTableActions,
 }
 
 struct Stamp {
@@ -132,12 +133,11 @@ pub(crate) enum Command {
     ColumnLeft, ColumnRight, DeleteColumn, MoveLeft, MoveRight, Align(Alignment),
 }
 
-impl Menu {
-    pub(crate) fn action(&self, command: Command) -> Option<Action> {
-        let row = match self.row { Row::Header => None, Row::Body(i) => Some(i) };
-        let rows = self.proof.rows.len();
-        let cols = self.proof.alignment.len();
-        let (column, active) = (self.column, self.row);
+pub(crate) fn action_for(proof:&RawTable,active:Row,column:usize,command:Command)->Option<Action>{
+        if column>=proof.alignment.len() || matches!(active,Row::Body(i) if i>=proof.rows.len()){return None}
+        let row = match active { Row::Header => None, Row::Body(i) => Some(i) };
+        let rows = proof.rows.len();
+        let cols = proof.alignment.len();
         Some(match command {
             Command::AppendRow if rows < table_edit::MAX_ROWS => Action::InsertRow(rows),
             Command::RowAbove if rows < table_edit::MAX_ROWS => Action::InsertRow(row?),
@@ -150,16 +150,20 @@ impl Menu {
             Command::DeleteColumn if cols > 1 => Action::DeleteColumn { column, active },
             Command::MoveLeft => Action::MoveColumn { from: column, to: column.checked_sub(1)?, active },
             Command::MoveRight if column + 1 < cols => Action::MoveColumn { from: column, to: column + 1, active },
-            Command::Align(to) if self.proof.alignment[column] != to => Action::Align { column, to, active },
+            Command::Align(to) if proof.alignment[column] != to => Action::Align { column, to, active },
             _ => return None,
         })
-    }
+}
+
+impl Menu {
+    pub(crate) fn action(&self,command:Command)->Option<Action>{action_for(&self.proof,self.row,self.column,command)}
 }
 
 impl State {
     pub(crate) fn dismiss_table_edit(&mut self) {
         self.table_edit.menu = None;
         self.table_edit.confirmation = None;
+        self.table_edit.live.dismiss();
     }
 
     pub(crate) fn table_menu(&self) -> Option<&Menu> {

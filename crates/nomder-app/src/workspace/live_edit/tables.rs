@@ -7,6 +7,11 @@ use nomder_core::{
     table_edit::{RawTable, Row},
 };
 
+#[cfg(feature = "table-structure-edit")]
+mod actions;
+#[cfg(feature = "table-structure-edit")]
+pub(crate) use actions::{LiveTableActions,LiveTableMenu,TableActionAnchor};
+
 pub(super) fn resolve(raw: &str, at: usize) -> Option<RawTable> {
     #[cfg(feature = "table-structure-edit")]
     {
@@ -759,3 +764,6 @@ impl State {
 }
 #[cfg(all(test, feature = "table-structure-edit"))]
 mod proof_tests;
+
+#[cfg(all(test, feature = "table-structure-edit"))]
+mod structure_proof_tests;

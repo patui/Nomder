@@ -193,7 +193,7 @@ pub struct StructuralChange {
 }
 mod boundary;
 mod table;
-pub use boundary::CellChange;
+pub use boundary::{CellChange, TableActionChange};
 pub use table::{
     CellAddress, CellLens, MAX_TABLE_NATIVE_CELLS, MAX_TABLE_NATIVE_COLUMNS, MAX_TABLE_OBJECTS,
     TableObject, TableResolver,

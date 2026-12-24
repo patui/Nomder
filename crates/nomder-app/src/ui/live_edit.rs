@@ -80,7 +80,12 @@ fn source_label(kind: RawKind) -> &'static str {
     }
 }
 
-pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
+pub(super) fn pane(
+    s: &State,
+    k: &Kit,
+    paper: Color,
+    #[allow(unused_variables)] overlays: &mut Vec<El>,
+) -> El {
     let d = s.active_doc().expect("active document");
     let id = d.id;
     let Some(l) = d.live.as_ref() else {
@@ -250,6 +255,12 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
         .h_full()
         .min_w(0.)
         .fill(paper);
+    #[cfg(feature = "table-structure-edit")]
+    if !l.view.tables.is_empty() {
+        pane = pane.on_layout_tx(move |s: &mut State, rect, tx| {
+            s.observe_live_table_viewport(target, rect, tx)
+        });
+    }
     let source_hint = if !l.view.raw_blocks.is_empty() {
         let active = l.view.raw_at(l.field.focus);
         let n = l.view.raw_blocks.len();
@@ -352,34 +363,42 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
     let field = super::live_tables::attach(s, k, target, base, field);
     let mut pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
     if !l.view.tables.is_empty() {
-        pane = pane.child(
-            row()
-                .key("live-table-hint")
-                .w_full()
-                .h(24.)
-                .px(18.)
-                .gap(8.)
-                .items_center()
-                .child(
-                    text(if l.cell.is_some() {
-                        "Table cell · Tab / Shift+Tab · Esc"
-                    } else {
-                        "Table · Click a cell or press Enter on the table line"
-                    })
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
+        let mut hint = row()
+            .key("live-table-hint")
+            .w_full()
+            .h(24.)
+            .px(18.)
+            .gap(8.)
+            .items_center()
+            .child(
+                text(if l.cell.is_some() {
+                    "Cell · Tab · Esc"
+                } else {
+                    "Table · Click a cell or press Enter on the table line"
+                })
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+            )
+            .child(
+                super::controls::button(
+                    "live-table-source-open",
+                    "Edit table Markdown",
+                    s.dark,
+                    |s, tx| s.open_in_source(tx),
                 )
-                .child(
-                    super::controls::button(
-                        "live-table-source-open",
-                        "Edit table Markdown",
-                        s.dark,
-                        |s, tx| s.open_in_source(tx),
-                    )
-                    .py(2.)
-                    .px(6.),
-                ),
-        );
+                .py(2.)
+                .px(6.),
+            );
+        #[cfg(feature = "table-structure-edit")]
+        if let Some(button) = super::live_tables::actions_trigger(s, k, target, overlays) {
+            hint = hint.child(button);
+        }
+        pane = pane.child(hint);
+    }
+    #[cfg(feature = "table-structure-edit")]
+    if !l.view.tables.is_empty() {
+        pane = pane.child(super::live_tables::actions_context(s, k, overlays));
+        super::live_tables::actions_confirm(s, k, overlays);
     }
     // A compact language/command cue outside the editable/clipboard bytes.
     // A single code object advertises its language even when the caret is

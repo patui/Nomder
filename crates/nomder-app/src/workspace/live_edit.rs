@@ -7,6 +7,8 @@ use nomder_core::live_edit::{
 use rune::{Key, KeyEvent, TextEdit, Tx};
 mod tables;
 pub(crate) use tables::{CellHitTarget, CellTarget, cell_key, input_key};
+#[cfg(feature = "table-structure-edit")]
+pub(crate) use tables::{LiveTableActions, LiveTableMenu, TableActionAnchor};
 
 /// Identity of the *mounted* native input. A stale callback for an earlier
 /// surface on the same document must not gate or write its replacement.
@@ -992,6 +994,21 @@ impl State {
             return true;
         }
         let rev = d.editor().content_revision();
+        // Only a history operation changing an actual native table's
+        // certified bytes needs an atomic table/widget geometry commit.
+        // Comparing exact table snapshots ignores unrelated source edits
+        // that merely translate their absolute offsets.
+        let previous_tables: Vec<String> = d
+            .live
+            .as_ref()
+            .map(|l| {
+                l.view
+                    .tables
+                    .iter()
+                    .map(|t| t.source_snapshot().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
         if redo {
             d.editor_mut().redo()
         } else {
@@ -999,6 +1016,16 @@ impl State {
         }
         if rev != d.editor().content_revision() {
             d.sync_live();
+            let table_changed = d.live.as_ref().map_or(!previous_tables.is_empty(), |l| {
+                !l.view
+                    .tables
+                    .iter()
+                    .map(|t| t.source_snapshot())
+                    .eq(previous_tables.iter().map(String::as_str))
+            });
+            if table_changed {
+                tx.instant();
+            }
             let key = d
                 .live
                 .as_ref()

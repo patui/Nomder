@@ -14,6 +14,13 @@ use rune::{
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle};
 
+#[cfg(feature = "table-structure-edit")]
+mod actions;
+#[cfg(feature = "table-structure-edit")]
+pub(super) use actions::{
+    confirm as actions_confirm, context as actions_context, trigger as actions_trigger,
+};
+
 fn alignment(a: Alignment) -> Align {
     match a {
         Alignment::Default | Alignment::Left => Align::Start,
@@ -100,7 +107,12 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
         return source_fallback(s, k, t, source, base, false);
     }
     let cells = t.raw.alignment.len();
+    // Every physical column shares one presented width and hit boundary.
+    // Independent frame springs on reused cell keys can overlap neighboring
+    // cells after insert/delete/move or Undo, while they still accept input.
+    // Snap this grid subtree together, not the surrounding application.
     let mut table = col()
+        .instant_changes()
         .key(format!("live-table-{}", t.source.start))
         .w_full()
         .role("table")
@@ -191,6 +203,18 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                     .on_input_copy(move |s: &mut State, cut, tx| s.live_cell_copy(ct, cut, tx))
                     .on_input_paste(move |s: &mut State, c, tx| s.live_cell_paste(ct, c, tx))
                     .on_input_key(move |s: &mut State, e, tx| s.live_cell_key(ct, e, tx));
+                #[cfg(feature = "table-structure-edit")]
+                let editor = if let Some(hit) = CellHitTarget::bind(d, target, a) {
+                    editor.on_secondary_press(move |s: &mut State, p, tx| {
+                        s.open_live_table_actions(
+                            hit,
+                            crate::workspace::live_edit::TableActionAnchor::Pointer(p),
+                            tx,
+                        )
+                    })
+                } else {
+                    editor
+                };
                 box_ = box_
                     .label(label)
                     .border(1., k.c.border_strong)
@@ -225,6 +249,16 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                             .align(align)
                             .wrap_anywhere(),
                     );
+                #[cfg(feature = "table-structure-edit")]
+                {
+                    box_ = box_.on_secondary_press(move |s: &mut State, p, tx| {
+                        s.open_live_table_actions(
+                            hit,
+                            crate::workspace::live_edit::TableActionAnchor::Pointer(p),
+                            tx,
+                        )
+                    });
+                }
             }
             band = band.child(box_);
         }

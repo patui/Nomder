@@ -41,7 +41,7 @@ fn unchanged_cell(raw: &str, want: &str, edits: &[Splice], a: &RawCell, b: &RawC
         && raw.get(a.trimmed.clone())? == want.get(b.trimmed.clone())?)
     .then_some(())
 }
-fn same_rows(
+pub(super) fn same_rows(
     raw: &str,
     want: &str,
     edits: &[Splice],
