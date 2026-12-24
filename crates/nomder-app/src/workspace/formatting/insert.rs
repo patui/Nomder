@@ -18,6 +18,10 @@ pub(crate) struct Insertion {
     /// when the user confirms Insert, and only while the destination still shows
     /// the staged preview spelling (manual edits win).
     external_image: Option<StagedImage>,
+    /// Alt text last auto-filled from a chosen image's original file stem (#38).
+    /// The label is only replaced by another auto-fill while it still equals
+    /// this value, so pre-selected or user-typed Alt text is never overwritten.
+    auto_label: Option<String>,
 }
 
 struct StagedImage {
@@ -73,6 +77,7 @@ impl State {
             form.destination = TextEdit::default();
             form.error = None;
             form.external_image = None;
+            form.auto_label = None;
         }
     }
 
@@ -121,6 +126,7 @@ impl State {
         form.destination = TextEdit::new("").with_input_budget(InputBudget::chars(2048));
         form.error = None;
         form.external_image = None;
+        form.auto_label = None;
         form.dialog = Some(dialog);
         self.formatting.notice = None;
     }
@@ -283,25 +289,29 @@ impl State {
             s.open_picker_pending = false;
             let Some(d) = s.insertion_dialog().filter(|d| d.serial == serial) else { return };
             let Some(base) = d.path.as_deref().and_then(Path::parent) else { return };
+            let mut chosen_image = None;
             let form_error;
             let mut staged = None;
             let plan = match result {
-                Ok(Some(chosen)) if kind == Kind::Image => match picker_path(base, &chosen) {
-                    Ok(relative) => local_file(d.path.as_deref(), &relative, kind).map(|()| relative),
-                    Err(outside) => {
-                        if outside_document_folder(base, &chosen) {
-                            match super::super::image_assets::planned_asset_destination(base, &chosen) {
-                                Ok(shown) => {
-                                    staged = Some(StagedImage { source: chosen.clone(), shown: shown.clone() });
-                                    Ok(shown)
+                Ok(Some(chosen)) if kind == Kind::Image => {
+                    chosen_image = Some(chosen.clone());
+                    match picker_path(base, &chosen) {
+                        Ok(relative) => local_file(d.path.as_deref(), &relative, kind).map(|()| relative),
+                        Err(outside) => {
+                            if outside_document_folder(base, &chosen) {
+                                match super::super::image_assets::planned_asset_destination(base, &chosen) {
+                                    Ok(shown) => {
+                                        staged = Some(StagedImage { source: chosen.clone(), shown: shown.clone() });
+                                        Ok(shown)
+                                    }
+                                    Err(error) => Err(error),
                                 }
-                                Err(error) => Err(error),
+                            } else {
+                                Err(outside)
                             }
-                        } else {
-                            Err(outside)
                         }
                     }
-                },
+                }
                 Ok(Some(chosen)) => picker_path(base, &chosen)
                     .and_then(|relative| local_file(d.path.as_deref(), &relative, kind).map(|()| relative)),
                 Ok(None) => return,
@@ -314,6 +324,14 @@ impl State {
                     form.destination = TextEdit::new(relative).with_input_budget(InputBudget::chars(2048));
                     form.error = None;
                     form.external_image = staged;
+                    if let Some(chosen) = chosen_image {
+                        let auto = super::super::image_assets::default_image_alt(&chosen);
+                        let current = form.label.text.as_str();
+                        if current.is_empty() || form.auto_label.as_deref() == Some(current) {
+                            form.label = TextEdit::new(auto.clone()).with_input_budget(InputBudget::chars(1024));
+                            form.auto_label = Some(auto);
+                        }
+                    }
                 }
                 Err(_) => {
                     form.error = form_error.map(str::to_owned);
