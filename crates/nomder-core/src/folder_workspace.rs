@@ -30,12 +30,14 @@ pub struct Store {
     file:Option<PathBuf>,
     value:Snapshot,
     error:Option<String>,
+    existed:bool,
 }
 impl Store {
     pub fn load_user()->Self{
-        state_dir().map(|path|Self::load(path.join("folder-workspace-v1"))).unwrap_or_else(||Self{file:None,value:Snapshot::default(),error:Some("No per-user Nomder state directory is available.".into())})
+        state_dir().map(|path|Self::load(path.join("folder-workspace-v1"))).unwrap_or_else(||Self{file:None,value:Snapshot::default(),error:Some("No per-user Nomder state directory is available.".into()),existed:false})
     }
     pub fn load(file:PathBuf)->Self{
+        let existed=match fs::symlink_metadata(&file){Ok(_)=>true,Err(e)=>e.kind()!=std::io::ErrorKind::NotFound};
         let result=match fs::File::open(&file){
             Ok(f)=>{let mut bytes=Vec::new();f.take((MAX_FILE+1)as u64).read_to_end(&mut bytes)
                 .map_err(|e|e.to_string()).and_then(|_|decode(&bytes).ok_or_else(||"Invalid folder workspace state".into()))},
@@ -43,12 +45,17 @@ impl Store {
             Err(e)=>Err(e.to_string()),
         };
         match result{
-            Ok(value)=>Self{file:Some(file),value,error:None},
-            Err(error)=>Self{file:Some(file),value:Snapshot::default(),error:Some(error)},
+            Ok(value)=>Self{file:Some(file),value,error:None,existed},
+            Err(error)=>Self{file:Some(file),value:Snapshot::default(),error:Some(error),existed},
         }
     }
     pub fn value(&self)->&Snapshot{&self.value}
     pub fn error(&self)->Option<&str>{self.error.as_deref()}
+    /// Whether a saved workspace state file was present when this store was
+    /// loaded. A missing file means this profile never saved a workspace.
+    pub fn existed(&self)->bool{self.existed}
+    /// The state file this store reads and writes, if a location is known.
+    pub fn file(&self)->Option<&Path>{self.file.as_deref()}
     pub fn save(&mut self,value:Snapshot)->Result<(),String>{
         if value==self.value{return Ok(())}
         let data=encode(&value).ok_or("Workspace folder state exceeds its safe bounds.")?;

@@ -5,6 +5,7 @@ pub(crate) mod commands;
 pub(crate) mod conflict;
 pub(crate) mod continuous;
 pub(crate) mod continuous_viewport;
+pub(crate) mod default_folder;
 mod document;
 mod large_jobs;
 mod links;
