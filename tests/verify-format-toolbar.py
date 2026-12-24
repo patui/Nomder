@@ -148,7 +148,9 @@ def narrow(binary, output):
         raw_source(ui, "*Alpha*")
         if not node(ui,"files-panel"): ui.tap("workspace-toggle")
         until(lambda: node(ui, "files-panel"), "narrow Files absent")
-        ui.tap("files-open-folder")
+        if node(ui, "files-open-folder"): ui.tap("files-open-folder")
+        else:
+            ui.tap("files-more"); until(lambda: node(ui, "workspace-add-folder"), "Files header menu missing"); ui.tap("workspace-add-folder")
         until(lambda: ui.rpc("tree")["tree"].get("fileDialog"), "narrow folder chooser absent")
         ui.rpc("input", {"event": {"t": 0, "type": "file-dialog", "path": str(run)}})
         until(lambda: next((n for n in ui.tree() if n.get("role") == "treeitem" and n.get("label") == path.name), None), "narrow file row absent")

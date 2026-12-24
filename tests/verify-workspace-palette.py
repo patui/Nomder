@@ -27,8 +27,11 @@ def run(binary,out,theme,version):
             before=tabs(ui)
             if not live(ui,key="files-panel"):ui.tap("workspace-toggle")
             for folder in (root,other):
-                eventually(lambda:live(ui,key="files-open-folder"),"Files panel missing")
-                ui.tap("files-open-folder");eventually(lambda:chooser(ui),"folder chooser absent")
+                eventually(lambda:live(ui,key="files-more"),"Files panel missing")
+                if live(ui,key="files-open-folder"):ui.tap("files-open-folder")
+                else:
+                    ui.tap("files-more");eventually(lambda:live(ui,key="workspace-add-folder"),"Files header menu missing");ui.tap("workspace-add-folder")
+                eventually(lambda:chooser(ui),"folder chooser absent")
                 ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(folder)}})
                 eventually(lambda:node(ui,folder.name),"root missing")
             for name in ("Architecture","Research"):

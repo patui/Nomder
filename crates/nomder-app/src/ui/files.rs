@@ -32,6 +32,10 @@ fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
     let label=target.as_ref().and_then(|id|s.folders.tree.get(id)).map(|node|format!("Remove {} from workspace",node.title)).unwrap_or_else(||"Remove folder from workspace".into());
     Menu::new("files-workspace-actions").trigger(trigger).placement(Placement::BottomStart).min_width(220.)
         .item(MenuItem::new("Add folder…").key("workspace-add-folder").on_select_tx(|s:&mut State,tx|{s.folders.menu_open=false;open_folder(s,tx);}))
+        .item(MenuItem::new("Import…").key("files-import").a11y_label("Import Markdown")
+            .help("Copy selected files into the chosen folder without moving or overwriting originals")
+            .disabled(!s.folders.can_create() || s.file_picker_is_open() || s.pending_close.is_some())
+            .on_select_tx(|s:&mut State,tx|{s.folders.menu_open=false;s.folders.begin_import(tx);}))
         .item(MenuItem::new(label).key("workspace-remove-root").disabled(target.is_none()||!s.folders.can_remove_root())
             .on_select_tx(move|s:&mut State,_|{s.folders.menu_open=false;if let Some(id)=&target{if s.folders.remove_root(id){s.persist_folder_workspace();}} }))
         .open(s.folders.menu_open).on_close(|s:&mut State|s.folders.menu_open=false).build(k,overlays)
@@ -85,10 +89,17 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
     // Keep the virtual tree bounded, but do not draw a nested card around it.
     let frame = col().key("files-tree-frame").w_full().grow(1.).min_h(0.);
     if s.folders.tree.is_empty() {
-        pane = pane.child(frame.px(5.).py(5.).child(
-            text(if s.folders.notice.is_some() { "" } else { "No folder open" })
-                .font(k.ty.small).color(k.c.text_muted),
-        ));
+        // Empty-state call to action while no workspace folder is added yet.
+        pane = pane.child(frame.px(5.).py(5.).gap(6.).items_start()
+            .child(text(if s.folders.notice.is_some() { "" } else { "No folder open" })
+                .font(k.ty.small).color(k.c.text_muted))
+            .child(text(if s.folders.notice.is_some() { "" } else { "Add a folder to get started." })
+                .key("files-empty-hint").font(k.ty.small).color(k.c.text_muted).w_full().wrap())
+            // Import needs a destination folder, so it is offered in the header menu once a folder exists.
+            .child(row().items_center().gap(3.)
+                .child(icon(&glyphs::FOLDER_OPEN, 14.).color(k.c.icon_muted).a11y_hidden())
+                .child(button("files-open-folder", "Add folder…", s.dark, open_folder)
+                    .label("Add folder").help("Add a local project folder without moving files"))));
     } else {
         // No outer ScrollSpec: Rune Tree needs a bounded viewport for its virtual rows.
         pane = pane.child(frame.child(tree));
@@ -105,16 +116,9 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
             .child(button("files-action-dismiss","×",s.dark,|s,_|s.folders.action_notice=None)));
     }
     if let Some(menu)=context_menu(s,k,overlays){pane=pane.child(menu);}
-    // Whitespace separates the footer from the tree; only the main workspace
-    // boundary draws a divider.
-    pane.child(row().w_full().items_center().gap(3.)
-            .child(icon(&glyphs::FOLDER_OPEN, 14.).color(k.c.icon_muted).a11y_hidden())
-            .child(button("files-open-folder", "Add folder…", s.dark, open_folder)
-                .label("Add folder").help("Add a local project folder without moving files"))
-            .child(el().grow(1.))
-            .child(button("files-import","Import…",s.dark,|s,tx|s.folders.begin_import(tx))
-                .label("Import Markdown").help("Copy selected files into the chosen folder without moving or overwriting originals")
-                .disabled(!s.folders.can_create() || s.file_picker_is_open() || s.pending_close.is_some())))
+    // No bottom footer: Add folder and Import live in the Files header menu, and the
+    // tree extends to the bottom of the sidebar.
+    pane
 }
 
 #[derive(Clone,Copy)]
@@ -296,7 +300,7 @@ fn import_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
     if form.preparing(){body=body.child(text("Checking the selected folder…").font(k.ty.ui).color(k.c.text_muted));}
     if form.writing{body=body.child(text("Importing Markdown files…").font(k.ty.ui).color(k.c.text_muted));}
     if let Some(error)=&form.error{body=body.child(text(error.clone()).key("files-import-error").font(k.ty.small).color(k.c.danger.fg).w_full().wrap());}
-    Dialog::new("files-import-dialog","Import Markdown").width(410.).fit().body_padded(true).open(true).click_outside(false).focus_return("files-import")
+    Dialog::new("files-import-dialog","Import Markdown").width(410.).fit().body_padded(true).open(true).click_outside(false).focus_return("files-more")
         .on_close_tx(|s:&mut State,_|s.folders.cancel_create()).child(body).footer(row().gap(6.)
             .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large).disabled(form.writing||s.file_picker_is_open())
                 .on_press(|s:&mut State|s.folders.cancel_create()).build(k).key("files-import-cancel"))

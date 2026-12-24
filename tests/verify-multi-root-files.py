@@ -13,7 +13,12 @@ def context(ui,key):
 def replace(ui,key,text):
     tap(ui,key);ui.rpc("input",{"events":[dict(t=0,type="key",name="a",cmd=True),dict(t=.03,type="type",text=text)]})
 def folder(ui,path):
-    tap(ui,"files-open-folder")
+    eventually(lambda:live(ui,key="files-more"),"Files panel missing")
+    if not live(ui,key="files-open-folder"):
+        tap(ui,"files-more");eventually(lambda:live(ui,key="workspace-add-folder"),"Files header menu missing")
+        tap(ui,"workspace-add-folder")
+    else:
+        tap(ui,"files-open-folder")
     eventually(lambda:(d:=chooser(ui)) and d.get("kind")=="folder","workspace directory dialog missing")
     ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(path)}})
     return eventually(lambda:node(ui,path.name),"root did not appear")
@@ -67,6 +72,7 @@ def run(binary,out,native,red):
             eventually(lambda:node(ui,"A added.md") and node(ui,"B added.md"),"two root watches did not refresh",timeout=12)
             # Select Reports as the explicit import destination; no moving originals.
             tap(ui,node(ui,"Reports")["key"])
+            tap(ui,"files-more");eventually(lambda:live(ui,key="files-import"),"Import missing from Files header menu")
             tap(ui,"files-import")
             eventually(lambda:(n:=live(ui,key="files-import-choose")) and not n.get("disabled",False),"import preparation not ready")
             tap(ui,"files-import-choose")
