@@ -269,3 +269,242 @@ fn preview_reflow_keeps_position_at_high_zoom_and_wraps_content() {
     );
     assert!(!rt.state.active_doc().unwrap().dirty());
 }
+
+
+fn long_document() -> String {
+    (0..160)
+        .map(|i| format!("Paragraph {i} with enough text to make the document scroll.\n\n"))
+        .collect()
+}
+
+fn long_rt(name: &str) -> (Fixture, Runtime<State>) {
+    let f = Fixture::new();
+    let path = f.file(name, &long_document());
+    let mut rt = rt();
+    rt.update(|s, _| s.open(&[path]));
+    settle(&mut rt);
+    (f, rt)
+}
+
+fn ctrl_wheel(rt: &mut Runtime<State>, key: &str, dy: f32) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x, y);
+    rt.wheel_event(
+        rune::WheelEvent::new(0.0, dy)
+            .at(x, y)
+            .mods(Mods {
+                ctrl: true,
+                ..Default::default()
+            })
+            .ticks(Some(dy.signum()))
+            .notch(true),
+    );
+    settle(rt);
+}
+
+fn plain_wheel(rt: &mut Runtime<State>, key: &str, dy: f32) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x, y);
+    rt.wheel(x, y, dy);
+    settle(rt);
+}
+
+fn offset(rt: &Runtime<State>, key: &str) -> f64 {
+    rt.scroll_offset_f64(key).unwrap_or_else(|| panic!("missing {key}")).1
+}
+
+#[derive(Clone, Copy)]
+enum Pane {
+    Editor,
+    Preview,
+}
+
+/// With the zoom already at its maximum, Ctrl+wheel up changes nothing about layout, so the
+/// scroll offset must stay exactly where it was; an unconsumed wheel would scroll.
+fn no_scroll_at_limits(rt: &mut Runtime<State>, key: &str, pane: Pane) {
+    use nomder_core::appearance::{EDITOR_MAX, PREVIEW_MAX};
+    let mut prefs = rt.state.appearance.current().clone();
+    match pane {
+        Pane::Editor => prefs.editor_size = EDITOR_MAX,
+        Pane::Preview => prefs.preview_percent = PREVIEW_MAX,
+    }
+    rt.update(move |s, _| s.appearance.apply(prefs).unwrap());
+    settle(rt);
+    plain_wheel(rt, key, -300.);
+    let before = offset(rt, key);
+    assert!(before > 0.);
+    for _ in 0..3 {
+        ctrl_wheel(rt, key, 120.);
+        assert_eq!(offset(rt, key), before, "{key}: Ctrl+wheel up scrolled at the zoom limit");
+    }
+    // Precise Ctrl+scroll that stays below one step must not scroll either.
+    let (x, y) = rt.find(key).unwrap();
+    rt.wheel_event(
+        rune::WheelEvent::new(0.0, -10.)
+            .at(x, y)
+            .mods(Mods { ctrl: true, ..Default::default() })
+            .precise(true),
+    );
+    settle(rt);
+    assert_eq!(offset(rt, key), before, "{key}: small precise Ctrl+scroll scrolled");
+}
+
+fn preview_percent(rt: &Runtime<State>) -> u16 {
+    rt.state.appearance.current().preview_percent
+}
+
+fn editor_size(rt: &Runtime<State>) -> u8 {
+    rt.state.appearance.current().editor_size
+}
+
+fn indicator_label(rt: &Runtime<State>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("zoom-indicator-label"))
+        .and_then(|e| e.text.map(|t| t.to_string()))
+}
+
+#[test]
+fn ctrl_wheel_zooms_the_preview_without_scrolling_and_plain_wheel_still_scrolls() {
+    let (_f, mut rt) = long_rt("wheel-preview.md");
+    rt.click("mode-preview");
+    settle(&mut rt);
+    plain_wheel(&mut rt, "scroll-1", -600.);
+    let scrolled = offset(&rt, "scroll-1");
+    assert!(scrolled > 100., "plain wheel must scroll the preview: {scrolled}");
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT);
+    assert!(indicator_label(&rt).is_none(), "plain wheel must not show the zoom pill");
+
+    ctrl_wheel(&mut rt, "scroll-1", 120.);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT + 10, "Ctrl+wheel up zooms in");
+    // Zooming re-wraps the preview and keeps the reading anchor, so the raw offset moves
+    // exactly as it does for Ctrl+= (checked separately below at the zoom limit).
+    assert!(offset(&rt, "scroll-1") > 0.);
+    assert_eq!(editor_size(&rt), EDITOR_DEFAULT);
+    assert_eq!(indicator_label(&rt).as_deref(), Some("110%"));
+
+    ctrl_wheel(&mut rt, "scroll-1", -120.);
+    ctrl_wheel(&mut rt, "scroll-1", -120.);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT - 10, "Ctrl+wheel down zooms out");
+    assert_eq!(indicator_label(&rt).as_deref(), Some("90%"));
+
+    // Precise trackpad deltas accumulate into whole steps instead of stepping per event.
+    let (x, y) = rt.find("scroll-1").unwrap();
+    let ctrl = Mods { ctrl: true, ..Default::default() };
+    for _ in 0..3 {
+        rt.wheel_event(rune::WheelEvent::new(0.0, 20.).at(x, y).mods(ctrl).precise(true));
+        settle(&mut rt);
+    }
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT, "60 pt of precise travel is one step");
+    no_scroll_at_limits(&mut rt, "scroll-1", Pane::Preview);
+}
+
+#[test]
+fn ctrl_wheel_zooms_the_editor_without_scrolling_in_editor_and_split_modes() {
+    let (_f, mut rt) = long_rt("wheel-editor.md");
+    rt.click("mode-editor");
+    settle(&mut rt);
+    plain_wheel(&mut rt, "editor-scroll-1", -600.);
+    let scrolled = offset(&rt, "editor-scroll-1");
+    assert!(scrolled > 100., "plain wheel must scroll the editor: {scrolled}");
+    assert_eq!(editor_size(&rt), EDITOR_DEFAULT);
+
+    ctrl_wheel(&mut rt, "editor-scroll-1", 120.);
+    assert_eq!(editor_size(&rt), EDITOR_DEFAULT + 1);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT);
+    assert_eq!(indicator_label(&rt).as_deref(), Some(&*format!("{} pt", EDITOR_DEFAULT + 1)));
+    ctrl_wheel(&mut rt, "editor-scroll-1", -120.);
+    ctrl_wheel(&mut rt, "editor-scroll-1", -120.);
+    assert_eq!(editor_size(&rt), EDITOR_DEFAULT - 1);
+    no_scroll_at_limits(&mut rt, "editor-scroll-1", Pane::Editor);
+
+    rt.click("mode-split");
+    settle(&mut rt);
+    command(&mut rt, '0');
+    let editor_before = editor_size(&rt);
+    ctrl_wheel(&mut rt, "editor-scroll-1", 120.);
+    assert_eq!(editor_size(&rt), editor_before + 1, "Split: Ctrl+wheel over the editor resizes the editor");
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT);
+    ctrl_wheel(&mut rt, "scroll-1", 120.);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT + 10, "Split: Ctrl+wheel over the preview zooms the preview");
+    assert_eq!(editor_size(&rt), editor_before + 1);
+    assert_eq!(indicator_label(&rt).as_deref(), Some("110%"));
+}
+
+#[test]
+fn ctrl_wheel_is_ignored_while_settings_or_the_image_viewer_is_open() {
+    let (_f, mut rt) = long_rt("wheel-guards.md");
+    rt.click("mode-preview");
+    settle(&mut rt);
+    command(&mut rt, ',');
+    assert!(rt.state.settings.is_open());
+    let (w, h) = (540., 380.);
+    rt.pointer_move(w, h);
+    rt.wheel_event(
+        rune::WheelEvent::new(0.0, 120.)
+            .at(w, h)
+            .mods(Mods { ctrl: true, ..Default::default() })
+            .ticks(Some(1.))
+            .notch(true),
+    );
+    settle(&mut rt);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT, "Settings must ignore Ctrl+wheel zoom");
+    assert!(!super::typography::indicator_visible(&rt.state));
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(!rt.state.settings.is_open());
+
+    rt.update(|s, _| {
+        s.viewing_image = Some(crate::ui::preview_media::ImageView {
+            image: None,
+            size: [100., 100.],
+            alt: String::new(),
+            src: String::new(),
+            items: Vec::new(),
+            index: 0,
+        });
+    });
+    settle(&mut rt);
+    ctrl_wheel(&mut rt, "image-viewer-backdrop", 120.);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT, "the image viewer must ignore Ctrl+wheel zoom");
+    assert!(!super::typography::indicator_visible(&rt.state));
+    rt.update(|s, _| s.viewing_image = None);
+    settle(&mut rt);
+    ctrl_wheel(&mut rt, "scroll-1", 120.);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT + 10);
+}
+
+#[test]
+fn zoom_indicator_follows_shortcuts_and_hides_after_the_idle_timeout() {
+    let mut rt = rt();
+    settle(&mut rt);
+    rt.click("mode-preview");
+    settle(&mut rt);
+    assert!(indicator_label(&rt).is_none());
+    command(&mut rt, '=');
+    assert_eq!(indicator_label(&rt).as_deref(), Some("110%"));
+    // Still visible shortly before the timeout, refreshed by another step.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(indicator_label(&rt).as_deref(), Some("110%"));
+    command(&mut rt, '-');
+    command(&mut rt, '-');
+    assert_eq!(indicator_label(&rt).as_deref(), Some("90%"));
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(indicator_label(&rt).as_deref(), Some("90%"), "a new zoom step refreshes the timeout");
+    command(&mut rt, '0');
+    assert_eq!(indicator_label(&rt).as_deref(), Some("100%"));
+    for _ in 0..120 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(indicator_label(&rt).is_none(), "the zoom pill hides after ~1.5 s idle");
+    assert!(!super::typography::indicator_visible(&rt.state));
+
+    rt.click("mode-editor");
+    settle(&mut rt);
+    command(&mut rt, '+');
+    assert_eq!(indicator_label(&rt).as_deref(), Some(&*format!("{} pt", EDITOR_DEFAULT + 1)));
+}

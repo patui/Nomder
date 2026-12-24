@@ -116,12 +116,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let doc_width = (width - sidebar_width).max(1.);
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
     if let Some(d) = d {
-        let editor = || editor::pane(s, &k, p.reading);
+        let editor = || typography::editor_pane(editor::pane(s, &k, p.reading));
         let reading = || continuous::pane(s, &k, p.reading)
             .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
+        let reading = || typography::preview_pane(reading());
         let id = d.id;
         let document = match d.mode {
-            Mode::Live => live_edit::pane(s,&k,p.reading),
+            Mode::Live => typography::live_pane(live_edit::pane(s,&k,p.reading)),
             Mode::Editor => editor(),
             Mode::Preview => reading(),
             Mode::Split => SplitPane::horizontal(d.split, editor(), reading())
@@ -352,7 +353,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let root = col().w_full().h_full().fill(if show_files { p.top } else { reading_bg })
         .child(window::titlebar(s, cx, &p))
         .child(shell.child(content));
-    let root = root.on_drop_files(|s: &mut State, files, tx| {
+    let root = typography::root(root).on_drop_files(|s: &mut State, files, tx| {
         if s.settings.is_open() {
             settings::open_files(s, files, tx);
         } else {
@@ -361,6 +362,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     });
     let (width, height) = cx.window_size();
     preview_media::overlays(s, &k, [width, height], &mut overlays);
+    typography::indicator(s, &k, [width, height], &mut overlays);
     files::create_dialog(s,&k,&mut overlays);
     files::trash_dialog(s,&k,&mut overlays);
     rune_kit::root(root, overlays)
