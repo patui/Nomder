@@ -1,31 +1,10 @@
 //! Source table menu. The preview stays selectable and has no mutating cell widget.
 use super::control;
 use crate::workspace::{State, table_edit::Command};
-use nomder_core::table_edit::Alignment;
+use crate::ui::table_actions::{ALIGN,COLUMNS,ROWS};
 use rune::{El, Key, KeyEvent, Tx, row, text};
 use rune_kit::{Dialog, Kit, Menu, MenuItem, Placement};
 
-const ROWS: [(&str, &str, Command); 6] = [
-    ("table-append-row", "Add row", Command::AppendRow),
-    ("table-row-above", "Insert row above", Command::RowAbove),
-    ("table-row-below", "Insert row below", Command::RowBelow),
-    ("table-move-row-up", "Move row up", Command::RowUp),
-    ("table-move-row-down", "Move row down", Command::RowDown),
-    ("table-delete-row", "Delete row", Command::DeleteRow),
-];
-const COLUMNS: [(&str, &str, Command); 5] = [
-    ("table-column-left", "Insert column left", Command::ColumnLeft),
-    ("table-column-right", "Insert column right", Command::ColumnRight),
-    ("table-move-column-left", "Move column left", Command::MoveLeft),
-    ("table-move-column-right", "Move column right", Command::MoveRight),
-    ("table-delete-column", "Delete column…", Command::DeleteColumn),
-];
-const ALIGN: [(&str, &str, Command); 4] = [
-    ("table-align-default", "Alignment: default", Command::Align(Alignment::Default)),
-    ("table-align-left", "Align left", Command::Align(Alignment::Left)),
-    ("table-align-center", "Align center", Command::Align(Alignment::Center)),
-    ("table-align-right", "Align right", Command::Align(Alignment::Right)),
-];
 
 pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Function(10) || !ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || ev.mods.logo {

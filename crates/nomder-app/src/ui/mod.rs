@@ -7,6 +7,8 @@ mod continuous;
 mod editor;
 mod live_edit;
 mod live_tables;
+#[cfg(feature = "table-structure-edit")]
+mod table_actions;
 pub(crate) mod live_rows;
 mod files;
 mod formatting_toolbar;
@@ -123,7 +125,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         let reading = || typography::preview_pane(reading());
         let id = d.id;
         let document = match d.mode {
-            Mode::Live => typography::live_pane(live_edit::pane(s,&k,p.reading)),
+            Mode::Live => typography::live_pane(live_edit::pane(s,&k,p.reading,&mut overlays)),
             Mode::Editor => editor(),
             Mode::Preview => reading(),
             Mode::Split => SplitPane::horizontal(d.split, editor(), reading())

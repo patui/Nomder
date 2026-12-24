@@ -114,9 +114,22 @@ pub(crate) struct RowState {
     ready: Option<Ready>,
     failed: Option<Ticket>,
     activation: Option<u64>,
+    #[cfg(feature = "table-structure-edit")]
+    table_action_viewport: [u32;4],
 }
 
 impl RowState {
+    #[cfg(feature = "table-structure-edit")]
+    pub(crate) fn table_action_geometry(&self)->(u64,u32,u32,[u32;4]){
+        (self.epoch,self.width.to_bits(),self.scale.to_bits(),self.table_action_viewport)
+    }
+    #[cfg(feature = "table-structure-edit")]
+    pub(crate) fn remember_table_action_viewport(&mut self,rect:[f32;4])->bool{
+        let stamp=rect.map(f32::to_bits);
+        let changed=self.table_action_viewport!=stamp;
+        self.table_action_viewport=stamp;
+        changed
+    }
     pub(crate) fn content_width(&self) -> Option<f32> {
         (self.width.is_finite() && self.width > 2. * PAD).then_some(self.width - 2. * PAD)
     }
