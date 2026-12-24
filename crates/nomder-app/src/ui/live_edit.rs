@@ -162,7 +162,7 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
     // A single native Rune input still owns IME, glyph hit testing, caret and
     // selection. Paint/hit metadata belongs to its native layout, not a second
     // code-editor gutter whose separately measured rows drift on wrapped headings.
-    let field = text_input(&l.field, base)
+    let mut field = text_input(&l.field, base)
         .key("input")
         .label(
             if l.view
@@ -190,7 +190,12 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
         .spans(spans)
         .text_decorations(decorations)
         .without_field_menu()
+        // Rune's read-only property is inherited by native descendants.
+        // Do not mark the outer host read-only merely because a child cell
+        // is composing: that disables the very child's IME cancel/commit.
+        // The main accessor, focus and command guards enforce its ownership.
         .read_only(l.pending.is_some())
+        .on_focus_change(move |s: &mut State, focused, tx| s.live_main_focus(target, focused, tx))
         .on_edit_opt(move |s: &mut State| s.live_input(target))
         .on_input_change(move |s: &mut State, tx| s.live_changed(target, tx))
         .on_input_copy(move |s: &mut State, cut, tx| s.live_copy(target, cut, tx))
@@ -231,6 +236,14 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
             }
             false
         });
+    // Rune's selected-text drag path is disabled whenever a press handler is
+    // installed, even if it declines the event. Only intercept parent presses
+    // while the mounted native cell owns input (including its IME transaction).
+    // Other Live views retain the existing native selection/drag semantics.
+    if l.cell.is_some() {
+        field = field
+            .on_input_press(move |s: &mut State, press, tx| s.live_main_press(target, press, tx));
+    }
     let mut pane = col()
         .key("live-viewport")
         .grow(1.)
@@ -313,7 +326,61 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
                 )),
         );
     }
+    if l.pending_cell.is_some() {
+        pane = pane.child(
+            row()
+                .key("live-pending-cell")
+                .w_full()
+                .px(12.)
+                .gap(6.)
+                .items_center()
+                .child(text("Unapplied table cell. Your Markdown is unchanged."))
+                .child(super::controls::button(
+                    "live-cell-copy-pending",
+                    "Copy attempted cell text",
+                    s.dark,
+                    move |s, tx| s.copy_pending_cell(target, tx),
+                ))
+                .child(super::controls::button(
+                    "live-cell-discard",
+                    "Discard attempted cell edit",
+                    s.dark,
+                    move |s, tx| s.discard_pending_cell(target, tx),
+                )),
+        );
+    }
+    let field = super::live_tables::attach(s, k, target, base, field);
     let mut pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
+    if !l.view.tables.is_empty() {
+        pane = pane.child(
+            row()
+                .key("live-table-hint")
+                .w_full()
+                .h(24.)
+                .px(18.)
+                .gap(8.)
+                .items_center()
+                .child(
+                    text(if l.cell.is_some() {
+                        "Table cell · Tab / Shift+Tab · Esc"
+                    } else {
+                        "Table · Click a cell or press Enter on the table line"
+                    })
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+                )
+                .child(
+                    super::controls::button(
+                        "live-table-source-open",
+                        "Edit table Markdown",
+                        s.dark,
+                        |s, tx| s.open_in_source(tx),
+                    )
+                    .py(2.)
+                    .px(6.),
+                ),
+        );
+    }
     // A compact language/command cue outside the editable/clipboard bytes.
     // A single code object advertises its language even when the caret is
     // outside. In a multi-code document, the active object owns the cue.

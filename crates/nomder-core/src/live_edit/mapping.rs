@@ -66,6 +66,9 @@ impl Projection {
     }
 
     pub fn caret(&self, v: usize) -> Result<usize, Refusal> {
+        if self.touches_table(v, v) {
+            return Err(Refusal::Structural);
+        }
         // One existing empty body line is a real edit target, even when the
         // protected opener and terminator meet at its single visible caret.
         if let Some(code) = self.code_at(v).filter(|c| c.visible.is_empty()) {
@@ -88,6 +91,9 @@ impl Projection {
     }
 
     pub fn source_selection(&self, a: usize, b: usize) -> Result<(usize, usize), Refusal> {
+        if self.touches_table(a, b) {
+            return Err(Refusal::Structural);
+        }
         if a == b {
             let x = self.caret(a)?;
             return Ok((x, x));

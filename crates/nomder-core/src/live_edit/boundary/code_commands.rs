@@ -217,6 +217,7 @@ impl Projection {
         let want = candidate(raw, &edits)?;
         let next = self.reproject(&want)?;
         self.verify_code_regions(raw, &want, &next, &edits, Some(index))?;
+        self.verify_table_regions(raw, &want, &next, &edits, None)?;
         let mapped = (next.to_display(after.0), next.to_display(after.1));
         if next.source_selection(mapped.0, mapped.1).ok() != Some(after) {
             return Err(Refusal::Structural);

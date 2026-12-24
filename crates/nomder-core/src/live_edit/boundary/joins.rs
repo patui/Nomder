@@ -186,6 +186,7 @@ impl Projection {
             return Err(Refusal::Structural);
         }
         self.verify_code_regions(raw, &want, &next, &edits, None)?;
+        self.verify_table_regions(raw, &want, &next, &edits, None)?;
         self.verify_items(raw, &want, &next, &edits, &removed, &[], None)?;
         self.verify_roots(&want, &next, &edits, roots)?;
         let after = next.caret(visible.start)?;

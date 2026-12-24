@@ -61,7 +61,7 @@ fn eligible(s: &State) -> Option<&super::Document> {
         && edit.text.len() <= MAX_INTERACTIVE_SOURCE).then_some(d)
 }
 
-fn raw(source: &str, at: usize, key: Option<StreamSourceKey>) -> Option<RawTable> {
+pub(super) fn raw(source: &str, at: usize, key: Option<StreamSourceKey>) -> Option<RawTable> {
     let RawTableSource { header, delimiter, rows, alignment } = Markdown::source_table_at(
         source, at, crate::ui::preview::dialect(), RawTableLimits {
             bytes: table_edit::MAX_TABLE_BYTES,

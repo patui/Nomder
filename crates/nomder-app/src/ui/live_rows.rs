@@ -41,6 +41,7 @@ impl Ticket {
         if !l.current(d.editor())
             || l.field.is_composing()
             || l.pending.is_some()
+            || l.cell_guarded()
             || l.field.text != l.view.visible
         {
             return None;
@@ -116,7 +117,10 @@ pub(crate) struct RowState {
 }
 
 impl RowState {
-    fn invalidate(&mut self) {
+    pub(crate) fn content_width(&self) -> Option<f32> {
+        (self.width.is_finite() && self.width > 2. * PAD).then_some(self.width - 2. * PAD)
+    }
+    pub(crate) fn invalidate(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.ready = None;
         self.failed = None;

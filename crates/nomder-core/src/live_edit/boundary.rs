@@ -9,6 +9,8 @@ mod code_commands;
 mod indentation;
 mod joins;
 mod proof;
+mod table_commands;
+pub use table_commands::CellChange;
 
 #[derive(Debug)]
 pub(super) struct Splice {
@@ -163,6 +165,9 @@ impl Projection {
         command: StructuralEdit,
     ) -> Result<Option<StructuralChange>, Refusal> {
         let (a, b) = (selection.0.min(selection.1), selection.0.max(selection.1));
+        if self.touches_table(a, b) {
+            return Err(Refusal::Structural);
+        }
         if !valid_endpoint(&self.visible, a) || !valid_endpoint(&self.visible, b) {
             return Err(Refusal::Boundary);
         }
@@ -330,6 +335,7 @@ impl Projection {
             || now.items != self.items
             || now.code_blocks != self.code_blocks
             || now.roots != self.roots
+            || now.tables != self.tables
         {
             return Err(Refusal::Stale);
         }

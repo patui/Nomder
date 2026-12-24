@@ -6,6 +6,7 @@ mod conflict;
 mod continuous;
 mod editor;
 mod live_edit;
+mod live_tables;
 pub(crate) mod live_rows;
 mod files;
 mod formatting_toolbar;
