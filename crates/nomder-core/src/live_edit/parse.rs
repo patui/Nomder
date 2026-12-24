@@ -49,6 +49,8 @@ impl Projection {
         let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
         let mut tables = Vec::<super::TableObject>::new();
         let mut table_cells = 0usize;
+        let mut table_diagnostics=Vec::new();
+        let mut table_diagnostics_omitted=0usize;
         let mut depth = 0usize;
         let mut prev_end = 0;
         let mut tokens: Vec<Token<'_>> = vec![];
@@ -71,18 +73,22 @@ impl Projection {
                     other => RootKind::Other(super::structures::classify(other)),
                 };
                 let mut supported = false;
-                let table = if matches!(row_mode, super::RowMode::Native)
-                    && tables.len() < super::MAX_TABLE_OBJECTS
-                {
-                    table_resolver
-                        .and_then(|resolve| super::table::certified(source, &tokens, resolve))
-                        .filter(|t| {
-                            t.cell_count()
-                                <= super::MAX_TABLE_NATIVE_CELLS.saturating_sub(table_cells)
+                use super::{TableDiagnostic,TableProjectionReason as Why,MAX_TABLE_DIAGNOSTICS};
+                let mut table=None;
+                if let Event::Start(Tag::Table(align))=&tokens[0].0 {
+                    let result=if !matches!(row_mode,super::RowMode::Native){Err(Why::Verbatim)}
+                    else if tables.len()>=super::MAX_TABLE_OBJECTS{Err(Why::Limits)}
+                    else if let Some(resolve)=table_resolver{
+                        super::table::certified(source,&tokens,resolve).and_then(|t|{
+                            if t.cell_count()<=super::MAX_TABLE_NATIVE_CELLS.saturating_sub(table_cells){Ok(t)}else{Err(Why::Limits)}
                         })
-                } else {
-                    None
-                };
+                    }else{Err(Why::NoResolver)};
+                    let reason=match result{Ok(t)=>{table=Some(t);Why::Native},Err(e)=>e};
+                    let rows=tokens.iter().filter(|(e,_)|matches!(e,Event::Start(Tag::TableHead|Tag::TableRow))).count();
+                    if table_diagnostics.len()<MAX_TABLE_DIAGNOSTICS{
+                        table_diagnostics.push(TableDiagnostic{offset:source_range.start,bytes:source_range.len(),rows,columns:align.len(),reason});
+                    }else{table_diagnostics_omitted+=1;}
+                }
                 if let Some(t) = table {
                     supported = true;
                     table_cells += t.cell_count();
@@ -138,6 +144,8 @@ impl Projection {
             row_mode,
             table_resolver,
             tables: vec![],
+            table_diagnostics,
+            table_diagnostics_omitted,
             roots,
             items,
             lines: vec![],

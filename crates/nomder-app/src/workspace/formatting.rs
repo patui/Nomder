@@ -40,7 +40,14 @@ impl State {
 
     fn format_surface(&self) -> bool {
         self.active_doc().is_some_and(|d| d.editable() && d.mode.editor() && d.mapped_live_selection() && !d.live_code_selection())
-            && !self.settings.is_open()
+            && self.format_modal_context()
+    }
+    pub(crate) fn live_cell_format_context(&self) -> bool {
+        self.active_doc().is_some_and(|d|d.editable() && d.mode==Mode::Live && d.live.as_ref().is_some_and(|l|l.cell.is_some()))
+            && self.format_modal_context() && self.insertion_dialog().is_none()
+    }
+    fn format_modal_context(&self) -> bool {
+        !self.settings.is_open()
             && !self.history.workbench.open()
             && !self.file_picker_is_open()
             && self.pending_close.is_none()
@@ -192,7 +199,7 @@ impl State {
     }
 }
 
-fn word_inside(source: &str, at: usize) -> Option<[usize; 2]> {
+pub(crate) fn word_inside(source: &str, at: usize) -> Option<[usize; 2]> {
     if !source.is_char_boundary(at) { return None; }
     let lo = source.ceil_char_boundary(at.saturating_sub(1024));
     let hi = source.floor_char_boundary(at.saturating_add(1024).min(source.len()));

@@ -262,7 +262,7 @@ impl State {
     }
 
     pub(crate) fn save(&mut self, tx: &mut Tx, copy: bool) {
-        if self.active_doc().is_some_and(super::Document::live_cell_guarded){self.status="Resolve the current table cell before saving.".into();return;}
+        if self.active_doc().is_some_and(super::Document::live_cell_guarded){self.log_table_save_guard();self.status="Resolve the current table cell before saving.".into();return;}
         self.menu = false;
         let Some(d) = self.active_doc() else { return };
         let id = d.id;

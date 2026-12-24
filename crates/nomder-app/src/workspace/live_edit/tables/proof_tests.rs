@@ -159,7 +159,6 @@ fn exact_table_shape_or_raw_fallback() {
     for raw in [
         "| A | B |\n| --- | --- |\n| C |",
         "| A | B |\n| --- | --- |\n| C | D | E |",
-        "| A | B |\n| --- | --- |\n| **C** | D |",
         "| A | B |\n| --- | --- |\n| c\\|d | E |",
         "| A | B |\n| --- | --- |\n| &amp; | E |",
         "  | A | B |\n  | --- | --- |\n  | C | D |",
@@ -168,6 +167,26 @@ fn exact_table_shape_or_raw_fallback() {
         assert!(x.tables.is_empty(), "{raw:?}");
         assert!(x.visible.contains('|'));
     }
+    // W3b2b now proves direct rich inline cells rather than falling back
+    // wholesale. This former W3b1 negative must still preserve original
+    // source markers and precise UTF-8 coordinates, not just produce a grid.
+    let raw = "| A | B |\n| --- | --- |\n| **C** | D |";
+    let x = p(raw);
+    assert_eq!(x.tables.len(), 1);
+    assert!(!x.visible.contains('|'));
+    let lens = x.cell_lens(cell(&x, 0, Row::Body(0), 0)).unwrap();
+    assert_eq!(lens.visible(), "C");
+    assert!(lens.runs().iter().any(|r| r.style == nomder_core::live_edit::Style::Strong && r.range == (0..1)));
+    let at = raw.find("**C**").unwrap();
+    assert_eq!(x.cell_selection(raw, &lens, (0, 1)), Ok((at + 2, at + 3)));
+    assert_eq!(x.cell_selection(raw, &lens, (1, 0)), Ok((at + 3, at + 2)));
+    let ch = x.plan_cell(raw, &lens, (1, 1), "CX", (2, 2)).unwrap().unwrap();
+    assert_eq!(ch.candidate, raw.replace("**C**", "**CX**"));
+    assert_eq!(ch.source_after, (at + 4, at + 4));
+    let back = ch.next.plan_cell(&ch.candidate, &ch.lens, (2, 1), "C", (1, 1)).unwrap().unwrap();
+    assert_eq!(back.candidate, raw);
+    assert_eq!(back.source_after, (at + 3, at + 3));
+
     for raw in [
         "A | B\n--- | :---:\r\n中文 | C\n",
         "| A | B |\n| --- | --- |",
@@ -332,6 +351,8 @@ fn native_nested_cell_scalar_focus_ime_and_canonical_undo() {
             .any(|e| e.key.as_deref() == Some(k.as_str()))
     );
     rt.click(&k);
+    settle(&mut rt);
+    key(&mut rt, Key::End);
     settle(&mut rt);
     let d = rt.state.active_doc().unwrap();
     let c = d.live.as_ref().unwrap().cell.as_ref().unwrap();
@@ -555,17 +576,26 @@ fn regular_grid_corpus_every_cell_roundtrip_preserves_physical_source() {
                                     (lens.window.start + 3, lens.window.start + payload.len())
                                 );
                                 assert_eq!(ch.next.visible, view.visible);
+                                // A selected suffix cannot authorize replacing
+                                // the complete cell, including its unselected prefix.
+                                assert!(matches!(
+                                    ch.next.plan_cell(&ch.candidate,&ch.lens,ch.local_after,old,(old.len(),0)),
+                                    Err(Refusal::Structural)
+                                ), "unselected prefix must stay intact {addr:?}");
+                                assert_eq!(ch.next.cell_selection(&ch.candidate,&ch.lens,ch.local_after).unwrap(),ch.source_after);
                                 let restore = ch
                                     .next
                                     .plan_cell(
                                         &ch.candidate,
                                         &ch.lens,
-                                        ch.local_after,
+                                        (payload.len(), 0),
                                         old,
                                         (old.len(), 0),
                                     )
                                     .unwrap()
                                     .unwrap();
+                                assert_eq!(restore.source_before,(ch.lens.window.end,ch.lens.window.start));
+                                assert_eq!(restore.local_after,(old.len(),0));
                                 assert_eq!(restore.candidate, raw, "roundtrip {addr:?}");
                                 assert_eq!(
                                     restore.source_after,
@@ -581,6 +611,7 @@ fn regular_grid_corpus_every_cell_roundtrip_preserves_physical_source() {
     }
     assert_eq!(tables, 288);
     assert_eq!(cells, 2160);
+    println!("exact negative out-of-selection refusals=2160; legal full-selection exact roundtrips=2160");
 }
 
 #[test]
@@ -645,6 +676,8 @@ fn child_ime_pointer_handoff_uses_native_outer_hit_and_retires_source_tickets() 
     let after = l.view.visible.find("After").unwrap();
     let previous = rt.text_line("input", after).unwrap().rect;
     rt.click(&super::cell_key(first));
+    settle(&mut rt);
+    key(&mut rt, Key::End);
     settle(&mut rt);
     let d = rt.state.active_doc().unwrap();
     let stale_cell = super::CellTarget::bind(d).unwrap();
@@ -779,4 +812,57 @@ fn pending_cell_stale_source_snapshot_is_read_only_and_discard_adopts_over_limit
     assert!(d.live.is_none());
     assert_eq!(d.editor().text, newer);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+}
+
+
+#[test]
+fn native_first_inactive_cell_press_uses_presented_hit() {
+    let f=Fixture::new();
+    let raw="| A | B |\r\n| --- | --- |\r\n| AlphaBeta | AlphaBeta |\r\n";
+    let path=f.file("Table.md",raw);
+    let mut rt=runtime(std::slice::from_ref(&path));
+    rt.click("mode-live");settle(&mut rt);
+    let addr=cell(&rt.state.active_doc().unwrap().live.as_ref().unwrap().view,0,Row::Body(0),1);
+    let key=super::cell_text_key(addr);
+    let rect=rt.elements().iter().find(|x|x.key.as_deref()==Some(key.as_str())).expect("static child text").rect;
+    let mut hit=None;
+    for dx in 2..(rect[2].min(160.) as usize){
+        let x=rect[0]+dx as f32;let y=rect[1]+rect[3]*0.5;
+        if let Some(at)=rt.text_offset_at(&key,x,y).filter(|&a|0<a&&a<9){
+            hit=Some((x,y,at));break;
+        }
+    }
+    let (x,y,at)=hit.expect("actual presented interior glyph hit");
+    let before=rt.state.active_doc().unwrap().live.as_ref().unwrap().view.cell_lens(addr).unwrap().window.start;
+    rt.pointer_down(x,y);rt.pointer_up(x,y);settle(&mut rt);
+    let active=rt.state.active_doc().unwrap().live.as_ref().unwrap().cell.as_ref().unwrap();
+    assert_eq!(active.lens.address,addr);
+    assert!(active.field.focused);
+    assert_eq!((active.field.anchor,active.field.focus),(at,at));
+    rt.paste("Q");settle(&mut rt);
+    let mut want=raw.to_owned();want.insert_str(before+at,"Q");
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,want);
+    cmd(&mut rt,'z',false);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
+    cmd(&mut rt,'z',true);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,want);
+}
+#[test]
+fn native_rich_format_preserves_actual_cell_owner() {
+    let f=Fixture::new();
+    let raw="| Head | Peer |\r\n| --- | --- |\r\n| word | word |\r\n";
+    let path=f.file("Table.md",raw);
+    let mut rt=runtime(std::slice::from_ref(&path));rt.click("mode-live");settle(&mut rt);
+    let addr=cell(&rt.state.active_doc().unwrap().live.as_ref().unwrap().view,0,Row::Body(0),0);
+    rt.click(&super::cell_key(addr));settle(&mut rt);
+    cmd(&mut rt,'a',false);
+    let c=rt.state.active_doc().unwrap().live.as_ref().unwrap().cell.as_ref().unwrap();
+    assert_eq!(c.field.range(),(0,4));
+    rt.click("format-bold");settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();let c=d.live.as_ref().unwrap().cell.as_ref().unwrap();
+    assert_eq!(d.editor().text,raw.replace("| word | word |","| **word** | word |"));
+    assert_eq!(c.field.text,"word");assert_eq!(c.lens.address,addr);assert!(c.field.focused);
+    assert!(c.lens.runs().iter().any(|r|r.style==nomder_core::live_edit::Style::Strong));
+    cmd(&mut rt,'z',false);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
 }

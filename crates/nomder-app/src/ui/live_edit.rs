@@ -1,7 +1,7 @@
 //! Native Live Edit viewport. This is the only editable view of projected bytes;
 //! its handlers cannot save them as Markdown.
 use crate::workspace::{State, live_edit::InputTarget};
-use nomder_core::live_edit::{RawKind, Style};
+use nomder_core::live_edit::{RawKind, Run, Style};
 use rune::{
     Autocapitalize, Color, DecorationLine, El, Span, TextDecoration, TextStyle, TextSubstitutions,
     col, row, text, text_input, tok::Family,
@@ -80,25 +80,10 @@ fn source_label(kind: RawKind) -> &'static str {
     }
 }
 
-pub(super) fn pane(
-    s: &State,
-    k: &Kit,
-    paper: Color,
-    #[allow(unused_variables)] overlays: &mut Vec<El>,
-) -> El {
-    let d = s.active_doc().expect("active document");
-    let id = d.id;
-    let Some(l) = d.live.as_ref() else {
-        return text("Preparing Live Edit…");
-    };
-    let target = InputTarget::bind(d).expect("mounted Live Edit");
-    let prefs = s.appearance.current();
-    let size = 15. * f32::from(prefs.preview_percent) / 100.;
-    let base = TextStyle::new(size, 400.)
-        .family(super::typography::font(&prefs.preview_family, Family::Sans));
+pub(super) fn inline_paint(k:&Kit,size:f32,runs:&[Run])->(Vec<Span>,Vec<TextDecoration>){
     let mut spans = Vec::new();
     let mut decorations = Vec::new();
-    for run in &l.view.runs {
+    for run in runs {
         let span = Span::new(run.range.start, run.range.end);
         match run.style {
             Style::Heading(n) => spans.push(
@@ -128,6 +113,26 @@ pub(super) fn pane(
             )),
         }
     }
+    (spans,decorations)
+}
+
+pub(super) fn pane(
+    s: &State,
+    k: &Kit,
+    paper: Color,
+    #[allow(unused_variables)] overlays: &mut Vec<El>,
+) -> El {
+    let d = s.active_doc().expect("active document");
+    let id = d.id;
+    let Some(l) = d.live.as_ref() else {
+        return text("Preparing Live Edit…");
+    };
+    let target = InputTarget::bind(d).expect("mounted Live Edit");
+    let prefs = s.appearance.current();
+    let size = 15. * f32::from(prefs.preview_percent) / 100.;
+    let base = TextStyle::new(size, 400.)
+        .family(super::typography::font(&prefs.preview_family, Family::Sans));
+    let (mut spans,mut decorations)=inline_paint(k,size,&l.view.runs);
     // Reuse the existing Rune lexer as presentation only. The body certificate
     // and native layout own every position; token colors never grant edits or
     // alter text/shaping. Upstream caches a bounded 128 KiB colored prefix.
@@ -371,7 +376,9 @@ pub(super) fn pane(
             .gap(8.)
             .items_center()
             .child(
-                text(if l.cell.is_some() {
+                text(if l.cell.as_ref().is_some_and(|c|c.lens.is_verbatim()) {
+                    "Read-only Markdown selection · Open in Source"
+                } else if l.cell.is_some() {
                     "Cell · Tab · Esc"
                 } else {
                     "Table · Click a cell or press Enter on the table line"

@@ -236,7 +236,7 @@ def ime_reflowed_parent_click(binary,run):
             current=sel[1]
         caret=until(lambda:call("field",ui).get("caret"),"actual native After caret missing")
         before=grid(ui,start,2,2)["table"]
-        activate(ui,start,1,0,"Same");event(ui,type="ime",preedit=payload,cursor=[len(payload.encode())]*2)
+        activate(ui,start,1,0,"Same");cell_end(ui,start,1,0,"Same");event(ui,type="ime",preedit=payload,cursor=[len(payload.encode())]*2)
         cell(ui,start,1,0,"Same"+payload);call("idle",ui)
         during=grid(ui,start,2,2)["table"]
         delta=(during[1]+during[3])-(before[1]+before[3])
@@ -322,6 +322,7 @@ def scroll_and_focus(binary,run):
         g=grid(ui,start,2,2);activate(ui,start,1,1,"Same")
         fields=[n for n in ui.tree() if (n.get("key") or "").startswith(f"live-table-cell-{start}-") and n.get("key").endswith("-input")]
         assert len(fields)==1 and fields[0].get("focused"),fields
+        cell_end(ui,start,1,1,"Same")
         event(ui,type="type",text="X");cell(ui,start,1,1,"SameX");call("save",ui,p,expected)
         key(ui,"Tab");until(lambda:call("field",ui).get("focused"),"Tab past the real final cell lost main focus")
         selected_key=node(ui,ik(start,1,1))
@@ -368,7 +369,7 @@ def mixed_geometry(binary,run,dark):
             assert narrow["table"][2]<wide["table"][2] and narrow["table"][3]>wide["table"][3],(wide,narrow)
         else:narrow=None
         # Real grid after code, tasks after table. Cell edit changes row layout.
-        activate(ui,start,1,1,"Same");event(ui,type="type",text="X");cell(ui,start,1,1,"SameX")
+        activate(ui,start,1,1,"Same");cell_end(ui,start,1,1,"Same");event(ui,type="type",text="X");cell(ui,start,1,1,"SameX")
         changed=raw.replace("| Same |"+EOL,"| SameX |"+EOL,1);grid(ui,start,2,2);call("save",ui,p,changed)
         key(ui,"Escape");call("display",ui,shown)
         # Native outer caret navigation via actual focused field; do not tap
