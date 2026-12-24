@@ -2718,9 +2718,10 @@ fn wheel_scrolled_windowed_preview_keeps_the_reading_anchor_across_mode_switches
 }
 
 #[test]
-fn standalone_image_viewer_covers_the_preview_with_an_opaque_backdrop() {
-    // Regression: the viewer used to be transparent, so an animated image in the preview kept
-    // showing (and animating on its own clock) behind the viewer copy, which looked like flicker.
+fn standalone_image_viewer_dims_the_preview_with_a_translucent_backdrop() {
+    // The viewer backdrop is a translucent dark scrim: it covers the whole window and dims the
+    // Markdown preview without hiding it completely. Preview animations pause while the viewer
+    // is open, so showing the preview faintly behind the scrim does not flicker.
     let f = Fixture::new();
     fs::write(f.0.join("anim.gif"), include_bytes!("animated_fixtures/anim.gif")).unwrap();
     let a = f.0.join("anim.md");
@@ -2774,6 +2775,15 @@ fn standalone_image_viewer_covers_the_preview_with_an_opaque_backdrop() {
         "backdrop covers the whole window: {:?} vs {width}x{height}",
         backdrop.rect
     );
-    assert!(backdrop.opacity >= 0.999, "backdrop is fully opaque, opacity {}", backdrop.opacity);
-    assert!(backdrop.fill.a >= 0.999, "backdrop fill is opaque, alpha {}", backdrop.fill.a);
+    assert!(backdrop.opacity >= 0.999, "backdrop element opacity {}", backdrop.opacity);
+    assert!(
+        (0.65..=0.75).contains(&backdrop.fill.a),
+        "backdrop is a translucent scrim (alpha 0.65-0.75), alpha {}",
+        backdrop.fill.a
+    );
+    assert!(
+        backdrop.fill.r < 0.01 && backdrop.fill.g < 0.01 && backdrop.fill.b < 0.01,
+        "scrim is dark so it dims light and dark themes alike: {:?}",
+        backdrop.fill
+    );
 }
