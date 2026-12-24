@@ -162,6 +162,7 @@ fn nav_button(k: &Kit, key: &str, label: &str, icon: &'static rune::Icon, delta:
 }
 
 pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<El>) {
+    crate::animated_images::sync_viewer_open(s.viewing_image.is_some());
     if let Some(view) = &s.viewing_image {
         let ready = view.image.as_ref().is_some_and(Image::is_ready);
         let picture = if ready {
@@ -230,16 +231,16 @@ pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<
                     1,
                 ));
         }
-        // Rune's preview root and backdrop are unfilled, so without an opaque layer the
-        // Markdown preview stays visible underneath. For animated images the preview copy and
-        // the viewer copy run on independent clocks, which looked like continuous flicker.
+        // Rune's preview root and backdrop are unfilled. A translucent dark scrim dims the
+        // Markdown preview underneath in both themes while keeping it faintly visible. Preview
+        // animations are paused while the viewer is open, so the visible preview cannot flicker.
         overlays.push(
             el()
                 .key("image-viewer-backdrop")
                 .absolute(0., 0.)
                 .w(window[0])
                 .h(window[1])
-                .fill(super::theme::Palette::new(s.dark).reading)
+                .fill(Color::srgb_u8(0, 0, 0).alpha(0.70))
                 .child(preview.build(&s.image_zoom, k, window, false)),
         );
     }
