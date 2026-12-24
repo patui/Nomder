@@ -314,7 +314,6 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 pub(crate) fn run() {
-    crate::diagnostics::init();
     crate::app_log::init();
     crate::app_log::app_log!(crate::app_log::Level::Info, "app", "startup",
         "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")),

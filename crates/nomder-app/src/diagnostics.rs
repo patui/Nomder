@@ -1,25 +1,19 @@
-//! A local typed diagnostics log. Rune supplies the logging facade; this sink accepts
-//! Nomder image and workspace events. It never renders arbitrary message arguments.
+//! Typed image and workspace diagnostics (#62). Events go to the structured
+//! application log (`app_log`, `nomder-app.log`) instead of a separate
+//! `nomder-images-*.log` file. Records carry only fixed event names and typed
+//! numbers, never URLs, paths or document content.
+//!
+//! Filter image loading records by `"target":"image"` and workspace records
+//! by `"target":"workspace"`; `"module":"image"` is kept as a field so
+//! older grep habits still work. `request` correlates one request's events.
 use std::{
     cell::Cell,
-    fs,
-    io::{self, Write},
-    path::{Path, PathBuf},
-    sync::{
-        OnceLock,
-        atomic::{AtomicU64, Ordering},
-        mpsc::{SyncSender, sync_channel},
-    },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Instant,
 };
-const TARGET: &str = "nomder::image-diagnostics";
-const CAP: usize = 512 * 1024;
-const KEEP: usize = 5;
-static SINK: OnceLock<Sink> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     static IMAGE: Cell<Option<Trace>> = const { Cell::new(None) };
-    static PACKET: Cell<Option<Record>> = const { Cell::new(None) };
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Event {
@@ -62,6 +56,75 @@ pub(crate) enum Event {
     WorkspaceSaved,
     WorkspaceSaveFailed,
 }
+impl Event {
+    /// Fixed log event name: the variant name, as written by the former
+    /// per-run image log, so existing notes about event names stay valid.
+    fn name(self) -> &'static str {
+        match self {
+            Event::Started => "Started",
+            Event::LookupReady => "LookupReady",
+            Event::DiskFresh => "DiskFresh",
+            Event::DiskOfflineStale => "DiskOfflineStale",
+            Event::StaleFirst => "StaleFirst",
+            Event::BlockingPolicy => "BlockingPolicy",
+            Event::BlockingAttachment => "BlockingAttachment",
+            Event::BlockingExpired => "BlockingExpired",
+            Event::DiskMiss => "DiskMiss",
+            Event::OfflineUnavailable => "OfflineUnavailable",
+            Event::CacheDisabled => "CacheDisabled",
+            Event::CacheKeyUnavailable => "CacheKeyUnavailable",
+            Event::CacheInvalidOrUnavailable => "CacheInvalidOrUnavailable",
+            Event::DiskStored => "DiskStored",
+            Event::DiskStoreFailed => "DiskStoreFailed",
+            Event::HttpRoute => "HttpRoute",
+            Event::HttpRouteElapsed => "HttpRouteElapsed",
+            Event::HttpImage => "HttpImage",
+            Event::HttpHeadersElapsed => "HttpHeadersElapsed",
+            Event::HttpRedirected => "HttpRedirected",
+            Event::HttpTimeout => "HttpTimeout",
+            Event::HttpFailed => "HttpFailed",
+            Event::BodyReady => "BodyReady",
+            Event::NotModified => "NotModified",
+            Event::NewBody => "NewBody",
+            Event::NotPersistable => "NotPersistable",
+            Event::DecodeReady => "DecodeReady",
+            Event::DecodeFailed => "DecodeFailed",
+            Event::TextureReady => "TextureReady",
+            Event::UpdateDecodeReady => "UpdateDecodeReady",
+            Event::UpdateTextureReady => "UpdateTextureReady",
+            Event::UpdateDecodeFailed => "UpdateDecodeFailed",
+            Event::ImageUnwanted => "ImageUnwanted",
+            Event::ValidationQueueFull => "ValidationQueueFull",
+            Event::WorkspaceLoaded => "WorkspaceLoaded",
+            Event::WorkspaceReadFailed => "WorkspaceReadFailed",
+            Event::WorkspaceSaved => "WorkspaceSaved",
+            Event::WorkspaceSaveFailed => "WorkspaceSaveFailed",
+        }
+    }
+    fn workspace(self) -> bool {
+        matches!(
+            self,
+            Event::WorkspaceLoaded
+                | Event::WorkspaceReadFailed
+                | Event::WorkspaceSaved
+                | Event::WorkspaceSaveFailed
+        )
+    }
+    /// Failures are logged at WARN so they stand out in the shared log.
+    fn level(self) -> crate::app_log::Level {
+        use crate::app_log::Level;
+        match self {
+            Event::DiskStoreFailed
+            | Event::HttpTimeout
+            | Event::HttpFailed
+            | Event::DecodeFailed
+            | Event::UpdateDecodeFailed
+            | Event::WorkspaceReadFailed
+            | Event::WorkspaceSaveFailed => Level::Warn,
+            _ => Level::Info,
+        }
+    }
+}
 #[derive(Clone, Copy)]
 pub(crate) struct Trace {
     id: u64,
@@ -77,20 +140,23 @@ impl Default for Trace {
 }
 impl Trace {
     pub(crate) fn emit(self, event: Event, value: u64) {
-        if SINK.get().is_none() {
-            return;
-        }
-        let r = Record {
-            id: self.id,
-            elapsed_ms: millis(self.began),
-            event,
-            value,
+        use crate::app_log::Value as V;
+        let module = if event.workspace() {
+            "workspace"
+        } else {
+            "image"
         };
-        PACKET.with(|slot| {
-            slot.set(Some(r));
-            rune_log::info!(target: TARGET, "image-event");
-            slot.set(None);
-        });
+        crate::app_log::log(
+            event.level(),
+            module,
+            event.name(),
+            &[
+                ("module", V::Code(module)),
+                ("request", V::Count(self.id)),
+                ("elapsed_ms", V::Count(millis(self.began))),
+                ("value", V::Count(value)),
+            ],
+        );
     }
     pub(crate) fn around<T>(self, f: impl FnOnce() -> T) -> T {
         struct Reset(Option<Trace>);
@@ -113,189 +179,86 @@ pub(crate) fn current(event: Event, value: u64) {
 pub(crate) fn millis(start: Instant) -> u64 {
     start.elapsed().as_millis().min(u64::MAX as u128) as u64
 }
-#[derive(Clone, Copy)]
-struct Record {
-    id: u64,
-    elapsed_ms: u64,
-    event: Event,
-    value: u64,
-}
-struct Sink {
-    tx: SyncSender<Record>,
-    folder: PathBuf,
-}
-impl rune_log::Log for Sink {
-    fn enabled(&self, meta: &rune_log::Metadata<'_>) -> bool {
-        meta.target() == TARGET
-    }
-    fn log(&self, record: &rune_log::Record<'_>) {
-        if record.target() == TARGET {
-            PACKET.with(|slot| {
-                if let Some(event) = slot.take() {
-                    let _ = self.tx.try_send(event);
-                }
-            });
-        }
-    }
-    fn flush(&self) {}
-}
-pub(crate) fn folder() -> Option<PathBuf> {
-    SINK.get().map(|s| s.folder.clone())
-}
-pub(crate) fn init() {
-    let Some(state) = nomder_core::recent::state_dir() else {
-        return;
-    };
-    let folder = state.join("logs");
-    let (tx, rx) = sync_channel(512);
-    let path = folder.clone();
-    if std::thread::Builder::new()
-        .name("nomder-image-log".into())
-        .spawn(move || {
-            if let Ok(file) = open_run(&path) {
-                let mut writer = Bounded { file, written: 0 };
-                while let Ok(record) = rx.recv() {
-                    if writer.write(record).is_err() {
-                        break;
-                    }
-                }
-            }
-        })
-        .is_err()
-    {
-        return;
-    }
-    if SINK.set(Sink { tx, folder }).is_ok() {
-        if let Some(sink) = SINK.get() {
-            if rune_log::set_logger(sink).is_ok() {
-                rune_log::set_max_level(rune_log::LevelFilter::Info);
-            }
-        }
-    }
-}
-fn open_run(dir: &Path) -> io::Result<fs::File> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(dir)?;
-    if !fs::symlink_metadata(dir)?.is_dir() {
-        return Err(io::ErrorKind::InvalidInput.into());
-    }
-    let suffix = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let name = format!("nomder-images-{suffix:020}-{}.log", std::process::id());
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let file = options.open(dir.join(&name))?;
-    let mut runs: Vec<_> = fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|s| s.strip_prefix("nomder-images-"))
-                .and_then(|s| s.strip_suffix(".log"))
-                .and_then(|s| s.split_once('-'))
-                .is_some_and(|(n, p)| {
-                    !n.is_empty()
-                        && !p.is_empty()
-                        && n.bytes().all(|b| b.is_ascii_digit())
-                        && p.bytes().all(|b| b.is_ascii_digit())
-                })
-                && e.file_type().is_ok_and(|m| m.is_file())
-        })
-        .collect();
-    runs.sort_by_key(|e| e.file_name());
-    let excess = runs.len().saturating_sub(KEEP);
-    for e in runs.into_iter().take(excess) {
-        let _ = fs::remove_file(e.path());
-    }
-    Ok(file)
-}
-struct Bounded<W> {
-    file: W,
-    written: usize,
-}
-impl<W: Write> Bounded<W> {
-    fn write(&mut self, r: Record) -> io::Result<()> {
-        if self.written >= CAP {
-            return Ok(());
-        }
-        let line = format!(
-            "v={} build={} platform={}/{} level=INFO module={} request={} elapsed_ms={} event={:?} value={}\n",
-            env!("CARGO_PKG_VERSION"),
-            crate::app_log::BUILD_VERSION,
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            match r.event{Event::WorkspaceLoaded|Event::WorkspaceReadFailed|Event::WorkspaceSaved|Event::WorkspaceSaveFailed=>"workspace",_=>"image"},
-            r.id,
-            r.elapsed_ms,
-            r.event,
-            r.value
-        );
-        if self.written + line.len() > CAP {
-            self.written = CAP;
-            return Ok(());
-        }
-        self.file.write_all(line.as_bytes())?;
-        self.written += line.len();
-        Ok(())
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn payload_only_fixed_schema_and_size_is_bounded() {
-        let mut writer = Bounded {
-            file: Vec::new(),
-            written: 0,
-        };
-        for _ in 0..8000 {
-            writer
-                .write(Record {
-                    id: 1,
-                    elapsed_ms: 2,
-                    event: Event::HttpRoute,
-                    value: 302,
-                })
-                .unwrap();
-        }
-        let s = std::str::from_utf8(&writer.file).unwrap();
-        assert!(s.contains("request=1 elapsed_ms=2 event=HttpRoute value=302"));
-        assert!(writer.file.len() <= CAP);
-        assert!(!s.contains("http://") && !s.contains("https://") && !s.contains("authorization"));
+    fn records_for(request: u64) -> Vec<String> {
+        let needle = format!("\"request\":{request},");
+        crate::app_log::captured()
+            .into_iter()
+            .filter(|l| l.contains(&needle) && l.contains("\"module\":"))
+            .collect()
     }
     #[test]
-    fn retention_only_removes_our_old_runs() {
+    fn image_events_are_structured_app_log_records_without_content() {
+        let trace = Trace::default();
+        trace.emit(Event::HttpRoute, 302);
+        trace.emit(Event::DecodeFailed, 0);
+        let recs = records_for(trace.id);
+        assert_eq!(recs.len(), 2, "{recs:?}");
+        let v = rune_json::parse(recs[0].trim()).unwrap();
+        let root = v.root();
+        assert_eq!(root.get("target").unwrap().as_str(), Some("image"));
+        assert_eq!(root.get("event").unwrap().as_str(), Some("HttpRoute"));
+        assert_eq!(root.get("level").unwrap().as_str(), Some("INFO"));
+        let fields = root.get("fields").unwrap();
+        assert_eq!(fields.get("module").unwrap().as_str(), Some("image"));
+        assert_eq!(fields.get("request").unwrap().as_u64(), Some(trace.id));
+        assert_eq!(fields.get("value").unwrap().as_u64(), Some(302));
+        assert!(fields.get("elapsed_ms").is_some());
+        let v = rune_json::parse(recs[1].trim()).unwrap();
+        assert_eq!(v.root().get("level").unwrap().as_str(), Some("WARN"));
+        assert_eq!(v.root().get("event").unwrap().as_str(), Some("DecodeFailed"));
+        for line in &recs {
+            assert!(
+                !line.contains("http://")
+                    && !line.contains("https://")
+                    && !line.contains("authorization")
+            );
+        }
+    }
+    #[test]
+    fn workspace_events_use_workspace_target_and_current_trace_correlates() {
+        let trace = Trace::default();
+        trace.emit(Event::WorkspaceSaved, 3);
+        trace.around(|| current(Event::DiskFresh, 7));
+        current(Event::DiskFresh, 9); // outside any trace: not recorded
+        let recs = records_for(trace.id);
+        assert_eq!(recs.len(), 2, "{recs:?}");
+        assert!(
+            recs[0].contains("\"target\":\"workspace\"")
+                && recs[0].contains("\"module\":\"workspace\"")
+        );
+        assert!(recs[1].contains("\"event\":\"DiskFresh\"") && recs[1].contains("\"value\":7"));
+    }
+    #[test]
+    fn event_names_are_distinct_variant_names() {
+        let mut names: Vec<_> = [
+            Event::Started,
+            Event::HttpRoute,
+            Event::WorkspaceSaveFailed,
+            Event::ImageUnwanted,
+        ]
+        .iter()
+        .map(|e| e.name())
+        .collect();
+        assert_eq!(names, ["Started", "HttpRoute", "WorkspaceSaveFailed", "ImageUnwanted"]);
+        names.dedup();
+        assert_eq!(names.len(), 4);
+    }
+    #[test]
+    fn emitting_creates_no_separate_image_log_file() {
         let f = crate::menu_tests::Fixture::new();
         let dir = f.0.join("logs");
-        fs::create_dir(&dir).unwrap();
-        let note = dir.join("nomder-images-user-note.log");
-        fs::write(&note, "keep").unwrap();
-        for _ in 0..(KEEP + 3) {
-            drop(open_run(&dir).unwrap());
-        }
-        assert_eq!(fs::read_dir(dir).unwrap().count(), KEEP + 1);
-        assert_eq!(fs::read_to_string(note).unwrap(), "keep");
-    }
-    #[test]
-    fn bad_directory_is_contained() {
-        let f = crate::menu_tests::Fixture::new();
-        let not_dir = f.file("not-a-directory", "x");
-        assert!(open_run(&not_dir).is_err());
-        assert_eq!(fs::read_to_string(not_dir).unwrap(), "x");
+        std::fs::create_dir(&dir).unwrap();
+        let legacy = dir.join("nomder-images-1-1.log");
+        std::fs::write(&legacy, "legacy").unwrap();
+        Trace::default().emit(Event::Started, 0);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["nomder-images-1-1.log".to_owned()]);
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "legacy");
     }
 }

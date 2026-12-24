@@ -140,7 +140,7 @@ pub(super) fn choose_style(s: &mut State, style: Style) {
     }
 }
 pub(super) fn diagnostics(s: &mut State, tx: &mut Tx) {
-    if crate::diagnostics::folder().is_none_or(|dir| tx.open_path(dir).is_err()) {
+    if crate::app_log::dir().is_none_or(|dir| !dir.is_dir() || tx.open_path(dir).is_err()) {
         s.status = "Diagnostics folder unavailable.".into();
     }
 }
