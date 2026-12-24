@@ -6,7 +6,42 @@ use rune::{
 };
 
 pub(super) fn banner(s: &State, width: f32) -> Option<El> {
-    if s.pending_close.is_some() || !s.active_doc().is_some_and(|doc| doc.has_disk_conflict()) {
+    let d = s.active_doc()?;
+    if s.pending_close.is_some() {
+        return None;
+    }
+    // The first IME preedit is not a dirty canonical document. Surface an
+    // external replacement without moving focus or presenting destructive
+    // actions while this transient edit is still owned by the native field.
+    if d.disk_changed && d.mode == crate::workspace::Mode::Live && d.live_guarded() {
+        let composing = d.live.as_ref().is_some_and(|l| l.field.is_composing());
+        let note = if composing && (!s.autosave || s.drafts.is_none()) {
+            "File changed on disk. Local recovery is unavailable. Finish composing to copy your input, or cancel to load the newer file."
+        } else if composing && d.dirty() {
+            "File changed on disk. Finish composing to keep your local input, or cancel composition to review your earlier edits."
+        } else if composing {
+            "File changed on disk. Finish composing to keep your local input, or cancel to load the newer file."
+        } else {
+            "File changed on disk. Copy or discard the unapplied input before resolving the change."
+        };
+        let t = tok::theme(s.dark);
+        return Some(
+            col()
+                .key("external-conflict")
+                .w_full()
+                .px(12.)
+                .py(6.)
+                .fill(t.card)
+                .child(
+                    text(note)
+                        .key("live-conflict-guard")
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .wrap(),
+                ),
+        );
+    }
+    if !d.has_disk_conflict() {
         return None;
     }
     let t = tok::theme(s.dark);

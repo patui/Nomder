@@ -12,10 +12,10 @@ fn write(raw: &str, selection: (usize, usize), new: &str, caret: usize) -> Resul
 fn unsupported_is_local_and_parser_context_is_never_guessed() {
     for barrier in [
         "[known][ref]",
-        "> **quote**",
+        "> first\nlazy **quote**",
         "\\*escaped*",
         "a &amp; b",
-        "- **task**",
+        "- **task**\n  continuation",
         "~~~\n**literal**\n~~~",
     ] {
         let source = format!("# Heading\r\n\r\n{barrier}\n\n**after**\n\n[ref]: link.md\n");
@@ -142,7 +142,7 @@ fn ordinary_punctuation_is_lossless_and_fallbacks_identify_the_real_source_block
 *raw*
 ```
 
-[site](local.md)
+[site][ref]
 
 A &amp; **raw**
 
@@ -155,7 +155,7 @@ A &amp; **raw**
         ("*raw*", RawKind::Code),
         ("site", RawKind::Link),
         ("&amp;", RawKind::Syntax),
-        ("[ref]", RawKind::Gap),
+        ("[ref]:", RawKind::Gap),
     ] {
         assert_eq!(
             p.raw_at(p.visible.find(needle).unwrap()).unwrap().kind,

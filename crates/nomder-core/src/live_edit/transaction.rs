@@ -1,6 +1,44 @@
 //! Pure preflight: this layer never mutates a source editor.
 use super::{Change, MAX_SOURCE_BYTES, Projection, Refusal};
 impl Projection {
+    /// A checked/unchecked state change is structural, never a native field text edit.
+    /// No other source bytes or editable content may move.
+    pub fn toggle_task(&self, raw: &str, row: usize) -> Result<Change, Refusal> {
+        let (source, state) = self.task_change(raw, row)?;
+        let replacement = state.to_string();
+        let mut candidate = raw.to_owned();
+        candidate.replace_range(source.clone(), &replacement);
+        let next = self.reproject(&candidate)?;
+        // Certify a layout-identical one-byte state mutation, not just equal
+        // visible text. UI can retain that exact focusable checkbox across the
+        // commit; all hits are still checked against the new native layout.
+        let identical_rows = self.lines.len() == next.lines.len()
+            && self.lines.iter().zip(&next.lines).all(|(old, new)| {
+                if old.row != row {
+                    return old == new;
+                }
+                let mut expected = old.clone();
+                let super::LineKind::Task { checked, .. } = &mut expected.kind else {
+                    return false;
+                };
+                *checked = !*checked;
+                expected == *new
+            });
+        if next.visible != self.visible
+            || !identical_rows
+            || self.runs != next.runs
+            || self.hidden != next.hidden
+            || self.raw_blocks != next.raw_blocks
+            || next.task_change(&candidate, row)?.0 != source
+        {
+            return Err(Refusal::Structural);
+        }
+        Ok(Change {
+            source,
+            replacement,
+            next,
+        })
+    }
     /// A UI field can edit only a transient string. The canonical writer may apply
     /// this plan only after verifying document/model/revision and exact source bytes.
     pub fn plan(
@@ -53,10 +91,29 @@ impl Projection {
         candidate.push_str(raw.get(..sa).ok_or(Refusal::Stale)?);
         candidate.push_str(insert);
         candidate.push_str(raw.get(sb..).ok_or(Refusal::Stale)?);
-        let next = Self::parse(&candidate)?;
+        let next = self.reproject(&candidate)?;
         // Syntax-changing edits must be explicit in Source until a structural
         // planner exists. A rejected tentative native edit has never touched disk.
-        if next.visible != new {
+        // Equal rendered prose is not a certificate: two links, lists or inline
+        // runs can look identical while addressing different protected syntax.
+        // A normal field edit must leave every protected token verbatim, in
+        // order and at its precisely translated source byte range. Explicit
+        // structural commands take the single canonical command path instead.
+        let stable_tokens = self.hidden.len() == next.hidden.len()
+            && self.hidden.iter().zip(&next.hidden).all(|(old, new)| {
+                let translated = if old.source.end <= sa {
+                    old.source.clone()
+                } else if old.source.start >= sb {
+                    (old.source.start - sb + sa + insert.len())
+                        ..(old.source.end - sb + sa + insert.len())
+                } else {
+                    return false;
+                };
+                old.open == new.open
+                    && translated == new.source
+                    && raw.get(old.source.clone()) == candidate.get(new.source.clone())
+            });
+        if next.visible != new || !stable_tokens {
             return Err(Refusal::Structural);
         }
         Ok(Change {

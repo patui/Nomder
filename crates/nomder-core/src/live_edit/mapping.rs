@@ -1,6 +1,34 @@
 //! Source/display endpoints and explicit delimiter affinity.
 use super::{Projection, Refusal};
 impl Projection {
+    /// Return the exact single source byte for an intentional checkbox activation.
+    /// The caller must also bind document/model/revision and perform one undoable change.
+    pub fn task_change(
+        &self,
+        raw: &str,
+        row: usize,
+    ) -> Result<(std::ops::Range<usize>, char), Refusal> {
+        let i = self
+            .lines
+            .binary_search_by_key(&row, |v| v.row)
+            .map_err(|_| Refusal::Stale)?;
+        let line = &self.lines[i];
+        let super::LineKind::Task { checked, state } = line.kind else {
+            return Err(Refusal::Structural);
+        };
+        if state == 0
+            || raw.as_bytes().get(state - 1) != Some(&b'[')
+            || raw.as_bytes().get(state + 1) != Some(&b']')
+            || !line.prefix.contains(&state)
+        {
+            return Err(Refusal::Stale);
+        }
+        match (raw.as_bytes().get(state), checked) {
+            (Some(b'X' | b'x'), true) => Ok((state..state + 1, ' ')),
+            (Some(b' '), false) => Ok((state..state + 1, 'x')),
+            _ => Err(Refusal::Stale),
+        }
+    }
     pub fn raw_at(&self, visible_caret: usize) -> Option<&super::RawBlock> {
         let i = self
             .raw_blocks

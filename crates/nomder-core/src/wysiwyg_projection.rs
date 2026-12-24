@@ -13,7 +13,7 @@ pub(crate) fn editing_options() -> Options {
 }
 
 /// Keep actual escapes/entities raw, not ordinary prose like "R&D".
-fn has_unmapped_spelling(source: &str) -> bool {
+pub(crate) fn has_unmapped_spelling(source: &str) -> bool {
     let bytes = source.as_bytes();
     bytes.windows(2).any(|w| {
         w[0] == b'\\' && (w[1].is_ascii_punctuation() || matches!(w[1], b'\r' | b'\n'))
