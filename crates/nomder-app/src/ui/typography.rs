@@ -139,13 +139,8 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    let Some(d) = s.active_doc() else {
+    let Some(target) = keyboard_target(s) else {
         return false;
-    };
-    let target = if d.mode.editor() && (d.editor().focused || !d.mode.preview()) {
-        Target::Editor
-    } else {
-        Target::Preview
     };
     let step_ = if ev.is_command('+') || ev.is_command('=') {
         Step::Larger
@@ -201,9 +196,13 @@ fn blocked(s: &State) -> bool {
         || s.folders.trash.is_some()
 }
 
-/// The pane `Ctrl++` / `Ctrl+-` / `Ctrl+0` would resize.
+/// The pane `Ctrl++` / `Ctrl+-` / `Ctrl+0` would resize. Live Edit renders with the preview
+/// typography (`preview_percent` / `preview_family`), so it zooms like the preview.
 fn keyboard_target(s: &State) -> Option<Target> {
     let d = s.active_doc()?;
+    if d.mode == Mode::Live {
+        return Some(Target::Preview);
+    }
     Some(if d.mode.editor() && (d.editor().focused || !d.mode.preview()) {
         Target::Editor
     } else {
@@ -326,9 +325,9 @@ pub(super) fn editor_pane(el: El) -> El {
 pub(super) fn preview_pane(el: El) -> El {
     pane_handlers(el, Some(Target::Preview))
 }
-/// Zoom handler for Live Edit, which the shortcuts resize like the source editor.
+/// Zoom handler for Live Edit, which is rendered and resized with the preview zoom.
 pub(super) fn live_pane(el: El) -> El {
-    pane_handlers(el, Some(Target::Editor))
+    pane_handlers(el, Some(Target::Preview))
 }
 
 /// Browser-style zoom pill in the top-right corner of the window. It is inert, so the

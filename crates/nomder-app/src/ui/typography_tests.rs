@@ -508,3 +508,192 @@ fn zoom_indicator_follows_shortcuts_and_hides_after_the_idle_timeout() {
     command(&mut rt, '+');
     assert_eq!(indicator_label(&rt).as_deref(), Some(&*format!("{} pt", EDITOR_DEFAULT + 1)));
 }
+
+/// Rendered Live Edit geometry: laid-out text `[width, height]`, caret height and resolved
+/// font size of the single native Live input.
+#[derive(Clone, Copy, Debug)]
+struct LiveGeometry {
+    text_width: f32,
+    text_height: f32,
+    caret_height: f32,
+    font_size: f32,
+}
+
+fn live_geometry(rt: &Runtime<State>) -> LiveGeometry {
+    let input = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("input"))
+        .expect("mounted Live Edit input");
+    let [text_width, text_height] = input.text_size.expect("laid-out Live Edit text");
+    let caret_height = input.caret.expect("caret of the focused Live Edit input")[3];
+    let font_size = input.text_style.expect("resolved Live Edit typography").size;
+    LiveGeometry { text_width, text_height, caret_height, font_size }
+}
+
+/// Source bytes, source and display caret/selection, and the mounted task checkboxes
+/// (key, label) that must keep their identity across a zoom reflow.
+#[derive(Debug, PartialEq)]
+struct LiveIdentity {
+    source: String,
+    source_selection: (usize, usize),
+    display_selection: (usize, usize),
+    input_range: Option<[usize; 2]>,
+    tasks: Vec<(String, Option<String>)>,
+}
+
+fn live_identity(rt: &Runtime<State>) -> LiveIdentity {
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.mode, crate::workspace::Mode::Live);
+    let live = d.live.as_ref().expect("mounted Live Edit");
+    let mut tasks: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.role == "checkbox")
+        .filter_map(|e| e.key.clone().filter(|k| k.starts_with("live-task-")).map(|k| (k, e.label.clone())))
+        .collect();
+    tasks.sort();
+    LiveIdentity {
+        source: d.editor().text.clone(),
+        source_selection: (d.editor().anchor, d.editor().focus),
+        display_selection: (live.field.anchor, live.field.focus),
+        input_range: rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("input"))
+            .and_then(|e| e.edit_range),
+        tasks,
+    }
+}
+
+fn assert_live_zoom(rt: &Runtime<State>, percent: u16, pill: &str, step: &str) -> LiveGeometry {
+    assert_eq!(preview_percent(rt), percent, "{step}: Live Edit zoom must change the preview zoom");
+    assert_eq!(editor_size(rt), EDITOR_DEFAULT, "{step}: Live Edit zoom must not change the editor font size");
+    assert_eq!(indicator_label(rt).as_deref(), Some(pill), "{step}: the Live Edit zoom pill shows the preview percentage");
+    live_geometry(rt)
+}
+
+fn assert_scaled(before: LiveGeometry, after: LiveGeometry, ratio: f32, step: &str) {
+    for (name, b, a) in [
+        ("laid-out text width", before.text_width, after.text_width),
+        ("laid-out text height", before.text_height, after.text_height),
+        ("caret height", before.caret_height, after.caret_height),
+        ("font size", before.font_size, after.font_size),
+    ] {
+        // Glyph advances are hinted, so the laid-out width only scales approximately.
+        let tolerance = if name == "laid-out text width" { 0.05 } else { 0.02 };
+        assert!(
+            (a / b - ratio).abs() < tolerance,
+            "{step}: rendered Live Edit {name} must scale by {ratio}: {b} -> {a} (x{})",
+            a / b
+        );
+    }
+}
+
+/// Live Edit renders with the preview typography, so Ctrl+wheel, pinch and the zoom shortcuts
+/// must zoom the preview percentage there and really resize the rendered Live document.
+#[test]
+fn live_edit_zoom_resizes_rendered_text_with_the_preview_zoom() {
+    let f = Fixture::new();
+    let doc = "# Title\n\nParagraph text here.\n\n```rust\nfn main() { println!(\"hello world\"); }\n```\n\n- [ ] task one\n- [x] task two\n";
+    let path = f.file("live-zoom.md", doc);
+    let mut rt = rt();
+    rt.update(|s, _| s.open(std::slice::from_ref(&path)));
+    settle(&mut rt);
+    rt.click("mode-live");
+    settle(&mut rt);
+    rt.click("input");
+    settle(&mut rt);
+    // Put the caret on the fenced code line, as in the reported reproduction.
+    key(&mut rt, Key::Down);
+    settle(&mut rt);
+    let identity = live_identity(&rt);
+    assert_eq!(identity.source, doc);
+    assert_eq!(
+        identity.tasks,
+        vec![
+            ("live-task-8".to_owned(), Some("Task: task one".to_owned())),
+            ("live-task-9".to_owned(), Some("Task: task two".to_owned())),
+        ]
+    );
+    let base = live_geometry(&rt);
+    assert_eq!(base.font_size, 15.);
+    println!("MEASURE base 100%: {base:?}");
+
+    // Ctrl+wheel up over the Live document zooms in.
+    ctrl_wheel(&mut rt, "input", 120.);
+    let wheel_in = assert_live_zoom(&rt, PREVIEW_DEFAULT + 10, "110%", "Ctrl+wheel up");
+    println!("MEASURE Ctrl+wheel up 110%: {wheel_in:?}");
+    assert_scaled(base, wheel_in, 1.1, "Ctrl+wheel up");
+    assert_eq!(live_identity(&rt), identity, "Ctrl+wheel up keeps source, caret and task checkboxes");
+
+    // Ctrl+wheel down twice zooms out below the default.
+    ctrl_wheel(&mut rt, "input", -120.);
+    ctrl_wheel(&mut rt, "input", -120.);
+    let wheel_out = assert_live_zoom(&rt, PREVIEW_DEFAULT - 10, "90%", "Ctrl+wheel down");
+    println!("MEASURE Ctrl+wheel down 90%: {wheel_out:?}");
+    assert_scaled(base, wheel_out, 0.9, "Ctrl+wheel down");
+    assert!(wheel_out.text_width < base.text_width && wheel_out.caret_height < base.caret_height);
+    assert_eq!(live_identity(&rt), identity, "Ctrl+wheel down keeps source, caret and task checkboxes");
+
+    // Keyboard shortcuts in Live Edit.
+    command(&mut rt, '0');
+    let reset = assert_live_zoom(&rt, PREVIEW_DEFAULT, "100%", "Ctrl+0");
+    println!("MEASURE Ctrl+0 100%: {reset:?}");
+    assert_scaled(base, reset, 1.0, "Ctrl+0");
+    command(&mut rt, '=');
+    let key_in = assert_live_zoom(&rt, PREVIEW_DEFAULT + 10, "110%", "Ctrl+=");
+    println!("MEASURE Ctrl+= 110%: {key_in:?}");
+    assert_scaled(base, key_in, 1.1, "Ctrl+=");
+    command(&mut rt, '+');
+    let key_in2 = assert_live_zoom(&rt, PREVIEW_DEFAULT + 20, "120%", "Ctrl++");
+    println!("MEASURE Ctrl++ 120%: {key_in2:?}");
+    assert_scaled(base, key_in2, 1.2, "Ctrl++");
+    for _ in 0..3 {
+        command(&mut rt, '-');
+    }
+    let key_out = assert_live_zoom(&rt, PREVIEW_DEFAULT - 10, "90%", "Ctrl+-");
+    println!("MEASURE Ctrl+- 90%: {key_out:?}");
+    assert_scaled(base, key_out, 0.9, "Ctrl+-");
+    assert_eq!(live_identity(&rt), identity, "keyboard zoom keeps source, caret and task checkboxes");
+    command(&mut rt, '0');
+    let reset = assert_live_zoom(&rt, PREVIEW_DEFAULT, "100%", "Ctrl+0 after keyboard zoom");
+    assert_scaled(base, reset, 1.0, "Ctrl+0 after keyboard zoom");
+
+    // Ctrl+wheel over Live chrome outside the input uses the same preview route.
+    ctrl_wheel(&mut rt, "live-viewport", 120.);
+    let chrome_in = assert_live_zoom(&rt, PREVIEW_DEFAULT + 10, "110%", "Ctrl+wheel over the Live viewport");
+    assert_scaled(base, chrome_in, 1.1, "Ctrl+wheel over the Live viewport");
+    command(&mut rt, '0');
+    settle(&mut rt);
+
+    // Zoom limits clamp to the preview range and the pill keeps showing the percentage.
+    for _ in 0..30 {
+        command(&mut rt, '=');
+    }
+    let max = nomder_core::appearance::PREVIEW_MAX;
+    let at_max = assert_live_zoom(&rt, max, &format!("{max}%"), "Ctrl+= at the maximum");
+    println!("MEASURE max {max}%: {at_max:?}");
+    assert_scaled(base, at_max, f32::from(max) / 100., "Ctrl+= at the maximum");
+    for _ in 0..40 {
+        command(&mut rt, '-');
+    }
+    let min = nomder_core::appearance::PREVIEW_MIN;
+    let at_min = assert_live_zoom(&rt, min, &format!("{min}%"), "Ctrl+- at the minimum");
+    println!("MEASURE min {min}%: {at_min:?}");
+    assert_scaled(base, at_min, f32::from(min) / 100., "Ctrl+- at the minimum");
+    command(&mut rt, '0');
+    let reset = assert_live_zoom(&rt, PREVIEW_DEFAULT, "100%", "final Ctrl+0");
+    println!("MEASURE final Ctrl+0 100%: {reset:?}");
+    assert_scaled(base, reset, 1.0, "final Ctrl+0");
+    assert_eq!(live_identity(&rt), identity, "reset keeps source, caret and task checkboxes");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), doc, "zooming never writes the file");
+
+    // Leaving Live Edit, the source editor keeps its own editor font-size zoom.
+    rt.click("mode-editor");
+    settle(&mut rt);
+    command(&mut rt, '=');
+    assert_eq!(editor_size(&rt), EDITOR_DEFAULT + 1);
+    assert_eq!(preview_percent(&rt), PREVIEW_DEFAULT);
+    assert_eq!(indicator_label(&rt).as_deref(), Some(&*format!("{} pt", EDITOR_DEFAULT + 1)));
+}
