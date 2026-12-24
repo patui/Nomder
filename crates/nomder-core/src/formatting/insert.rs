@@ -219,6 +219,28 @@ fn blank_block_slot(source:&str,selection:[usize;2])->Result<(Range<usize>,&'sta
     let leading=if previous.is_some_and(|p|!p.trim().is_empty()){eol}else{""};
     Ok((range,eol,leading))
 }
+/// Live-only image insertion: a blank caret line produces an actual standalone
+/// image root, not a mixed prose paragraph. Reuse the ordinary reference
+/// serializer and block boundary policy, preserve all outside bytes.
+pub fn live_image_reference(source:&str,selection:[usize;2],label:&str,destination:&Destination)->Result<Patch,Error>{
+    let (range,eol,leading)=match blank_block_slot(source,selection){
+        Ok(slot)=>slot,
+        Err(Error::BlankLine)=>return reference(source,selection,Kind::Image,label,destination),
+        Err(e)=>return Err(e),
+    };
+    let token=reference(source,selection,Kind::Image,label,destination)?.replacement;
+    let start=range.start+leading.len();
+    let replacement=format!("{leading}{token}{eol}");
+    let probe=candidate(source,&range,&replacement);
+    let view=crate::live_edit::Projection::parse(&probe).map_err(|_|Error::Context)?;
+    let obj=view.image(start).ok_or(Error::Context)?;
+    if obj.source!=(start..start+token.len())||obj.alt!=label||obj.destination!=destination.as_str(){return Err(Error::Context)}
+    let caret=range.start+replacement.len();
+    let displayed=view.to_display(caret);
+    if view.source_selection(displayed,displayed).ok()!=Some((caret,caret)){return Err(Error::Context)}
+    Ok(Patch{range,replacement,selection:[caret;2]})
+}
+
 /// Insert a small top-level native Markdown template at a blank cursor line.
 /// Never rewrite existing blocks; verify the parser sees the intended node.
 pub fn template(source:&str,selection:[usize;2],kind:BlockTemplate)->Result<Patch,Error>{

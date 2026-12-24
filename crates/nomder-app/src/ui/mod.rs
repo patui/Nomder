@@ -6,6 +6,7 @@ mod conflict;
 mod continuous;
 mod editor;
 mod live_edit;
+pub(crate) mod live_images;
 mod live_tables;
 #[cfg(feature = "table-structure-edit")]
 mod table_actions;
@@ -208,6 +209,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
     }
+    formatting_toolbar::detached_live_image_dialog(s,&k,&mut overlays);
     s.remote_images.borrow_mut().end();
     // Treat the tabs and document as one surface, rather than drawing a
     // freestanding vertical divider at the edge of the Files sidebar.

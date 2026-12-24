@@ -8,7 +8,12 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
     let Some(draft) = s.insertion_dialog() else { return };
     let serial = draft.serial;
     let form = &s.formatting.insert;
-    let (title, label, hint) = match draft.kind {
+    let editing=draft.editing_live_image();
+    let stale=s.stale_live_image_form(serial);
+    let (title, label, hint) = if editing{
+        ("Edit image", "Alt text (optional)",
+         "Changes apply to this image reference only. Existing titles and surrounding Markdown are preserved. No image file is modified.")
+    }else{match draft.kind {
         Kind::Link => (
             "Insert link", "Link text",
             "Use an HTTPS address or a relative file path. Nomder does not open local links from the preview.",
@@ -17,7 +22,7 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
             "Insert image", "Alt text (optional)",
             "The dialog does not load images. After insertion, the preview may load an HTTPS image if remote images are enabled.",
         ),
-    };
+    }};
     let field = |key: &str, label: &str, placeholder: &str, edit: &TextEdit,
                  bind: fn(&mut State) -> &mut TextEdit| {
         Field::new().label(label).control(
@@ -37,7 +42,13 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
         .child(field("format-insert-destination", "Destination", "https://… or assets/file",
             &form.destination, |s| &mut s.formatting.insert.destination))
         .child(text(hint).key("format-insert-hint").font(k.ty.small).color(k.c.text_muted).w_full().wrap());
-    if draft.has_directory() {
+    if stale{
+        body=body.child(text("The document changed. Copy your draft if needed, cancel, then reopen the image.")
+            .key("format-insert-stale").role("status").font(k.ty.small).color(k.c.danger.fg).w_full().wrap());
+    }else if editing{
+        body=body.child(text("Use an HTTPS address or an existing image path relative to this document.")
+            .font(k.ty.small).color(k.c.text_muted).w_full().wrap());
+    }else if draft.has_directory() {
         body = body.child(row().w_full().child(
             Button::new("Choose local file…").variant(ButtonVariant::Outline).control_size(ControlSize::Regular)
                 .disabled(s.file_picker_is_open()).on_press(move |s: &mut State, tx: &mut rune::Tx| s.browse_insert_file(serial, tx))
@@ -59,8 +70,8 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
             .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| s.cancel_insert(serial, tx)).build(k)
                 .key("format-insert-cancel").min_w(76.))
-            .child(Button::new("Insert").variant(ButtonVariant::Submit).control_size(ControlSize::Large)
-                .disabled(s.file_picker_is_open()).on_press(move |s: &mut State, tx: &mut rune::Tx| s.submit_insert(serial, tx))
+            .child(Button::new(if editing{"Apply changes"}else{"Insert"}).variant(ButtonVariant::Submit).control_size(ControlSize::Large)
+                .disabled(s.file_picker_is_open()||stale).on_press(move |s: &mut State, tx: &mut rune::Tx| s.submit_insert(serial, tx))
                 .build(k).key("format-insert-submit").min_w(76.)))
         .build(k, overlays);
 }

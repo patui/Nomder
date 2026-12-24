@@ -368,6 +368,7 @@ impl Projection {
         self.verify_roots(&want, &next, &edits, i..i + 1)?;
         self.verify_items(raw, &want, &next, &edits, &BTreeSet::new(), &[], None)?;
         self.verify_code_regions(raw, &want, &next, &edits, None)?;
+        self.verify_image_regions(raw,&want,&next,&edits,None)?;
         self.verify_table_action_view(raw, &want, &next, &edits, t, n)?;
         let dest = CellAddress {
             table_start: n.source.start,

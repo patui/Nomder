@@ -56,6 +56,9 @@ pub struct RawBlock {
 pub struct Projection {
     table_resolver: Option<TableResolver>,
     pub tables: Vec<TableObject>,
+    pub images: Vec<ImageObject>,
+    pub image_diagnostics: Vec<ImageDiagnostic>,
+    pub image_diagnostics_omitted: usize,
     pub table_diagnostics: Vec<TableDiagnostic>,
     pub table_diagnostics_omitted: usize,
     // Only parser-certified relationships, attached to the same transient lens.
@@ -195,6 +198,8 @@ pub struct StructuralChange {
 }
 mod boundary;
 mod table;
+mod image;
+pub use image::{ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
 mod inline_map;
 pub use boundary::{CellChange, TableActionChange};
 pub use table::{
@@ -218,3 +223,6 @@ mod boundary_tests;
 
 #[cfg(test)]
 mod code_tests;
+
+#[cfg(test)]
+mod image_tests;

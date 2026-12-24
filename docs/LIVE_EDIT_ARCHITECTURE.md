@@ -249,3 +249,48 @@ layout and physical object identity). Retain W3b2b rich/first-click and prior
 regular/structure regression gates, including the newly authorized full-cell
 rich Cut while still requiring refusal of partial unsafe selection. Linux
 software Vulkan evidence is not Windows/system IME or physical GPU acceptance.
+
+## W3c1 — 图片原生对象与显式引用编辑
+
+独立的 `ImageObject` 仅接受完整顶层段落中的独立图片和单一物理行。
+同时验证原文分隔符、alt/path/title 真实范围及解析器语义。简单标点转义
+仅作为**整字段**可证明转换处理；实体、引用式链接、混合段落、嵌套或
+多行等尚未证明的语法明确保留源码。原有 256 KiB 上限不变，最多 32
+个原生图片对象，其余可见 Markdown source。图片整行隐藏不消费 LF/CRLF，
+原生可见域保留真实行锚点；图片标题、alt、路径和隐藏范围不会从显示重建。
+
+- 与原生表格共用 Rune `line_widget_auto` 布局原语，图片为真实原生 Pixels，
+  按原图纵横比及可用宽度显示。复用现有本地图像围栏、PNG/SVG 等解码、
+  相对路径及 HTTPS 启用策略和既有持有的 Image handle；不新增缓存、
+  网络服务、同步或修改 Preview 的图像路径。不支持/缺失/禁用/解码失败
+  都有明确 alt 占位。每个实际加载状态、尺寸变化有临时布局签名和代次，
+  旧任务框、原生格几何票据不可直接复用；更新以一致的原生布局呈现。
+- 图片对象地址是当前文档、source model/revision、input epoch 和精确源偏移，
+  绝不按 alt/path 匹配重复对象。父 TextEdit 中的图片锚点和跨图片选区
+  不授予普通文本、剪贴板、结构格式化、删除、粘贴、Find/Replace 的隐藏
+  原文修改权限。所有既有正文/列表/代码/表格事务必须保留未触及图片的
+  源范围、字节和身份；合法显式新增图片可通过原有编辑命令。
+- 图片操作入口为 Edit image / Remove / Source；Enter 在图片行或首次
+  直接点击可见图片/缺失占位即可打开同一原生草稿弹窗，无需滚动到高图
+  底部。复用图片插入弹窗的 alt 和 destination 字段，仅草稿输入；
+  不在输入中访问新路径，不自动导入文件。仅改变已认证对应字段的字节，
+  未改字段、标题、空白、分隔符及其他对象原样保留。新路径遵循已有相对
+  文件围栏或 HTTPS 策略，用户仍可保留已有缺失/禁用路径并修改 alt。
+  外部替换或旧代次拒绝提交并明确保留可复制的草稿；输入法组合态不可提交。
+  删除仅删除已认证 Markdown 引用 token，保留原空白和换行，绝不删除图像
+  资产。通过现有唯一 source TextEdit 一次 exact snapshot Undo/Redo，源
+  选区以明确的对象 start 或合法普通位置验证，不开启任意隐藏位置输入权限。
+- Live 中空行 Image toolbar 插入复用已有 block-slot 和 reference planner，
+  仅添加需要的独立段落分隔，LF/CRLF 不被 Rune 普通插入归一化；单一
+  原文事务、插入后自然普通光标。非空/混合语境保留原插入及明确源码回退。
+  常规 Source 隐藏也不影响安全 Source 入口。
+- 本地 typed `live_image` 日志仅包含枚举、临时 model/revision、源偏移、
+  长度、状态、命令结果和耗时；按对象序位及状态变化去重、有界记录，
+  不含任何文档内容、alt、title、路径、URL、剪贴板或 IME 文本。
+  不新增日志文件、服务或传输；复用既有有界本地日志和开关。
+
+仅 W3c1 独立原生图片，不把尚未认证的 inline/mixed 图片、公式、Mermaid、
+跨复杂对象编辑或完整 WYSIWYG 当作已完成。真实验收入口
+`tests/verify-live-images.py`，覆盖 PNG/SVG 实际像素、源及 Undo/Redo、同名
+对象/多文档、缺失/损坏/禁用、首次原生布局和邻接任务/表格、安全 Source
+回退及严格字节保持，另需完整相关工作区回归。

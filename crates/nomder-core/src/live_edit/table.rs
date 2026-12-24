@@ -264,6 +264,10 @@ impl Projection {
                         && a.source_row == b.source_row
                         && a.language == b.language
                 })
+            && self.images.len()==next.images.len()
+            && self.images.iter().zip(&next.images).all(|(a,b)|
+                a.anchor==b.anchor&&a.display_row==b.display_row&&a.source_snapshot()==b.source_snapshot()
+                    &&a.alt==b.alt&&a.destination==b.destination&&a.title==b.title)
             && self.tables.len() == next.tables.len()
             && self.tables.iter().zip(&next.tables).all(|(a, b)| {
                 a.anchor == b.anchor
