@@ -43,7 +43,7 @@ mod conflict_tests;
 mod link_tests;
 
 #[cfg(test)]
-mod reading_stats_tests;
+mod status_bar_tests;
 
 #[cfg(test)]
 mod image_assets_tests;
