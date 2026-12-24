@@ -428,7 +428,7 @@ fn heading(doc: &Document, source: Rows<'_>, index: usize, dark: bool) -> El {
             ) {
                 mark(d,index);
                 d.reading_position.cancel_continuous();
-                tx.scroll_into_view_in(format!("scroll-{id}"), format!("heading-{id}-{index}"));
+                crate::ui::preview::scroll_heading_to_top(tx, id, index);
                 // Split shows the source beside the preview. The programmatic preview
                 // jump is not a user gesture, so scroll sync never carries it to the
                 // editor; reveal the heading's source line in the editor directly.

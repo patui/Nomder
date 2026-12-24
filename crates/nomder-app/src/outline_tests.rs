@@ -460,3 +460,146 @@ fn preview_only_outline_navigation_leaves_the_editor_position_alone() {
     assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
     assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
 }
+
+/// Vertical distance from the preview viewport's top edge to heading `index`,
+/// or `None` when the heading is not mounted.
+fn heading_rel_top(rt: &rune::Runtime<crate::workspace::State>, id: u64, index: usize) -> Option<f32> {
+    let nodes = rt.elements();
+    let rect = |key: String| {
+        nodes
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+            .map(|e| e.rect)
+    };
+    let [_, top, _, _] = rect(format!("scroll-{id}"))?;
+    rect(format!("heading-{id}-{index}")).map(|[_, y, _, _]| y - top)
+}
+
+fn preview_viewport_height(rt: &rune::Runtime<crate::workspace::State>, id: u64) -> f32 {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(format!("scroll-{id}").as_str()))
+        .expect("preview viewport")
+        .rect[3]
+}
+
+fn settle_frames(rt: &mut rune::Runtime<crate::workspace::State>) {
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn assert_near_top(rt: &rune::Runtime<crate::workspace::State>, id: u64, index: usize, what: &str) {
+    let rel = heading_rel_top(rt, id, index).unwrap_or_else(|| panic!("{what}: heading {index} not mounted"));
+    let margin = crate::ui::preview::HEADING_TOP_MARGIN;
+    assert!(
+        (rel - margin).abs() < 2.,
+        "{what}: heading {index} is {rel} pt below the preview top, expected {margin}"
+    );
+}
+
+fn preview_with_outline(path: &std::path::Path) -> (rune::Runtime<crate::workspace::State>, u64) {
+    let mut rt = runtime(std::slice::from_ref(&path.to_path_buf()));
+    rt.click("mode-preview");
+    settle(&mut rt);
+    if !rt.state.outline {
+        rt.click("outline-direct");
+        settle(&mut rt);
+    }
+    let id = rt.state.active_id().unwrap();
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Preview);
+    (rt, id)
+}
+
+#[test]
+fn outline_jumps_place_the_heading_near_the_preview_top() {
+    let f = Fixture::new();
+    let markdown = long_document("\n", "Plain paragraph text between headings.");
+    let path = f.file("top-align.md", &markdown);
+    let (mut rt, id) = preview_with_outline(&path);
+    assert!(rt.state.active_doc().unwrap().preview_key().is_none(), "expected ordinary preview");
+    let height = preview_viewport_height(&rt, id);
+
+    // Down to a heading far below the viewport.
+    outline_goto(&mut rt, id, 25);
+    assert_near_top(&rt, id, 25, "downward jump");
+    let down = rt.scroll_offset_f64(&format!("scroll-{id}")).unwrap().1;
+
+    // Up to a heading above the viewport.
+    outline_goto(&mut rt, id, 8);
+    assert_near_top(&rt, id, 8, "upward jump");
+
+    // A heading already visible in the middle of the viewport moves to the top margin.
+    let visible = (9..25)
+        .find(|&i| heading_rel_top(&rt, id, i).is_some_and(|rel| rel > height * 0.3 && rel < height * 0.9))
+        .expect("a heading visible mid-viewport");
+    rt.click(&format!("toc-{id}-{visible}"));
+    settle(&mut rt);
+    rt.frame(1.25);
+    assert_near_top(&rt, id, visible, "mid-viewport jump");
+
+    // Back to the first heading, which sits below the content's top padding and so
+    // also lands at the top margin.
+    outline_goto(&mut rt, id, 0);
+    assert_near_top(&rt, id, 0, "first heading");
+
+    // The last heading cannot reach the top; the view clamps at the end and keeps it visible.
+    outline_goto(&mut rt, id, 39);
+    let rel = heading_rel_top(&rt, id, 39).expect("last heading mounted");
+    assert!(rel >= -1. && rel < height, "last heading rel {rel}, height {height}");
+    assert!(down > 100.);
+    settle_frames(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
+}
+
+#[test]
+fn outline_jumps_place_the_heading_near_the_top_of_a_windowed_preview() {
+    let f = Fixture::new();
+    let mut markdown = String::new();
+    for i in 0..305 {
+        markdown.push_str(&format!("# Chapter {i:03}\n\n"));
+        markdown.push_str(&"Section text that keeps chunks far apart. ".repeat(6));
+        markdown.push_str("\n\n");
+    }
+    let path = f.file("top-align-windowed.md", &markdown);
+    let (mut rt, id) = preview_with_outline(&path);
+    assert!(rt.state.active_doc().unwrap().preview_key().is_some(), "expected windowed preview");
+    outline_goto(&mut rt, id, 200);
+    assert_near_top(&rt, id, 200, "windowed downward jump");
+    outline_goto(&mut rt, id, 150);
+    assert_near_top(&rt, id, 150, "windowed upward jump");
+    outline_goto(&mut rt, id, 304);
+    let height = preview_viewport_height(&rt, id);
+    let rel = heading_rel_top(&rt, id, 304).expect("tail heading mounted");
+    assert!(rel >= -1. && rel < height, "tail heading rel {rel}, height {height}");
+}
+
+#[test]
+fn split_outline_jumps_top_align_both_preview_and_editor() {
+    let f = Fixture::new();
+    let markdown = long_document("\n", "Plain paragraph text between headings.");
+    let path = f.file("top-align-split.md", &markdown);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    rt.click("mode-split");
+    settle(&mut rt);
+    rt.click("outline-direct");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
+    for index in [30, 12, 31] {
+        outline_goto(&mut rt, id, index);
+        assert_near_top(&rt, id, index, "split preview");
+        let after = pane_offsets(&rt, id);
+        let want = editor_heading_top(&rt, index);
+        assert!((after[1] - want).abs() < 2., "split editor offset {}, expected {want}", after[1]);
+        settle_frames(&mut rt);
+        let settled = pane_offsets(&rt, id);
+        assert!(
+            (settled[0] - after[0]).abs() < 0.5 && (settled[1] - after[1]).abs() < 0.5,
+            "panes moved after settling: {after:?} -> {settled:?}"
+        );
+        assert_near_top(&rt, id, index, "split preview after settling");
+    }
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
+}
+
