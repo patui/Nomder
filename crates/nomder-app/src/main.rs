@@ -62,3 +62,6 @@ mod version_tests;
 
 #[cfg(test)]
 mod editor_scrollbar_tests;
+
+#[cfg(test)]
+mod view_mode_tests;

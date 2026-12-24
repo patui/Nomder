@@ -261,7 +261,7 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
         if active.is_some() && l.pending.is_none() {
             hint = hint.child(
                 super::controls::button("live-source-open", "Open in Source", s.dark, |s, tx| {
-                    s.set_mode(crate::workspace::Mode::Editor, tx)
+                    s.open_in_source(tx)
                 })
                 .py(2.)
                 .px(6.),
@@ -351,7 +351,7 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
                     "live-code-source-open",
                     "Edit fence in Source",
                     s.dark,
-                    |s, tx| s.set_mode(crate::workspace::Mode::Editor, tx),
+                    |s, tx| s.open_in_source(tx),
                 )
                 .py(2.)
                 .px(6.),

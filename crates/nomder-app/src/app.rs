@@ -173,7 +173,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     let (created, path) = s.folders.poll_create(tx);
     changed |= created;
-    if let Some(path) = path { crate::ui::settings::open_files(s, &[path], tx); s.set_mode(crate::workspace::Mode::Editor,tx); s.set_workspace_visible(true); }
+    if let Some(path) = path { crate::ui::settings::open_files(s, &[path], tx); s.request_mode(crate::workspace::Mode::Editor,tx); s.set_workspace_visible(true); }
     if let Some(watch) = &s.file_watch { watch.set_dirs(s.folders.watched_dirs()); }
     changed | s.poll_residency()
 }
@@ -183,6 +183,7 @@ fn init() -> State {
         session: nomder_core::session::Session::load_user(),
         window_geometry: Store::load_user(),
         preview_style: nomder_core::preview_style::Store::load_user(),
+        view_modes: nomder_core::view_modes::Store::load_user(),
         appearance: nomder_core::appearance::Store::load_user(),
         autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
         continuous_preview: std::env::var("NOMDER_CONTINUOUS_PREVIEW").is_ok_and(|v| v == "1")
@@ -198,6 +199,7 @@ fn init() -> State {
         "remote_images" => crate::app_log::Value::Flag(s.remote_images_enabled));
     s.load_drafts();
     s.restore_session();
+    s.enforce_view_modes();
     crate::app_log::app_log!(crate::app_log::Level::Info, "session", "session_restored",
         "tabs" => crate::app_log::Value::Count(s.docs.len() as u64),
         "unavailable_tabs" => crate::app_log::Value::Count(s.unavailable_tabs.len() as u64),

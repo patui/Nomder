@@ -490,52 +490,62 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
             .child(tab_row),
     );
     let context_anchor = tab_context_menu(s, k, overlays);
-    let toolbar = row()
+    let mut toolbar = row()
         .h(44.)
         .items_center()
         .gap(4.)
-        .px(8.)
-        .child(
-            icon_button(
-                "mode-editor",
-                "Editor only",
-                &EDIT_ICON,
-                chrome,
-                d.is_some_and(|d| d.mode == Mode::Editor),
-                s.dark,
-                |s, tx| s.set_mode(Mode::Editor, tx),
-            )
-            .disabled(d.is_none_or(|d| d.large.is_some())),
-        )
-        .child(
-            icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), s.dark, |s,tx| s.set_mode(Mode::Live,tx))
-                .disabled(d.is_none_or(|v|!v.supports_live())),
-        )
-        .child(
-            icon_button(
-                "mode-split",
-                "Editor and Preview",
-                &SPLIT_ICON,
-                chrome,
-                d.is_some_and(|d| d.mode == Mode::Split),
-                s.dark,
-                |s, tx| s.set_mode(Mode::Split, tx),
-            )
-            .disabled(d.is_none_or(|d| d.large.is_some())),
-        )
-        .child(
-            icon_button(
-                "mode-preview",
-                "Preview only",
-                &PREVIEW_ICON,
-                chrome,
-                d.is_some_and(|d| d.mode == Mode::Preview),
-                s.dark,
-                |s, tx| s.set_mode(Mode::Preview, tx),
-            )
-            .disabled(d.is_none()),
-        )
-        .child(el().w(1.).h(21.).fill(divider));
+        .px(8.);
+    // Hidden ordinary modes leave the switcher; a temporary Live Edit
+    // Source escape keeps its own active entry visible (#82).
+    if s.mode_available(Mode::Editor) || d.is_some_and(|d| d.mode == Mode::Editor) {
+        toolbar = toolbar.child(
+                icon_button(
+                    "mode-editor",
+                    "Editor only",
+                    &EDIT_ICON,
+                    chrome,
+                    d.is_some_and(|d| d.mode == Mode::Editor),
+                    s.dark,
+                    |s, tx| s.request_mode(Mode::Editor, tx),
+                )
+                .disabled(d.is_none_or(|d| d.large.is_some()))
+        );
+    }
+    if s.mode_available(Mode::Live) || d.is_some_and(|d| d.mode == Mode::Live) {
+        toolbar = toolbar.child(
+                icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), s.dark, |s,tx| s.request_mode(Mode::Live,tx))
+                    .disabled(d.is_none_or(|v|!v.supports_live()))
+        );
+    }
+    if s.mode_available(Mode::Split) || d.is_some_and(|d| d.mode == Mode::Split) {
+        toolbar = toolbar.child(
+                icon_button(
+                    "mode-split",
+                    "Editor and Preview",
+                    &SPLIT_ICON,
+                    chrome,
+                    d.is_some_and(|d| d.mode == Mode::Split),
+                    s.dark,
+                    |s, tx| s.request_mode(Mode::Split, tx),
+                )
+                .disabled(d.is_none_or(|d| d.large.is_some()))
+        );
+    }
+    if s.mode_available(Mode::Preview) || d.is_some_and(|d| d.mode == Mode::Preview) {
+        toolbar = toolbar.child(
+                icon_button(
+                    "mode-preview",
+                    "Preview only",
+                    &PREVIEW_ICON,
+                    chrome,
+                    d.is_some_and(|d| d.mode == Mode::Preview),
+                    s.dark,
+                    |s, tx| s.request_mode(Mode::Preview, tx),
+                )
+                .disabled(d.is_none())
+        );
+    }
+    let toolbar = toolbar.child(el().w(1.).h(21.).fill(divider));
     let toolbar = if tab_picker::visible(s) {
         toolbar.child(tab_picker::button(s, k, p, overlays))
     } else {

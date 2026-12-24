@@ -86,7 +86,7 @@ impl State {
             Err(e)=>self.history_restore_error(e),
             Ok((backup,next))=>{
                 self.leave_history(tx);
-                if !self.active_doc().is_some_and(|d|d.mode.editor()) {self.set_mode(Mode::Editor,tx);}
+                if !self.active_doc().is_some_and(|d|d.mode.editor()) {self.request_mode(Mode::Editor,tx);}
                 let d=self.active_doc_mut().expect("synchronous validated tab");
                 d.editor_mut().replace_text_recorded(next); // one native Undo/Redo transaction
                 if let Some(delay)=d.edit_preview(std::time::Instant::now()){tx.wake_after(delay);}else{self.search_index=None;}

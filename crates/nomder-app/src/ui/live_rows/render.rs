@@ -19,7 +19,7 @@ fn unavailable(s: &State, k: &Kit) -> El {
             "Open in Source",
             s.dark,
             |s, tx| {
-                s.set_mode(crate::workspace::Mode::Editor, tx);
+                s.open_in_source(tx);
             },
         ))
 }

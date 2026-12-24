@@ -26,9 +26,9 @@ impl State {
         let editable = d.editable();
         if editable && d.mode==Mode::Live {
             // Replace searches literal source, not the projected view.
-            self.set_mode(Mode::Editor, tx);
+            self.request_mode(Mode::Editor, tx);
         } else if editable && !d.mode.editor() {
-            self.set_mode(Mode::Split, tx);
+            self.request_mode(Mode::Split, tx);
         }
         self.find_open = true;
         self.replace_open = editable;

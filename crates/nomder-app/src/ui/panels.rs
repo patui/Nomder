@@ -185,7 +185,7 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     s.find_open = true;
     s.replace_open = false;
     if needs_preview {
-        s.set_mode(Mode::Split, tx);
+        s.request_mode(Mode::Split, tx);
     }
     tx.focus("find", true);
 }
@@ -210,7 +210,7 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         return;
     }
     if s.active_doc().is_some_and(|d| d.mode == crate::workspace::Mode::Live) {
-        s.set_mode(crate::workspace::Mode::Split, tx);
+        s.request_mode(crate::workspace::Mode::Split, tx);
     }
     let Some(d) = s.active_doc() else { return };
     if !d.mode.preview() || d.literal_page() {

@@ -21,6 +21,7 @@ pub mod semantic_windows;
 pub mod session;
 pub mod source_windows;
 pub mod table_edit;
+pub mod view_modes;
 pub mod window_geometry;
 pub mod wysiwyg_projection;
 pub mod live_edit;
