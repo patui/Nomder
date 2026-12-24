@@ -39,23 +39,23 @@ def narrow(binary,out):
         t=Path(d);doc=t/"Template.md";source="First\n\nLast\n";doc.write_text(source)
         with Inspector(binary,t/"host",[doc],watching=False,size=(580,900),scale=1,theme="dark") as ui:
             ui.rpc("hello",timeout=45);ui.tap("mode-split")
-            until(lambda:node(ui,"format-menu-trigger"),"compact More menu missing")
+            until(lambda:node(ui,"format-bold"),"compact toolbar missing")
+            assert not node(ui,"format-menu-trigger") and not node(ui,"table-actions-trigger"),"hidden More/Table entry is rendered"
             ui.rpc("wait",{"idle":True,"timeout":12},timeout=20)
             assert not node(ui,"format-math"),"narrow layout unexpectedly crowded"
             ui.tap("more");ui.tap("settings")
             until(lambda:node(ui,"settings-dark"),"dark settings absent")
             ui.tap("settings-dark");ui.tap("settings-back")
-            until(lambda:node(ui,"format-menu-trigger"),"toolbar did not return")
+            until(lambda:node(ui,"format-bold"),"toolbar did not return")
             ui.tap("input");key(ui,"Home",cmd=True);key(ui,"Down")
-            key(ui,"F6");until(lambda:(n:=node(ui,"format-menu-trigger")) and n.get("focused"),"F6 did not focus More")
-            key(ui,"Enter")
-            menu_keys=["format-menu-code-block","format-menu-math","format-menu-mermaid","format-menu-table","format-menu-checked-task"]
-            until(lambda:all(node(ui,k) for k in menu_keys),"new commands missing in More")
+            key(ui,"F6");until(lambda:(n:=node(ui,"format-visibility")) and n.get("focused"),"F6 did not focus the toolbar toggle")
+            # The narrow More menu was the only narrow route to templates; it is hidden for now (#42).
+            assert not node(ui,"format-menu-trigger") and not any(node(ui,k) for k in ["format-menu-code-block","format-menu-math"]),"hidden More menu is reachable"
             frame=screenshot(ui,out/"narrow-menu-dark.png")
-            ui.tap("format-menu-math");raw_source(ui,"First\n\n$$\nx^2\n$$\n\nLast\n")
-            key(ui,"z",cmd=True);raw_source(ui,source)
+            # Italic stays a direct narrow button while More is hidden.
+            assert node(ui,"format-italic") and node(ui,"format-bold"),"narrow direct buttons missing"
             assert doc.read_text()==source
-            return {"all_templates_in_more":True,"keyboard_route":True,"one_step_undo":True,"frame":frame}
+            return {"more_hidden":True,"keyboard_route":True,"narrow_direct_buttons":True,"frame":frame}
 
 if __name__=="__main__":
     p=argparse.ArgumentParser();p.add_argument("--binary",type=Path,required=True);p.add_argument("--out",type=Path,required=True);a=p.parse_args();a.out.mkdir(parents=True,exist_ok=True)

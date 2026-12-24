@@ -14,8 +14,16 @@ from PIL import Image
 
 BASE = importlib.util.spec_from_file_location("ins", Path(__file__).with_name("verify-format-insertions.py"))
 INS = importlib.util.module_from_spec(BASE); BASE.loader.exec_module(INS)
-Inspector, until, node, event, key, menu, blank_line, write_field = [INS.__dict__[k] for k in
-    ("Inspector", "until", "node", "event", "key", "menu", "blank_line", "write_field")]
+Inspector, until, node, event, key, blank_line, write_field = [INS.__dict__[k] for k in
+    ("Inspector", "until", "node", "event", "key", "blank_line", "write_field")]
+
+# The "More ▾" menu is hidden for now (#42); open insertions from the direct toolbar buttons.
+def menu(ui, action):
+    direct = {"format-menu-insert-image": "format-image", "format-menu-insert-link": "format-link"}[action]
+    assert not node(ui, "format-menu-trigger"), "hidden More entry is rendered"
+    until(lambda: node(ui, direct), "no direct command " + direct)
+    ui.tap(direct)
+
 
 
 def source(ui):
@@ -126,10 +134,11 @@ def main():
                    size=(1440, 900), scale=1, duration=400) as ui:
         ui.rpc("hello", timeout=45); ui.rpc("wait", {"idle": True, "timeout": 20}, timeout=30)
         for _ in range(4):
-            if node(ui, "format-menu-trigger"):
+            if node(ui, "format-image"):
                 break
             ui.tap("mode-split"); time.sleep(0.4); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
-        until(lambda: node(ui, "format-menu-trigger"), "toolbar missing")
+        until(lambda: node(ui, "format-image"), "toolbar missing")
+        assert not node(ui, "format-menu-trigger") and not node(ui, "table-actions-trigger"), "hidden More/Table entry is rendered"
         original = source(ui)
 
         ha = "assets/" + hashed("photo", img_a)

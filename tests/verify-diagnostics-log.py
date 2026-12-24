@@ -54,8 +54,9 @@ def main():
             key(ui, "b", cmd=True); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             refused_notice = (node(ui, "format-notice") or {}).get("text")
             # 3) More-menu italic
-            ui.tap("format-menu-trigger"); until(lambda: node(ui, "format-menu-h2"), "no menu italic: " + str([n.get("key") for n in ui.tree() if "format" in (n.get("key") or "")]))
-            ui.tap("format-menu-h2"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
+            # Heading via the direct H menu (the "More ▾" menu is hidden for now, #42).
+            ui.tap("format-heading-trigger"); until(lambda: node(ui, "format-heading-h2"), "no heading menu: " + str([n.get("key") for n in ui.tree() if "format" in (n.get("key") or "")]))
+            ui.tap("format-heading-h2"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             # 4) list end Enter, then bold (the #5 scenario)
             goto("SENTINEL_TWO", len("SENTINEL_TWO")); key(ui, "Enter"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             after_enter = text()

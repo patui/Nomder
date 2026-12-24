@@ -51,10 +51,16 @@ def key(ui, name, **mods):
     event(ui, "key", name=name, **mods)
 
 
+DIRECT = {"format-menu-insert-rule": "format-rule", "format-menu-insert-link": "format-link",
+          "format-menu-insert-image": "format-image"}
+
+
 def menu(ui, action):
-    ui.tap("format-menu-trigger")
-    until(lambda: node(ui, action), f"no native command {action}")
-    ui.tap(action)
+    # The "More ▾" menu is hidden for now (#42); use the direct toolbar button.
+    assert not node(ui, "format-menu-trigger"), "hidden More entry is rendered"
+    direct = DIRECT[action]
+    until(lambda: node(ui, direct), f"no native command {direct}")
+    ui.tap(direct)
 
 
 def first_line(ui, selection=False):
@@ -165,7 +171,7 @@ def replay(binary, out, baseline=False, narrow=False):
         assert doc.read_bytes() == BOM + SOURCE.encode()
         if narrow:
             ui.tap("mode-preview")
-            until(lambda: not node(ui, "format-menu-trigger"), "toolbar leaked into Preview")
+            until(lambda: not node(ui, "markdown-format-toolbar"), "toolbar leaked into Preview")
         until(lambda: snapshot(ui, out / "rendered-local-image.png") > 400,
               "actual pixels from the local image did not appear", seconds=22)
         if narrow:

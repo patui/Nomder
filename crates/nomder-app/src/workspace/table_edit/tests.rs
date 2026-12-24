@@ -19,6 +19,45 @@ fn keys(rt: &mut Runtime<State>, key: Key, mods: Mods) {
     settle(rt);
 }
 
+/// The "Table ▾" entry and its Shift+F10 shortcut are hidden for now (#42).
+/// Tests of the underlying table actions open the same menu through its state owner.
+fn open_table_menu(rt: &mut Runtime<State>) {
+    assert!(rt.find("table-actions-trigger").is_none(), "hidden Table entry is rendered");
+    rt.update(|s, tx| {
+        let id = s.active_id().unwrap();
+        s.toggle_table_menu(id, tx);
+    });
+    settle(rt);
+}
+
+fn table_menu_command(rt: &mut Runtime<State>, command: Command) {
+    rt.update(|s, tx| {
+        let serial = s.table_menu().expect("table menu open").serial;
+        s.table_command(serial, command, tx);
+    });
+    settle(rt);
+}
+
+fn menu_command(key: &str) -> Command {
+    match key {
+        "table-append-row" => Command::AppendRow,
+        "table-row-above" => Command::RowAbove,
+        "table-row-below" => Command::RowBelow,
+        "table-move-row-up" => Command::RowUp,
+        "table-move-row-down" => Command::RowDown,
+        "table-delete-row" => Command::DeleteRow,
+        "table-column-left" => Command::ColumnLeft,
+        "table-column-right" => Command::ColumnRight,
+        "table-move-column-left" => Command::MoveLeft,
+        "table-move-column-right" => Command::MoveRight,
+        "table-align-default" => Command::Align(nomder_core::table_edit::Alignment::Default),
+        "table-align-left" => Command::Align(nomder_core::table_edit::Alignment::Left),
+        "table-align-center" => Command::Align(nomder_core::table_edit::Alignment::Center),
+        "table-align-right" => Command::Align(nomder_core::table_edit::Alignment::Right),
+        other => panic!("unknown table menu key {other}"),
+    }
+}
+
 #[test]
 fn native_source_menu_moves_a_real_row_and_undo_restores_reversed_selection() {
     let f = Fixture::new();
@@ -29,9 +68,10 @@ fn native_source_menu_moves_a_real_row_and_undo_restores_reversed_selection() {
     let start = TABLE.find("second").unwrap();
     locate(&mut rt, start + 3, start);
     keys(&mut rt, Key::Function(10), Mods::SHIFT);
-    assert!(rt.find("table-move-row-up").is_some(), "source menu did not mount");
-    rt.click("table-move-row-up");
-    settle(&mut rt);
+    assert!(rt.state.table_menu().is_none(), "Shift+F10 opened the hidden Table menu");
+    open_table_menu(&mut rt);
+    assert!(rt.state.table_menu().is_some(), "source menu state did not open");
+    table_menu_command(&mut rt, Command::RowUp);
     assert_eq!(rt.state.active_doc().unwrap().editor().text, MOVED);
     assert_eq!(std::fs::read(&path).unwrap(), format!("\u{feff}{TABLE}").as_bytes());
     keys(&mut rt, Key::Text("z".into()), Mods::CMD.union(Mods::CTRL));
@@ -54,20 +94,16 @@ fn removing_a_column_requires_a_current_explicit_confirmation() {
     settle(&mut rt);
     let at = TABLE.find('B').unwrap();
     locate(&mut rt, at, at);
-    rt.click("table-actions-trigger");
-    settle(&mut rt);
-    rt.click("table-delete-column");
-    settle(&mut rt);
+    open_table_menu(&mut rt);
+    table_menu_command(&mut rt, Command::DeleteColumn);
     assert!(rt.find("table-delete-confirm").is_some());
     assert_eq!(rt.state.active_doc().unwrap().editor().text, TABLE);
     rt.click("table-delete-cancel");
     settle(&mut rt);
     assert!(!rt.state.active_doc().unwrap().editor().has_history());
     assert_eq!(rt.state.active_doc().unwrap().editor().text, TABLE);
-    rt.click("table-actions-trigger");
-    settle(&mut rt);
-    rt.click("table-delete-column");
-    settle(&mut rt);
+    open_table_menu(&mut rt);
+    table_menu_command(&mut rt, Command::DeleteColumn);
     rt.click("table-delete-confirm");
     settle(&mut rt);
     assert_eq!(rt.state.active_doc().unwrap().editor().text, WITHOUT_SECOND);
@@ -117,7 +153,11 @@ fn hidden_cells_cross_cell_selection_and_preview_are_not_write_targets() {
     settle(&mut rt);
     let at = hidden.find('B').unwrap();
     locate(&mut rt, at, at);
-    rt.click("table-actions-trigger");
+    assert!(rt.find("table-actions-trigger").is_none());
+    rt.update(|s, tx| {
+        let id = s.active_id().unwrap();
+        s.toggle_table_menu(id, tx);
+    });
     settle(&mut rt);
     assert!(rt.state.table_menu().is_none());
     assert_eq!(rt.state.active_doc().unwrap().editor().text, hidden);
@@ -157,18 +197,9 @@ fn every_enabled_table_menu_route_is_one_reversible_source_edit() {
         settle(&mut rt);
         let at = TABLE.find(witness).expect("unique cell");
         locate(&mut rt, at, at);
-        rt.click("table-actions-trigger");
-        settle(&mut rt);
-        assert!(rt.find(key).is_some(), "missing real control {key}");
-        if key == "table-align-right" {
-            // On the fixed 957x522 window the last action is initially clipped.
-            // Scroll the native popup (not the source) before clicking its last row.
-            let (x, y) = rt.find("table-align-default").expect("visible row in menu");
-            rt.wheel(x, y, -320.);
-            settle(&mut rt);
-        }
-        rt.click(key);
-        settle(&mut rt);
+        open_table_menu(&mut rt);
+        assert!(rt.state.table_menu().is_some(), "table menu did not open for {key}");
+        table_menu_command(&mut rt, menu_command(key));
         assert_eq!(rt.state.active_doc().unwrap().editor().text, expected, "{key}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), TABLE, "{key} wrote disk");
         keys(&mut rt, Key::Text("z".into()), Mods::CMD.union(Mods::CTRL));

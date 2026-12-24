@@ -34,8 +34,7 @@ def main():
             ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
     def trigger(ui, action):
         if action.startswith("menu:"):
-            ui.tap("format-menu-trigger"); until(lambda: node(ui, "format-menu-" + action.split(":")[1]), "no More item")
-            ui.tap("format-menu-" + action.split(":")[1])
+            ui.tap("format-" + action.split(":")[1])  # direct button; More hidden (#42)
         else:
             ui.tap("format-" + action)
         ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
@@ -49,6 +48,7 @@ def main():
                 ui.rpc("hello", timeout=45); ui.rpc("wait", {"idle": True, "timeout": 20}, timeout=30)
                 ui.rpc("input", {"events": [dict(t=0, type="tap", key="mode-editor")]}, timeout=60)
                 until(lambda: node(ui, "markdown-format-toolbar"), "no toolbar")
+                assert not node(ui, "format-menu-trigger") and not node(ui, "table-actions-trigger"), "hidden More/Table entry is rendered"
                 for action in actions:
                     ui.tap("input"); press(ui, [["Home", {"cmd": True}]] + ["Down"] * downs)
                     before = text_of(ui)
@@ -89,7 +89,7 @@ def main():
     case("quote-blank", "> Quote\n\n\n## Heading\n", 2, ["task", "quote"], not a.red)
     case("crlf-list-blank", "- [x] 天气不错\r\n\r\n\r\n\r\n## 1. 目标与范围\r\n", 2, ["task", "checked-task"], not a.red)
     case("paragraph-blank-control", "**text**\n\n\n## Heading\n", 1, ["task"], True)
-    case("narrow-more", logged, 2, ["menu:task", "menu:checked-task", "menu:quote"], not a.red, width=580)
+    case("narrow-hidden-entries", logged, 2, [], not a.red, width=580)
     case("interior-blank-refused", "- One\n\n- Two\n", 1, ["task", "checked-task"], False)
     case("blank-before-heading", "- One\n\n## Heading\n", 1, ["task"], not a.red)
     case("blank-before-rule", "**关联事项**\n\n\n---\n", 2, ["task", "checked-task", "quote"], not a.red)

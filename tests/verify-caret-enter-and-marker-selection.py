@@ -28,8 +28,7 @@ def main():
     def trigger(ui, action):
         if action.startswith("shortcut:"): key(ui, action.split(":")[1], cmd=True)
         elif action.startswith("menu:"):
-            ui.tap("format-menu-trigger"); until(lambda: node(ui, "format-menu-" + action.split(":")[1]), "no More item")
-            ui.tap("format-menu-" + action.split(":")[1])
+            ui.tap("format-" + action.split(":")[1])  # direct button; More hidden (#42)
         else: ui.tap("format-" + action)
         ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
 
@@ -43,6 +42,7 @@ def main():
                 ui.rpc("hello", timeout=45); ui.rpc("wait", {"idle": True, "timeout": 20}, timeout=30)
                 ui.rpc("input", {"events": [dict(t=0, type="tap", key="mode-editor")]}, timeout=60)
                 until(lambda: node(ui, "markdown-format-toolbar"), "no toolbar")
+                assert not node(ui, "format-menu-trigger") and not node(ui, "table-actions-trigger"), "hidden More/Table entry is rendered"
                 for action in actions:
                     ui.tap("input"); press(ui, steps)
                     before = text_of(ui)
@@ -84,7 +84,7 @@ def main():
     case("enter-after-task", "- [x] One\n- [ ] Two", [END, "Enter"], ["bold", "code"], appended)
     case("enter-after-nested", "- Root\n  - Leaf", [END, "Enter"], ["bold", "strike"], appended)
     case("enter-after-unordered-crlf", "- One\r\n- Two", [END, "Enter"], ["bold", "shortcut:b"], appended)
-    case("enter-after-list-narrow-more", "- One\n- Two", [END, "Enter"], ["menu:strike", "menu:code", "shortcut:b"], appended, width=580)
+    case("enter-after-list-narrow-more", "- One\n- Two", [END, "Enter"], ["shortcut:b", "shortcut:i"], appended, width=580)
     case("enter-after-quote", "> Quote", [END, "Enter"], ["bold"], appended)
     # Bug B: caret right after trailing spaces.
     case("trailing-space-list-item", "- One\n- Two ", [END], ["bold", "italic"], appended)

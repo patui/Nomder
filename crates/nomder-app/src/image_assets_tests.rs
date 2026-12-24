@@ -304,10 +304,16 @@ fn large_read_only_documents_refuse_image_drops() {
 
 // ---- #34: Insert image dialog copies external images to <doc_dir>/assets/ ----
 
+/// Opens Insert image/link from its direct toolbar button. The "More ▾" menu
+/// that previously hosted these entries is hidden for now (#42).
 fn insert_menu(rt: &mut Runtime<State>, key: &str) {
-    rt.click("format-menu-trigger");
-    settle(rt);
-    rt.click(key);
+    let direct = match key {
+        "format-menu-insert-link" => "format-link",
+        "format-menu-insert-image" => "format-image",
+        other => panic!("no direct toolbar button for {other}"),
+    };
+    assert!(rt.find(direct).is_some(), "missing {direct}");
+    rt.click(direct);
     settle(rt);
 }
 

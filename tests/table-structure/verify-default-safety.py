@@ -117,9 +117,11 @@ def boundaries(binary,root):
     with Inspector(binary,root/"editor",[doc],watching=False,autosave=False,size=(1020,780),duration=160) as ui:
         ui.rpc("hello",timeout=45);ui.wait("Component",seconds=30)
         event(ui,type="tap",key="mode-editor")
-        wait(lambda:node(ui,"table-actions-trigger") and node(ui,"input"),"ordinary editor did not mount",timeout=90)
-        ui.tap("table-actions-trigger")
-        wait(lambda:(n:=node(ui,"format-notice")) and "unavailable" in (n.get("text") or n.get("label") or ""),"oversize action was not refused")
+        wait(lambda:node(ui,"markdown-format-toolbar") and node(ui,"input"),"ordinary editor did not mount",timeout=90)
+        # The Table entry and Shift+F10 are hidden for now (#42).
+        shortcut(ui,"F10",shift=True)
+        ui.rpc("wait",{"idle":True,"timeout":12},timeout=16)
+        assert not node(ui,"table-actions-trigger"),"hidden Table entry is rendered"
         assert not node(ui,"table-move-row-down") and doc.read_bytes()==data(source)
     big=root/"Read-only.md";big.write_text(BEFORE+"\n\n"+("read only paragraph with bounded words\n"*470000))
     assert big.stat().st_size>16*1024*1024
