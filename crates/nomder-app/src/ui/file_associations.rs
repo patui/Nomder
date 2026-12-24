@@ -1,8 +1,8 @@
 use super::theme::Palette;
 use crate::workspace::State;
 use nomder_platform::file_associations::{EXTENSIONS, Registration};
-use rune::{Color, El, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, DialogMetrics, Kit};
+use rune::{El, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 #[derive(Debug)]
 pub(crate) struct Panel {
@@ -10,7 +10,8 @@ pub(crate) struct Panel {
     note: Option<String>,
 }
 
-pub(super) fn open(s: &mut State, _: &mut Tx) {
+/// Reads the current registration when the File associations section opens.
+pub(super) fn load(s: &mut State) {
     s.association_panel = Some(Panel {
         registration: read_status(),
         note: None,
@@ -75,9 +76,10 @@ fn open_default_apps(s: &mut State) {
     });
 }
 
-pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
+/// Inline controls for the File associations settings section (no dialog).
+pub(super) fn section(s: &State, k: &Kit) -> El {
     let Some(panel) = &s.association_panel else {
-        return;
+        return col().key("association-body").w_full();
     };
     let palette = Palette::new(s.dark);
     let (status, indicator, description) = match &panel.registration {
@@ -228,41 +230,7 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
                 .w_full(),
         );
     }
-    // Rune dialogs opt out of body padding by default. Use the dialog's own gutters
-    // so the title, content and footer stay aligned when text scaling changes.
-    let done = Button::new("Done")
-        .control_size(ControlSize::Large)
-        .variant(ButtonVariant::Submit)
-        .skin_with(|skin| skin.fill(Color::srgb_u8(47, 101, 218)).ink(Color::WHITE))
-        .build(k)
-        .key("association-close")
-        .min_w(76.)
-        .on_press(|s: &mut State| s.association_panel = None);
-    let mut dialog_kit = k.clone();
-    dialog_kit.metrics.dialog = Some(DialogMetrics {
-        padding: 18.,
-        title: Some(
-            rune::TextStyle {
-                size: k.text_size(17.),
-                ..k.ty.ui_medium
-            }
-            .lh(k.text_size(22.)),
-        ),
-        fill: Some(palette.reading),
-        border_color: Some(palette.divider),
-        border_width: 1.,
-        ..DialogMetrics::kit(k)
-    });
-    Dialog::new("file-associations", "File associations")
-        .width(438.)
-        .fit()
-        .body_padded(true)
-        .body_scrollable(true)
-        .open(true)
-        .on_close(|s: &mut State| s.association_panel = None)
-        .child(body)
-        .footer(done)
-        .build(&dialog_kit, overlays);
+    body.key("settings-file-associations-panel").pt(4.)
 }
 
 fn action(k: &Kit, key: &'static str, label: &str, variant: ButtonVariant) -> El {

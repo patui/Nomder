@@ -653,9 +653,7 @@ pub(super) fn open_associations_from_settings(rt: &mut Runtime<State>) {
     if !rt.state.settings.is_open() {
         more(rt, "settings");
     }
-    rt.click("settings-system");
-    settle(rt);
-    rt.click("settings-associations");
+    rt.click("settings-file-associations");
     settle(rt);
 }
 
@@ -663,7 +661,14 @@ pub(super) fn open_associations_from_settings(rt: &mut Runtime<State>) {
 fn file_association_settings_can_register_open_defaults_and_remove() {
     let mut rt = runtime(&[]);
     open_associations_from_settings(&mut rt);
-    assert!(rt.find("file-associations-dialog").is_some());
+    // The controls are inline in the dedicated section, not in a dialog.
+    assert_eq!(
+        rt.state.settings.section,
+        crate::ui::settings_route::Section::FileAssociations
+    );
+    assert!(rt.find("settings-file-associations-panel").is_some());
+    assert!(rt.find("file-associations-dialog").is_none());
+    assert!(rt.find("association-close").is_none());
     let shown = |rt: &Runtime<State>, label: &str| {
         rt.elements()
             .iter()
@@ -690,17 +695,22 @@ fn file_association_settings_can_register_open_defaults_and_remove() {
     rt.click("association-unregister");
     settle(&mut rt);
     assert!(shown(&rt, "Removed Nomder's Open with registration."));
-    rt.click("association-close");
+    // Leaving the section and coming back re-reads the registration status.
+    rt.click("settings-system");
     settle(&mut rt);
-    assert!(rt.state.association_panel.is_none());
+    assert!(rt.find("settings-file-associations-panel").is_none());
+    assert!(rt.find("settings-associations").is_none());
+    assert!(rt.find("settings-diagnostics").is_some());
     open_associations_from_settings(&mut rt);
+    assert!(shown(&rt, "Not added to Open with"));
+    // No nested dialog: Escape returns to the app directly.
     key(&mut rt, Key::Escape);
     settle(&mut rt);
-    assert!(rt.state.association_panel.is_none());
+    assert!(!rt.state.settings.is_open());
 }
 
 #[test]
-fn file_association_dialog_has_aligned_gutters_and_separate_footer() {
+fn file_association_section_controls_fit_the_settings_pane() {
     use nomder_core::window_geometry::MIN_SIZE;
     let mut fills = Vec::new();
     for dark in [false, true] {
@@ -717,19 +727,24 @@ fn file_association_dialog_has_aligned_gutters_and_separate_footer() {
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key}"))
         };
-        let panel = node("file-associations-dialog");
+        let content = node("settings-content");
+        let panel = node("settings-file-associations-panel");
         let card = node("association-status-card");
         let defaults = node("association-system-section");
-        let done = node("association-close");
-        let gutter = card.rect[0] - panel.rect[0];
-        assert!(gutter >= 12., "missing body gutter: {gutter}");
+        assert!(rt.find("file-associations-dialog").is_none());
+        assert!(
+            panel.rect[0] >= content.rect[0]
+                && panel.rect[0] + panel.rect[2] <= content.rect[0] + content.rect[2] + 1.,
+            "association panel must stay inside the settings pane"
+        );
+        assert!((card.rect[0] - panel.rect[0]).abs() < 1.);
         assert!((defaults.rect[0] - card.rect[0]).abs() < 1.);
-        assert!(done.rect[1] >= defaults.rect[1] + defaults.rect[3]);
-        assert!(done.rect[0] >= panel.rect[0] + panel.rect[2] * 0.5);
-        assert!(done.rect[1] + done.rect[3] <= MIN_SIZE.1);
-        fills.push((panel.fill, card.fill));
+        assert!(defaults.rect[1] >= card.rect[1] + card.rect[3]);
+        assert!(rt.find("association-register").is_some());
+        assert!(rt.find("association-defaults").is_some());
+        fills.push(card.fill);
     }
-    assert_ne!(fills[0], fills[1], "dialog should follow the app theme");
+    assert_ne!(fills[0], fills[1], "status card should follow the app theme");
 }
 
 #[test]

@@ -92,12 +92,22 @@ fn shortcut_settings_uses_existing_preferences_and_nested_back_stays_on_settings
     rt.click("settings-system");
     settle(&mut rt);
     assert!(rt.find("settings-diagnostics").is_some());
-    rt.click("settings-associations");
+    assert!(rt.find("settings-associations").is_none());
+    rt.click("settings-file-associations");
     settle(&mut rt);
-    assert!(rt.state.association_panel.is_some());
+    assert_eq!(
+        rt.state.settings.section,
+        crate::ui::settings_route::Section::FileAssociations
+    );
+    assert!(rt.find("settings-file-associations-panel").is_some());
+    assert!(rt.find("association-register").is_some());
+    assert!(rt.find("file-associations-dialog").is_none());
+    // The inline section is not a nested dialog, so Escape leaves Settings.
     rt.key(command('w'));
     settle(&mut rt);
-    assert!(rt.state.association_panel.is_none());
+    assert!(!rt.state.settings.is_open());
+    rt.key(command(','));
+    settle(&mut rt);
     assert!(rt.state.settings.is_open());
     key(&mut rt, Key::Escape);
     settle(&mut rt);
@@ -234,4 +244,109 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
         settle(&mut rt);
         assert!(!rt.state.settings.is_open());
     }
+}
+
+fn focused_key(rt: &rune::Runtime<crate::workspace::State>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|node| node.focused)
+        .and_then(|node| node.key)
+}
+
+#[test]
+fn about_section_shows_only_app_name_and_version_and_is_keyboard_reachable() {
+    use crate::ui::settings_route::Section;
+    for (width, height) in [(980., 650.), (440., 420.)] {
+        let mut rt = crate::app::build()
+            .with_state(crate::workspace::State::default())
+            .headless_runtime((width, height), rune::Env::new(false, 1.));
+        rt.key(command(','));
+        settle(&mut rt);
+        assert!(rt.find("settings-about").is_some());
+        // Tab from the initial Back focus walks the navigation in order.
+        let mut visited = vec![focused_key(&rt)];
+        for _ in 0..12 {
+            if focused_key(&rt).as_deref() == Some("settings-about") {
+                break;
+            }
+            key(&mut rt, Key::Tab);
+            settle(&mut rt);
+            visited.push(focused_key(&rt));
+        }
+        assert_eq!(
+            focused_key(&rt).as_deref(),
+            Some("settings-about"),
+            "About not reachable by Tab at {width}: {visited:?}"
+        );
+        key(&mut rt, Key::Text(" ".into()));
+        settle(&mut rt);
+        assert!(rt.state.settings.is_open());
+        assert_eq!(rt.state.settings.section, Section::About);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("settings-section-title"))
+            .and_then(|e| e.text);
+        assert_eq!(title.as_deref(), Some("About"));
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                matches!(
+                    e.key.as_deref(),
+                    Some("settings-about-name" | "settings-about-version")
+                )
+            })
+            .filter_map(|e| e.text)
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                "Nomder".to_owned(),
+                format!("Version {}", env!("CARGO_PKG_VERSION"))
+            ]
+        );
+        let content_texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("settings-about-"))
+            })
+            .filter_map(|e| e.text)
+            .collect();
+        assert!(
+            content_texts
+                .iter()
+                .all(|t| !t.contains("http") && !t.contains("github")),
+            "About must not show a repository URL: {content_texts:?}"
+        );
+        key(&mut rt, Key::Escape);
+        settle(&mut rt);
+        assert!(!rt.state.settings.is_open());
+    }
+}
+
+#[test]
+fn file_associations_section_is_listed_between_images_and_system() {
+    let mut rt = runtime(&[]);
+    rt.key(command(','));
+    settle(&mut rt);
+    let rect = |rt: &rune::Runtime<crate::workspace::State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} missing"))
+            .rect
+    };
+    let images = rect(&rt, "settings-images")[1];
+    let associations = rect(&rt, "settings-file-associations")[1];
+    let system = rect(&rt, "settings-system")[1];
+    let about = rect(&rt, "settings-about")[1];
+    assert!(images < associations && associations < system && system < about);
+    rt.click("settings-system");
+    settle(&mut rt);
+    assert!(rt.find("settings-associations").is_none());
+    assert!(rt.find("settings-diagnostics").is_some());
 }

@@ -5,7 +5,9 @@ pub(crate) enum Section {
     Appearance,
     Editing,
     Images,
+    FileAssociations,
     System,
+    About,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

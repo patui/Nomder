@@ -181,7 +181,7 @@ Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 IC
 
 ## Windows 文件关联
 
-在 Nomder 右上角选择「⋮ → Settings… → System → File associations…」。点 **Add to Open with**，就能在当前 Windows 用户的「打开方式」里看到 Nomder，支持 `.md`、`.markdown`、`.mdown`，不关联 `.txt`，也不需要管理员权限。要让双击默认打开 Nomder，点击 **Open Windows Settings**，然后在系统设置中逐个选择文件类型。Nomder 不会自行更改默认应用。
+在 Nomder 右上角选择「⋮ → Settings… → File associations」。点 **Add to Open with**，就能在当前 Windows 用户的「打开方式」里看到 Nomder，支持 `.md`、`.markdown`、`.mdown`，不关联 `.txt`，也不需要管理员权限。要让双击默认打开 Nomder，点击 **Open Windows Settings**，然后在系统设置中逐个选择文件类型。Nomder 不会自行更改默认应用。
 
 可在同一界面移除当前程序的注册，不会卸载另一个已注册的 Nomder 副本。如果移动了便携程序，可以用新位置打开 Nomder 后重新注册。批量部署仍可使用 `packaging/windows/Set-NomderFileAssociation.ps1`，但手动操作不再需要脚本。
 

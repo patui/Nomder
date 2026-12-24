@@ -359,8 +359,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             s.drop_files(files, tx);
         }
     });
-    #[cfg(any(target_os = "windows", test))]
-    file_associations::dialog(s, &k, &mut overlays);
     let (width, height) = cx.window_size();
     preview_media::overlays(s, &k, [width, height], &mut overlays);
     files::create_dialog(s,&k,&mut overlays);

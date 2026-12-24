@@ -9,7 +9,9 @@ fn name(section: Section) -> &'static str {
         Section::Appearance => "Appearance",
         Section::Editing => "Editing & recovery",
         Section::Images => "Images & privacy",
+        Section::FileAssociations => "File associations",
         Section::System => "System",
+        Section::About => "About",
     }
 }
 
@@ -77,7 +79,7 @@ pub(super) fn navigation(
     } else {
         col().w_full().gap(2.)
     };
-    for (id, sec, short, glyph) in [
+    let rows = [
         (
             "settings-appearance",
             Section::Appearance,
@@ -91,8 +93,16 @@ pub(super) fn navigation(
             &glyphs::CURSOR_TEXT,
         ),
         ("settings-images", Section::Images, "Images", &glyphs::LOCK),
+        (
+            "settings-file-associations",
+            Section::FileAssociations,
+            "Associations",
+            &glyphs::FILE,
+        ),
         ("settings-system", Section::System, "System", &glyphs::INFO),
-    ] {
+        ("settings-about", Section::About, "About", &glyphs::SPARKLE),
+    ];
+    for (id, sec, short, glyph) in rows {
         let active = sec == s.settings.section;
         let label = if compact { short } else { name(sec) };
         let mut item = row()
@@ -116,6 +126,11 @@ pub(super) fn navigation(
             .on_press(move |s: &mut State| {
                 s.font_picker.dismiss();
                 s.settings.select(sec);
+                #[cfg(any(target_os = "windows", test))]
+                if sec == Section::FileAssociations {
+                    // Read the current registration each time the section opens.
+                    super::file_associations::load(s);
+                }
             });
         if !compact {
             item = item.w_full().child(icon(glyph, 16.).color(if active {
