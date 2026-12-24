@@ -12,6 +12,7 @@ pub(super) struct Plan {
     pub styles: Vec<Run>,
     pub lines: Vec<StructuralLine>,
     pub items: Vec<ListItem>,
+    pub codes: Vec<super::CodeBlock>,
 }
 
 pub(super) fn classify(e: &Event<'_>) -> RawKind {
@@ -37,10 +38,10 @@ impl SourceLines {
                 .collect(),
         )
     }
-    fn row(&self, off: usize) -> usize {
+    pub(super) fn row(&self, off: usize) -> usize {
         self.0.partition_point(|&x| x <= off) - 1
     }
-    fn bounds(&self, s: &str, row: usize) -> Range<usize> {
+    pub(super) fn bounds(&self, s: &str, row: usize) -> Range<usize> {
         let start = self.0[row];
         let end = self.0.get(row + 1).copied().unwrap_or(s.len());
         start..(start + s[start..end].trim_end_matches(['\r', '\n']).len())
@@ -69,6 +70,7 @@ fn row_line(
     }
     Ok(StructuralLine {
         row,
+        display_row: row,
         prefix: bounds.start..prefix_end,
         body_start: prefix_end,
         body_end: bounds.end,
@@ -93,6 +95,9 @@ pub(super) fn certified(
 ) -> Result<Plan, RawKind> {
     let (first, root) = tokens.first().ok_or(RawKind::Syntax)?;
     let root_kind = classify(first);
+    if matches!(first, Event::Start(Tag::CodeBlock(_))) {
+        return super::code::certified_fence(src, rows, tokens);
+    }
     let entirety = &src[root.clone()];
     // The native field indexes LF rows. Preserve lone CR input as raw rather
     // than treating a parser-only line break as another visual row.

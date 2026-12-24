@@ -25,7 +25,7 @@ MIXED = (
     "```rust\r\nfn f() {}\r\n```\r\n\r\n"
     "<raw@example.invalid>\r\n"
 )
-VISIBLE = MIXED.replace("**中文**", "中文").replace("# Heading text", "Heading text").replace("*emphasis*", "emphasis").replace("**bold**", "bold").replace("**keep**", "keep")
+VISIBLE = MIXED.replace("**中文**", "中文").replace("# Heading text", "Heading text").replace("*emphasis*", "emphasis").replace("**bold**", "bold").replace("**keep**", "keep").replace("```rust\r\nfn f() {}\r\n```", "fn f() {}")
 SCREEN = (1120, 860)
 STYLE_RUN = "HHHHHHHH"
 STYLE_RAW = f"# {STYLE_RUN}\n\n{STYLE_RUN}\n\n**{STYLE_RUN}**\n\n{STYLE_RUN}\n\n"
@@ -141,7 +141,7 @@ def edit_case(binary, output):
         mode(ui, "live", VISIBLE)
         # Every source literal in unsupported blocks remains exposed.
         live = display(ui, VISIBLE)
-        assert "```rust" in live["text"] and "<raw@example.invalid>" in live["text"]
+        assert "```rust" not in live["text"] and "fn f() {}" in live["text"] and "<raw@example.invalid>" in live["text"]
         first = screenshot(ui, run / "mixed-live.png")
         clip_input(ui, run / "mixed-live.png", run / "mixed-live-input.png")
         mode(ui, "editor", MIXED)
@@ -422,7 +422,7 @@ def style_case(binary, output, scale):
 
 def raw_cue_case(binary, output):
     run=output/"raw-cue"; run.mkdir(); p=run/"Fallback.md"
-    raw="Don't lose R&D: **keep** 2--3 ...\r\n\r\n```rs\r\nlet x = 1;\r\n```\r\n\r\n<raw@example.invalid>"
+    raw="Don't lose R&D: **keep** 2--3 ...\r\n\r\n ```rs\r\nlet x = 1;\r\n```\r\n\r\n<raw@example.invalid>"
     shown=raw.replace("**keep**","keep")
     p.write_bytes(BOM+raw.encode());before=file_stamp(p)
     with Inspector(binary,run/"host",[p],watching=False,autosave=False,size=SCREEN,scale=1) as ui:
@@ -432,7 +432,7 @@ def raw_cue_case(binary, output):
         ui.tap("input");key(ui,"Home",cmd=True)
         until(lambda: hint()=="2 blocks shown as Markdown source","unexplained or incorrect raw-fallback count")
         idle(ui); before_y=field(ui)["rect"][1]
-        key(ui,"Down");key(ui,"Down");key(ui,"Home")
+        key(ui,"Down");key(ui,"Down");key(ui,"Home");key(ui,"Right")
         until(lambda: hint()=="Editing Markdown source: Code block","real caret on fence did not expose original-source status")
         key(ui,"End",cmd=True);key(ui,"Left")
         until(lambda: hint()=="Editing Markdown source: Link","link was not identified as editable raw source")

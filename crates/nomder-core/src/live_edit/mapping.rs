@@ -66,6 +66,11 @@ impl Projection {
     }
 
     pub fn caret(&self, v: usize) -> Result<usize, Refusal> {
+        // One existing empty body line is a real edit target, even when the
+        // protected opener and terminator meet at its single visible caret.
+        if let Some(code) = self.code_at(v).filter(|c| c.visible.is_empty()) {
+            return Ok(code.body.start);
+        }
         let (first, last) = self.edges(v)?;
         if first == last {
             return Ok(first);

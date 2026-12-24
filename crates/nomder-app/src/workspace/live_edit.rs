@@ -239,6 +239,7 @@ impl Surface {
         change: Change,
         after: SelectionAfter,
     ) -> bool {
+        let exact_code = change.exact_code;
         let range = change.source;
         let replacement = change.replacement;
         if let Some(b) = source.input_budget()
@@ -260,16 +261,48 @@ impl Surface {
             }
             SelectionAfter::Preserve => prior,
         };
-        let applied = source.undo_group(|s| {
-            s.set_selection(range.start, range.end);
-            if s.range() != (range.start, range.end) {
-                s.set_selection(prior.0, prior.1);
+        let applied = if exact_code {
+            // The validated body splice may contain a CRLF. Rune insert()
+            // sanitizes LF and could invalidate the proven projection.
+            // Use the same recorded single-source transaction as list edits.
+            if !source.text.is_char_boundary(range.start)
+                || !source.text.is_char_boundary(range.end)
+                || range.start > range.end
+            {
                 return false;
             }
-            s.insert(&replacement);
-            s.set_selection(next_selection.0, next_selection.1);
+            let mut candidate = source.text.clone();
+            candidate.replace_range(range.clone(), &replacement);
+            if !candidate.is_char_boundary(next_selection.0)
+                || !candidate.is_char_boundary(next_selection.1)
+                || change
+                    .next
+                    .source_selection(
+                        change.next.to_display(next_selection.0),
+                        change.next.to_display(next_selection.1),
+                    )
+                    .ok()
+                    != Some(next_selection)
+            {
+                return false;
+            }
+            source.undo_group(|s| {
+                s.replace_text_recorded(candidate);
+                s.set_selection(next_selection.0, next_selection.1);
+            });
             true
-        });
+        } else {
+            source.undo_group(|s| {
+                s.set_selection(range.start, range.end);
+                if s.range() != (range.start, range.end) {
+                    s.set_selection(prior.0, prior.1);
+                    return false;
+                }
+                s.insert(&replacement);
+                s.set_selection(next_selection.0, next_selection.1);
+                true
+            })
+        };
         if applied {
             self.canonical_selection = (source.anchor, source.focus);
             self.source_revision = source.content_revision();
@@ -329,6 +362,15 @@ impl Document {
             .is_some_and(|l| l.pending.is_some() || l.field.is_composing())
     }
 
+    /// The Markdown formatting toolbar cannot use a code-body selection as
+    /// permission to edit a fence or interpret literal code as a Markdown list.
+    pub(crate) fn live_code_selection(&self) -> bool {
+        self.mode == Mode::Live
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.view.touches_code(l.field.anchor, l.field.focus))
+    }
     pub(crate) fn mapped_live_selection(&self) -> bool {
         if self.mode != Mode::Live {
             return true;
@@ -580,6 +622,7 @@ impl State {
         &mut self,
         target: InputTarget,
         c: &rune::ClipboardContent,
+        tx: &mut Tx,
     ) -> bool {
         let Some(d) = self.active_doc().filter(|d| target.matches(d)) else {
             return true;
@@ -603,7 +646,61 @@ impl State {
             self.status="This paste exceeds Live Edit’s 256 KiB limit. Use Source; your clipboard is unchanged.".into();
             return true;
         }
+        // Rune's native paste intentionally normalizes CRLF. In certified
+        // code bodies, preserve the supplied CRLF payload as an exact source
+        // splice instead; the same single canonical undo owner writes.
+        if c.text().contains('\r') && d.live_code_selection() {
+            return self.live_paste_exact_code(target, c.text(), tx);
+        }
         false
+    }
+    fn live_paste_exact_code(&mut self, target: InputTarget, content: &str, tx: &mut Tx) -> bool {
+        let Some(d) = self
+            .active_doc_mut()
+            .filter(|d| target.matches(d) && d.editable())
+        else {
+            return true;
+        };
+        let Some(mut l) = d.live.take() else {
+            return true;
+        };
+        if l.field.is_composing()
+            || l.pending.is_some()
+            || !l.current(d.editor())
+            || l.field_revision != l.field.content_revision()
+            || l.field.text != l.view.visible
+        {
+            d.live = Some(l);
+            self.status =
+                "Finish the current Live Edit before pasting. Your clipboard is unchanged.".into();
+            return true;
+        }
+        let selection = (l.field.anchor, l.field.focus);
+        let (a, b) = l.field.range();
+        let mut proposed = l.view.visible.clone();
+        proposed.replace_range(a..b, content);
+        let after = a + content.len();
+        let accepted = l
+            .plan_input(d, selection, &proposed, after, false)
+            .is_some_and(|change| {
+                change.exact_code
+                    && l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(after))
+            });
+        l.input_epoch = l.input_epoch.wrapping_add(1);
+        if accepted {
+            l.field.replace_text(&l.view.visible);
+            l.field.set_selection(after, after);
+            l.finish_field();
+            d.live = Some(l);
+            self.status.clear();
+            self.note_source_change(target.doc, tx);
+            tx.focus("input", false);
+        } else {
+            l.pending = Some(proposed);
+            d.live = Some(l);
+            self.status = "Live Edit kept the original Markdown. Review the unapplied edit.".into();
+        }
+        true
     }
     pub(crate) fn live_changed(&mut self, target: InputTarget, tx: &mut Tx) {
         let can_recover = self.autosave && self.drafts.is_some();
@@ -684,7 +781,19 @@ impl State {
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.logo {
             return None;
         }
+        if ev.key == Key::Enter {
+            let d = self.active_doc()?;
+            // Only code consumes Enter here. Outside code retain the W2 list
+            // Enter/normal native route. Leave an active composition to Rune.
+            if !target.matches(d)
+                || !d.live_code_selection()
+                || d.live.as_ref().is_some_and(|l| l.field.is_composing())
+            {
+                return None;
+            }
+        }
         let command = match ev.key {
+            Key::Enter => StructuralEdit::Enter,
             Key::Backspace if !ev.mods.shift => StructuralEdit::Backspace,
             Key::Delete if !ev.mods.shift => StructuralEdit::Delete,
             Key::Tab if ev.mods.shift => StructuralEdit::Outdent,

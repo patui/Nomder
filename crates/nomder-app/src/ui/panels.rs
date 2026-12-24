@@ -118,6 +118,10 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
             s.dark,
             |s, _| s.toggle_replace_row(),
         ));
+    } else if s.active_doc().is_some_and(|d| d.mode == crate::workspace::Mode::Live && d.editable()) {
+        // Same explicit transition as Ctrl+H, never an invisible source edit.
+        find_row = find_row.child(button("live-replace-source", "Replace in Source", s.dark,
+            |s,tx| s.reveal_replace(tx)));
     }
     find_row = find_row.child(button("close-find", "×", s.dark, |s, _| {
         s.find_open = false;
@@ -204,6 +208,9 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         };
         tx.wake_after(std::time::Duration::from_millis(30));
         return;
+    }
+    if s.active_doc().is_some_and(|d| d.mode == crate::workspace::Mode::Live) {
+        s.set_mode(crate::workspace::Mode::Split, tx);
     }
     let Some(d) = s.active_doc() else { return };
     if !d.mode.preview() || d.literal_page() {

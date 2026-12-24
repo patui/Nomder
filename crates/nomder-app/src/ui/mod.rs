@@ -84,7 +84,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = s.active_doc();
-    let show_find = s.find_open && d.is_some_and(|d| d.mode.preview() || s.replace_available());
+    let show_find = s.find_open && d.is_some_and(|d| d.mode.preview() || d.mode == Mode::Live || s.replace_available());
     let hits = if show_find && d.is_some_and(|d| d.large.is_none()) {
         d.map(|d| s.preview_search.hits(d, &s.query.text, s.find_options()))
     } else {

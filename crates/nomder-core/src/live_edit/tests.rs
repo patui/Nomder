@@ -16,7 +16,7 @@ fn unsupported_is_local_and_parser_context_is_never_guessed() {
         "\\*escaped*",
         "a &amp; b",
         "- **task**\n  continuation",
-        "~~~\n**literal**\n~~~",
+        "  ~~~\n**literal**\n~~~",
     ] {
         let source = format!("# Heading\r\n\r\n{barrier}\n\n**after**\n\n[ref]: link.md\n");
         let expected = format!("Heading\r\n\r\n{barrier}\n\nafter\n\n[ref]: link.md\n");
@@ -116,13 +116,14 @@ fn every_payload_edge_preserves_its_markers_and_untouched_source_bytes() {
             let raw = format!("{opener}{payload}{closer}\r\n\r\n```\r\n**untouched**\r\n```");
             let view = Projection::parse(&raw).unwrap();
             let tail = "\r\n\r\n```\r\n**untouched**\r\n```";
-            assert_eq!(view.visible, format!("{payload}{tail}"));
+            let view_tail = "\r\n\r\n**untouched**";
+            assert_eq!(view.visible, format!("{payload}{view_tail}"));
             for &anchor in &edges {
                 for &focus in &edges {
                     let (lo, hi) = (anchor.min(focus), anchor.max(focus));
                     let updated = format!("{}界{}", &payload[..lo], &payload[hi..]);
                     assert_eq!(
-                        write(&raw, (anchor, focus), &format!("{updated}{tail}"), lo + 3).unwrap(),
+                        write(&raw, (anchor, focus), &format!("{updated}{view_tail}"), lo + 3).unwrap(),
                         format!("{opener}{updated}{closer}{tail}"),
                         "{raw:?}: {anchor}->{focus}"
                     );
@@ -138,7 +139,7 @@ fn every_payload_edge_preserves_its_markers_and_untouched_source_bytes() {
 fn ordinary_punctuation_is_lossless_and_fallbacks_identify_the_real_source_block() {
     let source = "Don't **hide** R&D -- or... C:\\Users.
 
-```rs
+  ```rs
 *raw*
 ```
 
