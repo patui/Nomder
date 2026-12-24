@@ -62,10 +62,6 @@ fn back(s: &mut State, tx: &mut Tx) {
 }
 
 fn has_child(s: &State) -> bool {
-    #[cfg(any(target_os = "windows", test))]
-    if s.association_panel.is_some() {
-        return true;
-    }
     s.settings.confirm_clear
 }
 
@@ -107,11 +103,6 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> Option<bool
             Some(true)
         }
         KeyAction::DismissChild => {
-            #[cfg(any(target_os = "windows", test))]
-            if s.association_panel.take().is_some() {
-                tx.focus("settings-associations", false);
-                return Some(true);
-            }
             s.settings.confirm_clear = false;
             tx.focus("settings-clear", false);
             Some(true)
@@ -239,7 +230,9 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
         Section::Appearance => appearance(content, s, k, stacked, &mut overlays),
         Section::Editing => editing(content, s, k),
         Section::Images => images(content, s, k),
+        Section::FileAssociations => file_associations(content, s, k),
         Section::System => system(content, s, k),
+        Section::About => about(content, k),
     };
     if !s.status.is_empty() {
         content = content.child(hint(k, &s.status));
@@ -281,8 +274,6 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
         .child(window::titlebar(s, cx, p))
         .child(el().w_full().h(1.).fill(p.divider))
         .child(panes.w_full().grow(1.).min_h(0.));
-    #[cfg(any(target_os = "windows", test))]
-    super::file_associations::dialog(s, k, &mut overlays);
     let root = root.on_drop_files(|s: &mut State, files, tx| open_files(s, files, tx));
     rune_kit::root(root, overlays)
 }
@@ -388,19 +379,46 @@ fn images(body: El, s: &State, k: &Kit) -> El {
     body.child(hint(k, "Clear saved image cache entries?"))
         .child(buttons)
 }
-fn system(body: El, s: &State, k: &Kit) -> El {
+// File association controls are shown inline in their own section. The
+// registration module is compiled on Windows and in tests only; other
+// platforms show a short note instead.
+fn file_associations(body: El, s: &State, k: &Kit) -> El {
     #[cfg(any(target_os = "windows", test))]
-    let body = body
-        .child(form::group(k, "Windows integration"))
-        .child(form::action(
-            k,
-            button(
-                "settings-associations",
-                "File associations…",
-                s.dark,
-                super::file_associations::open,
+    {
+        body.child(form::group(k, "Windows integration"))
+            .child(super::file_associations::section(s, k))
+    }
+    #[cfg(not(any(target_os = "windows", test)))]
+    {
+        let _ = s;
+        body.child(form::group(k, "Windows integration"))
+            .child(hint(k, "File associations are available on Windows."))
+    }
+}
+
+fn about(body: El, k: &Kit) -> El {
+    body.child(
+        col()
+            .key("settings-about-info")
+            .w_full()
+            .pt(11.)
+            .gap(4.)
+            .child(
+                text("Nomder")
+                    .key("settings-about-name")
+                    .font(k.ty.body_medium)
+                    .color(k.c.text_base),
+            )
+            .child(
+                text(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                    .key("settings-about-version")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted),
             ),
-        ));
+    )
+}
+
+fn system(body: El, s: &State, k: &Kit) -> El {
     body.child(form::group(k, "Diagnostics"))
         .child(form::action(
             k,

@@ -170,7 +170,7 @@ and older drafts remain readable.
 ## Windows file association settings
 
 `nomder-platform` wraps per-user Windows registration and the native shell
-notification and settings launch. The desktop settings dialog calls only
+notification and settings launch. The desktop Settings File associations section calls only
 that public interface; it never changes Windows' chosen defaults. The
 registry plan is shared with a memory-backed regression test, and deployment
 scripts keep the same registration identifiers.
