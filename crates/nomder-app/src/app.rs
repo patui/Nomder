@@ -120,14 +120,24 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         .values()
         .filter(|i| i.is_ready())
         .count();
+    let mut remote_result=false;
     if let Some(cache) = s.images.as_ref() {
-        changed |= s.remote_images.borrow_mut().refresh_results(cache);
+        remote_result=s.remote_images.borrow_mut().refresh_results(cache);
+        changed |= remote_result;
     }
     s.remote_images.borrow_mut().trim_windowed();
     let ready = ready + s.remote_images.borrow().ready_count();
-    if ready != s.images_ready {
+    let image_ready_changed=ready!=s.images_ready;
+    if image_ready_changed {
         s.images_ready = ready;
         changed = true;
+    }
+    // Live picture dimensions are nested in the native input. Invalidate old
+    // row hit tickets and publish one coherent geometry when the actual
+    // presentational handles resolve, including equal aggregate ready counts.
+    if let Some(l)=s.active_doc_mut().and_then(|d|d.live.as_mut())
+        &&!l.view.images.is_empty()&&(image_ready_changed||remote_result||l.image_layout.needs_refresh()){
+        l.rows.invalidate();tx.instant();changed=true;
     }
     let poll_interval = Duration::from_secs(1);
     let polling_due = now.saturating_duration_since(s.last_check) >= poll_interval;

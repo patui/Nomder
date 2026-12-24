@@ -66,7 +66,7 @@ impl Projection {
     }
 
     pub fn caret(&self, v: usize) -> Result<usize, Refusal> {
-        if self.touches_table(v, v) {
+        if self.touches_embedded_object(v, v) {
             return Err(Refusal::Structural);
         }
         // One existing empty body line is a real edit target, even when the
@@ -91,7 +91,7 @@ impl Projection {
     }
 
     pub fn source_selection(&self, a: usize, b: usize) -> Result<(usize, usize), Refusal> {
-        if self.touches_table(a, b) {
+        if self.touches_embedded_object(a, b) {
             return Err(Refusal::Structural);
         }
         if a == b {

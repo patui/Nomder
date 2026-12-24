@@ -48,6 +48,9 @@ impl Projection {
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
         let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
         let mut tables = Vec::<super::TableObject>::new();
+        let mut images = Vec::<super::ImageObject>::new();
+        let mut image_diagnostics=Vec::new();
+        let mut image_diagnostics_omitted=0usize;
         let mut table_cells = 0usize;
         let mut table_diagnostics=Vec::new();
         let mut table_diagnostics_omitted=0usize;
@@ -89,7 +92,22 @@ impl Projection {
                         table_diagnostics.push(TableDiagnostic{offset:source_range.start,bytes:source_range.len(),rows,columns:align.len(),reason});
                     }else{table_diagnostics_omitted+=1;}
                 }
-                if let Some(t) = table {
+                let mut image=None;
+                use super::{ImageDiagnostic,ImageProjectionReason as ImageWhy,MAX_IMAGE_DIAGNOSTICS};
+                if tokens.iter().any(|(e,_)|matches!(e,Event::Start(Tag::Image{..}))){
+                    let result=if !matches!(row_mode,super::RowMode::Native){Err(ImageWhy::Verbatim)}
+                    else if images.len()>=super::MAX_IMAGE_OBJECTS{Err(ImageWhy::Limits)}
+                    else{super::image::certified(source,&rows,&tokens)};
+                    let reason=match result{Ok(i)=>{image=Some(i);ImageWhy::Native},Err(e)=>e};
+                    if image_diagnostics.len()<MAX_IMAGE_DIAGNOSTICS{
+                        image_diagnostics.push(ImageDiagnostic{offset:source_range.start,bytes:source_range.len(),reason});
+                    }else{image_diagnostics_omitted+=1;}
+                }
+                if let Some(i)=image{
+                    supported=true;
+                    hidden.push((i.hidden.clone(),true));
+                    images.push(i);
+                } else if let Some(t) = table {
                     supported = true;
                     table_cells += t.cell_count();
                     hidden.push((t.hidden.clone(), true));
@@ -144,6 +162,9 @@ impl Projection {
             row_mode,
             table_resolver,
             tables: vec![],
+            images:vec![],
+            image_diagnostics,
+            image_diagnostics_omitted,
             table_diagnostics,
             table_diagnostics_omitted,
             roots,
@@ -218,6 +239,19 @@ impl Projection {
                 return Err(Refusal::Structural);
             }
             p.tables.push(t);
+        }
+        for mut i in images{
+            i.anchor=p.to_display(i.hidden.start);
+            i.display_row=display_rows.row(i.anchor);
+            let b=display_rows.bounds(&p.visible,i.display_row);
+            if b.start!=i.anchor||b.end!=i.anchor
+                || p.lines.iter().any(|l|l.display_row==i.display_row)
+                || p.code_blocks.iter().any(|c|c.display_rows.contains(&i.display_row))
+                || p.tables.iter().any(|t|t.display_row==i.display_row)
+                || p.images.last().is_some_and(|old|old.display_row>=i.display_row){
+                return Err(Refusal::Structural)
+            }
+            p.images.push(i);
         }
         for block in raw_blocks {
             let a = p.to_display(block.range.start);

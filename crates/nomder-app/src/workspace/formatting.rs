@@ -46,6 +46,9 @@ impl State {
         self.active_doc().is_some_and(|d|d.editable() && d.mode==Mode::Live && d.live.as_ref().is_some_and(|l|l.cell.is_some()))
             && self.format_modal_context() && self.insertion_dialog().is_none()
     }
+    pub(crate) fn live_image_command_context(&self)->bool{
+        self.format_modal_context()&&self.insertion_dialog().is_none()
+    }
     fn format_modal_context(&self) -> bool {
         !self.settings.is_open()
             && !self.history.workbench.open()
@@ -134,12 +137,21 @@ impl State {
         self.apply_format_patch(target, plan, tx);
     }
 
+    fn image_safe_format_patch(&self,plan:&Patch)->bool{
+        self.active_doc().is_some_and(|d|d.mode!=Mode::Live||d.live.as_ref().is_some_and(|l|
+            l.view.preserves_images_for_explicit_patch(&d.editor().text,plan.range.clone(),&plan.replacement)))
+    }
     fn apply_format_patch(&mut self, target: Target, plan: Patch, tx: &mut Tx) {
         let pending = crate::op_log::take_pending();
         let expected = target.id;
         if self.format_target() != Some(target) {
             if pending.is_some() { crate::op_log::planned("", "rejected", Some("stale_target"), Some("stale_target")); }
             return;
+        }
+        if !self.image_safe_format_patch(&plan){
+            self.formatting.notice=Some((expected,"This command would change an existing image boundary. Use Source; your Markdown is unchanged."));
+            if pending.is_some(){crate::op_log::planned("", "rejected", Some("unsupported"), Some("image_boundary"));}
+            tx.focus("input",false);return
         }
         let doc = self.active_doc().expect("verified source");
         let editor = doc.editor();
@@ -159,9 +171,25 @@ impl State {
             if pending.is_some() { crate::op_log::planned("", "rejected", Some("too_large"), Some("input_limit")); }
             return;
         }
+        let exact_image_insert=doc.mode==Mode::Live&&doc.live.as_ref().is_some_and(|l|
+            l.view.patch_creates_native_image(&editor.text,plan.range.clone(),&plan.replacement));
+        let exact=exact_image_insert.then(||{
+            let mut text=editor.text.clone();text.replace_range(plan.range.clone(),&plan.replacement);text
+        });
+        if exact.as_ref().is_some_and(|text|!text.is_char_boundary(plan.selection[0])||!text.is_char_boundary(plan.selection[1])){
+            self.formatting.notice=Some((expected,"Cannot place the image caret safely. Your Markdown is unchanged."));return
+        }
         let editor = self.active_doc_mut().expect("same source").editor_mut();
         let prior = editor.content_revision();
         editor.undo_group(|edit| {
+            if let Some(text)=exact{
+                // Native blank-line image insertion includes the certified
+                // local CRLF spelling. Rune's ordinary insert normalizes it;
+                // record one validated exact source snapshot instead.
+                edit.replace_text_recorded(text);
+                edit.set_selection(plan.selection[0],plan.selection[1]);
+                return
+            }
             edit.set_selection(plan.range.start, plan.range.end);
             if edit.range() != (plan.range.start, plan.range.end) {
                 edit.set_selection(target.caret[0], target.caret[1]);
@@ -188,7 +216,20 @@ impl State {
             self.dismiss_slash();
         }
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
-            if doc.mode==super::Mode::Live {doc.sync_live();}
+            if doc.mode==super::Mode::Live {
+                if doc.live.as_ref().is_some_and(|l|l.current(doc.editor())){
+                    // Already accepted by the canonical Live transaction; do
+                    // not clone image payloads for every ordinary keystroke.
+                    doc.sync_live();
+                }else{
+                    let images:Vec<String>=doc.live.as_ref().map(|l|l.view.images.iter().map(|i|i.source_snapshot().to_owned()).collect()).unwrap_or_default();
+                    doc.sync_live();
+                    if doc.live.as_ref().map_or(!images.is_empty(),|l|!l.view.images.iter().map(|i|i.source_snapshot()).eq(images.iter().map(String::as_str))){
+                        if let Some(l)=doc.live.as_mut(){l.rows.invalidate();}
+                        tx.instant();
+                    }
+                }
+            }
             if let Some(delay) = doc.edit_preview(std::time::Instant::now()) {
                 tx.wake_after(delay);
             } else {

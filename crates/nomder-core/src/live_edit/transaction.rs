@@ -32,6 +32,7 @@ impl Projection {
             || self.items != next.items
             || self.code_blocks != next.code_blocks
             || self.tables != next.tables
+            || self.images != next.images
             || self.roots != next.roots
             || next.task_change(&candidate, row)?.0 != source
         {
@@ -137,6 +138,7 @@ impl Projection {
             insert: insert.to_owned(),
         }];
         self.verify_table_regions(raw, &candidate, &next, &edits, None)?;
+        self.verify_image_regions(raw,&candidate,&next,&edits,None)?;
         if !self.code_blocks.is_empty() || !next.code_blocks.is_empty() {
             self.verify_code_regions(raw, &candidate, &next, &edits, code)?;
         }

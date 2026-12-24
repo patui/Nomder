@@ -1,5 +1,6 @@
 //! Modal inputs are private drafts. Only the reviewed, current source can be changed.
 use super::{State, Target, slash::Slot};
+use crate::workspace::live_edit::{ImageTarget,image_diag};
 use nomder_core::{
     files::linked_image_in,
     formatting::insert::{self, Destination, Error, Kind},
@@ -37,6 +38,7 @@ pub(crate) struct InsertDialog {
     model_id: u64,
     path: Option<PathBuf>,
     slash: Option<Slot>,
+    live_image:Option<ImageTarget>,
 }
 
 impl InsertDialog {
@@ -44,14 +46,16 @@ impl InsertDialog {
         self.path.as_deref().and_then(Path::parent).is_some()
     }
 
+    pub(crate) fn editing_live_image(&self)->bool{self.live_image.is_some()}
     fn current(&self, state: &State) -> bool {
         let Some(doc) = state.active_doc() else { return false };
-        !doc.disk_changed && !doc.editor().is_secure() && !doc.editor().is_rich()
+        doc.editable() && !doc.disk_changed && !doc.editor().is_secure() && !doc.editor().is_rich()
             && doc.preview_identity() == self.source_identity
             && doc.editor().model_id() == self.model_id
             && doc.path == self.path
             && state.source_selection_stamp().is_some_and(|now| now.same_source(self.target))
             && self.slash.is_none_or(|slot| slot.still_literal(&doc.editor().text))
+            && self.live_image.is_none_or(|target|target.current(doc))
     }
 }
 
@@ -67,9 +71,30 @@ fn message(error: Error) -> &'static str {
 
 impl State {
     pub(crate) fn insertion_dialog(&self) -> Option<&InsertDialog> {
-        self.formatting.insert.dialog.as_ref().filter(|d| d.current(self))
+        self.formatting.insert.dialog.as_ref().filter(|draft|draft.current(self)
+            || draft.live_image.is_some_and(|t|self.active_doc().is_some_and(|d|d.id==t.input.doc)))
     }
 
+    /// A stale existing-image draft stays visible and copyable in the same
+    /// active document. It never becomes authority for the replacement source.
+    pub(crate) fn stale_live_image_form(&self,serial:u64)->bool{
+        self.formatting.insert.dialog.as_ref().is_some_and(|d|d.serial==serial&&d.live_image.is_some()&&!d.current(self))
+    }
+    pub(crate) fn begin_live_image_form(&mut self,image:ImageTarget,_tx:&mut Tx){
+        if !self.live_image_command_context(){return}
+        let Some(doc)=self.active_doc().filter(|d|image.current(d))else{return};
+        let Some(object)=image.image(doc)else{return};
+        let Some(target)=self.source_selection_stamp()else{return};
+        let label=TextEdit::new(&object.alt).with_input_budget(InputBudget::chars(1024));
+        let destination=TextEdit::new(&object.destination).with_input_budget(InputBudget::chars(2048));
+        let mut dialog=InsertDialog{serial:0,kind:Kind::Image,target,source_identity:doc.preview_identity(),model_id:doc.editor().model_id(),path:doc.path.clone(),slash:None,live_image:Some(image)};
+        #[cfg(feature = "table-structure-edit")]
+        self.dismiss_table_edit();
+        let form=&mut self.formatting.insert;
+        form.next=form.next.wrapping_add(1);dialog.serial=form.next;
+        form.label=label;form.destination=destination;form.error=None;form.external_image=None;form.auto_label=None;form.dialog=Some(dialog);
+        self.formatting.menu=None;self.formatting.notice=None;
+    }
     pub(crate) fn dismiss_source_insert(&mut self) {
         let form = &mut self.formatting.insert;
         if form.dialog.take().is_some() {
@@ -115,7 +140,7 @@ impl State {
         let label = TextEdit::new(raw_label).with_input_budget(InputBudget::chars(1024));
         let mut dialog = InsertDialog {
             serial: 0, kind, target, source_identity: doc.preview_identity(),
-            model_id: editor.model_id(), path: doc.path.clone(), slash,
+            model_id: editor.model_id(), path: doc.path.clone(), slash,live_image:None,
         };
         #[cfg(feature = "table-structure-edit")]
         self.dismiss_table_edit();
@@ -134,6 +159,9 @@ impl State {
     pub(crate) fn cancel_insert(&mut self, serial: u64, tx: &mut Tx) {
         if !self.formatting.insert.dialog.as_ref().is_some_and(|d| d.serial == serial) { return; }
         let restore = self.insertion_dialog().is_some();
+        if let Some(target)=self.formatting.insert.dialog.as_ref().and_then(|d|d.live_image){
+            image_diag::command(target,image_diag::Command::Cancel,image_diag::Outcome::Noop,target.revision,std::time::Instant::now());
+        }
         self.dismiss_source_insert();
         if restore { tx.focus("input", false); }
     }
@@ -169,6 +197,9 @@ impl State {
     }
 
     pub(crate) fn submit_insert(&mut self, serial: u64, tx: &mut Tx) {
+        if self.formatting.insert.dialog.as_ref().is_some_and(|d|d.serial==serial&&d.live_image.is_some()){
+            self.submit_live_image_form(serial,tx);return
+        }
         if !self.format_surface() { return; }
         let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial) else { return };
         let form = &self.formatting.insert;
@@ -203,8 +234,47 @@ impl State {
         };
         // Nothing above opens a URL, fetches an image, imports a file or writes
         // source. Existing preview policy still applies once the user inserts.
+        if !self.image_safe_format_patch(&patch){
+            self.formatting.insert.error=Some("This command would change an existing image boundary. Use Source; your Markdown is unchanged.".into());return
+        }
         self.dismiss_source_insert();
         self.apply_format_patch(target, patch, tx);
+    }
+
+    fn submit_live_image_form(&mut self,serial:u64,tx:&mut Tx){
+        use image_diag::{Command,Outcome};
+        let start=std::time::Instant::now();
+        let Some(dialog)=self.formatting.insert.dialog.as_ref().filter(|d|d.serial==serial)else{return};
+        let Some(target)=dialog.live_image else{return};
+        let refusal=|s:&mut State,outcome:Outcome,reason:&str|{
+            image_diag::command(target,Command::Edit,outcome,target.revision,start);
+            s.formatting.insert.error=Some(reason.into());
+        };
+        if !dialog.current(self){
+            refusal(self,Outcome::Stale,"The document changed. Copy your draft if needed, cancel, then reopen the image.");return
+        }
+        let form=&self.formatting.insert;
+        if form.label.is_composing()||form.destination.is_composing(){
+            refusal(self,Outcome::Guarded,"Finish text composition before applying.");return
+        }
+        let Some(object)=self.active_doc().and_then(|d|target.image(d))else{return};
+        let (alt,dest)=(form.label.text.clone(),form.destination.text.clone());
+        // Existing blocked/missing destination is preserved verbatim when only
+        // alt changes. A new destination must pass current insertion policy.
+        if dest!=object.destination{
+            let checked=match Destination::parse(&dest){
+                Ok(value)=>value,Err(e)=>{refusal(self,Outcome::Structural,message(e));return}
+            };
+            if let Some(local)=checked.local()&&let Err(e)=local_file(dialog.path.as_deref(),local,Kind::Image){
+                refusal(self,Outcome::Structural,e);return
+            }
+        }
+        match self.apply_live_image_edit(target,&alt,&dest,tx){
+            Ok(_)=>{
+                self.dismiss_source_insert();tx.focus("input",false);
+            }
+            Err(_)=>self.formatting.insert.error=Some("This image change cannot be applied safely. Your Markdown is unchanged.".into()),
+        }
     }
 
     fn plan_reference(
@@ -221,6 +291,8 @@ impl State {
                 insert::reference(&plain, [slot.byte; 2], kind, &form.label.text, destination)
                     .and_then(|patch| slot.replacing_slash(patch).ok_or(Error::Context))
             })
+        } else if kind==Kind::Image&&self.active_doc().is_some_and(|d|d.mode==crate::workspace::Mode::Live){
+            insert::live_image_reference(&editor.text,caret,&form.label.text,destination)
         } else {
             insert::reference(&editor.text, caret, kind, &form.label.text, destination)
         }
@@ -238,9 +310,11 @@ impl State {
             Err(error) => { self.formatting.insert.error = Some(message(error).into()); return; }
         };
         // Nothing is written to disk if the caret context or label is invalid.
-        if let Err(error) = self.plan_reference(slash, target.caret, Kind::Image, &preview) {
-            self.formatting.insert.error = Some(message(error).into());
-            return;
+        let preflight=match self.plan_reference(slash,target.caret,Kind::Image,&preview){
+            Ok(plan)=>plan,Err(error)=>{self.formatting.insert.error=Some(message(error).into());return;}
+        };
+        if !self.image_safe_format_patch(&preflight){
+            self.formatting.insert.error=Some("This command would change an existing image boundary. Use Source; your Markdown is unchanged.".into());return
         }
         let Some(dir) = dialog.path.as_deref().and_then(Path::parent).map(Path::to_owned) else {
             self.formatting.insert.error = Some("Save this document first to use a local file.".into());
@@ -268,13 +342,18 @@ impl State {
                 return;
             }
         };
+        if !self.image_safe_format_patch(&patch){
+            self.formatting.insert.destination=TextEdit::new(relative).with_input_budget(InputBudget::chars(2048));
+            self.formatting.insert.external_image=None;
+            self.formatting.insert.error=Some("Image was copied, but an existing image boundary would change. Your Markdown is unchanged.".into());return
+        }
         self.dismiss_source_insert();
         self.apply_format_patch(target, patch, tx);
     }
 
     pub(crate) fn browse_insert_file(&mut self, serial: u64, tx: &mut Tx) {
         if !self.format_surface() { return; }
-        let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial) else { return };
+        let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial&&!d.editing_live_image()) else { return };
         let Some(base) = dialog.path.as_deref().and_then(Path::parent).map(Path::to_owned) else { return };
         let kind = dialog.kind;
         let filters = match kind {

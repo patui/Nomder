@@ -1,0 +1,122 @@
+use super::{Projection,Refusal,StructuralEdit,ImageProjectionReason,MAX_IMAGE_OBJECTS};
+fn p(raw:&str)->Projection{Projection::parse(raw).unwrap()}
+fn edit(raw:&str,start:usize,before:(usize,usize),alt:&str,dest:&str)->String{
+    let v=p(raw);let change=v.plan_image_edit(raw,start,before,alt,dest).unwrap().unwrap();
+    assert_eq!(change.expected,raw);assert_eq!(change.source_before,before);assert_eq!(change.source_after,(start,start));
+    assert_eq!(change.next.image(start).unwrap().alt,alt);
+    change.candidate
+}
+
+#[test]
+fn direct_matrix(){
+    let mut n=0;
+    for(alt,shown)in [("",""),("Alt","Alt"),("中文😀","中文😀"),("a\\!","a!"),("a\\[b\\]","a[b]"),("A & B","A & B"),("A\\&amp;","A&amp;")]{
+        for(dest,sem)in [("a.png","a.png"),("<a b.png>","a b.png"),("a(b).png","a(b).png"),("<a(b).png>","a(b).png"),("https://example.com/a?x=1&y=2","https://example.com/a?x=1&y=2"),("<https://example.com/a?x=1\\&y=2>","https://example.com/a?x=1&y=2"),("",""),("<>","")]{
+            for title in [""," \"T\""," 'T'"," (T)","\t\"T\\! \" "," \"\""] {
+                for lead in ["","  "] {for tail in ["","  "] {for eol in ["","\n","\r\n"]{
+                    let token=format!("![{alt}]({dest}{title})");
+                    // A leading space before a title without a destination
+                    // can be parsed as a destination; don't assert that grammar.
+                    if dest.is_empty()&&!title.is_empty(){continue}
+                    let raw=format!("{lead}{token}{tail}{eol}");
+                    let v=p(&raw);assert_eq!(v.images.len(),1,"{raw:?} {:?}",v.image_diagnostics);
+                    let obj=&v.images[0];assert_eq!(&raw[obj.source.clone()],token);assert_eq!(obj.alt,shown);assert_eq!(obj.destination,sem);
+                    assert_eq!(obj.source_snapshot(),format!("{lead}{token}{tail}"));assert_eq!(v.visible,eol);
+                    assert_eq!(obj.anchor,0);assert_eq!(v.caret(0),Err(Refusal::Structural));
+                    assert!(v.source_selection(0,eol.len()).is_err());
+                    n+=1;
+                }}}
+            }
+        }
+    }
+    println!("certified image grammar cases {n}");assert!(n>=3000);
+}
+
+#[test]
+fn unsupported_grammar(){
+ for raw in ["Intro ![A](a.png)","![A](a.png) trail","![A](a.png)\n![B](b.png)\n","- ![A](a.png)\n","> ![A](a.png)\n","![A][r]\n\n[r]: a.png\n","![a *b*](a.png)\n","![A &amp; B](a.png)\n","![A](a&amp;b.png)\n","![A](a.png \"a &amp; b\")\n","![A](a.png\n \"T\")\n","~~~md\n![A](a.png)\n~~~\n","![A](broken\n"] {
+   let v=p(raw);assert!(v.images.is_empty(),"{raw:?}");
+   assert!(!v.visible.is_empty());
+ }
+ let raw="![A](a.png)\n\n".repeat(MAX_IMAGE_OBJECTS+1);
+ let v=p(&raw);assert_eq!(v.images.len(),MAX_IMAGE_OBJECTS);assert!(v.image_diagnostics.iter().any(|d|d.reason==ImageProjectionReason::Limits));assert!(v.visible.contains("![A]"));
+}
+
+#[test]
+fn edit_selected_exact_trivia_and_field_only(){
+ let raw="Before\r\n\r\n  ![A](<assets/a b.png>  'T')  \r\n\r\n![A](assets/a.png)\r\n\r\nAfter\r\n";
+ let i=raw.find("![A]").unwrap();let j=raw.rfind("![A]").unwrap();
+ assert_eq!(edit(raw,i,(4,1),"新😀","assets/a b.png"),raw.replacen("![A]","![新😀]",1));
+ let out=edit(raw,j,(j,j),"A","assets/new space.png");assert_eq!(out,raw.replacen("![A](assets/a.png)","![A](<assets/new space.png>)",1));
+ let out=edit(raw,i,(0,0),"a![b]","assets/a b.png");assert_eq!(out,raw.replacen("![A]","![a\\!\\[b\\]]",1));
+ let v=p(raw);assert!(v.plan_image_edit(raw,i,(0,0),"A","assets/a b.png").unwrap().is_none());
+ assert!(v.plan_image_edit(raw,i,(0,0),"A","../escape.png").is_err());
+ assert!(v.plan_image_edit(raw,i,(0,0),"bad\nalt","assets/b.png").is_err());
+ assert!(v.plan_image_edit(&raw.replacen("A]","B]",1),i,(0,0),"Q","b.png").is_err());
+}
+
+#[test]
+fn remove_exact_row_and_image_only_eof(){
+ for raw in ["![A](a.png)","  ![A](a.png)  \r\n","Before\r\n\r\n![A](a.png)\r\n\r\n![A](a.png)\r\n\r\nAfter\r\n"]{
+  let v=p(raw);let i=v.images.last().unwrap();let ch=v.plan_image_remove(raw,i.source.start,(0,0)).unwrap();
+  let mut desired=raw.to_owned();desired.replace_range(i.source.clone(),"");
+  assert_eq!(ch.candidate,desired);assert_eq!(ch.next.images.len()+1,v.images.len());assert_eq!(ch.source_after,(i.source.start,i.source.start));
+ }
+}
+
+#[test]
+fn ordinary_edit_and_task_keep_exact_objects_and_block_crossing(){
+ let raw="Before\r\n\r\n![A](a.png)\r\n\r\n- [ ] same\r\n- [ ] same\r\n";
+ let v=p(raw);let a=v.images[0].anchor;assert_eq!(v.caret(a),Err(Refusal::Structural));
+ for op in [StructuralEdit::Delete,StructuralEdit::Backspace,StructuralEdit::Cut,StructuralEdit::Indent,StructuralEdit::Outdent,StructuralEdit::Enter]{
+   assert!(v.structural_edit(raw,(0,a+2),op).is_err());
+   assert!(v.structural_edit(raw,(a,a),op).is_err());
+ }
+ let mut shown=v.visible.clone();shown.insert(2,'X');let ch=v.plan(raw,(2,2),&shown,3).unwrap();
+ assert_eq!(ch.source,2..2);assert_eq!(ch.replacement,"X");assert_eq!(ch.next.images[0].source.start,v.images[0].source.start+1);
+ assert_eq!(ch.next.images[0].source_snapshot(),"![A](a.png)");
+ let r=v.lines.last().unwrap().row;let check=v.toggle_task(raw,r).unwrap();
+ assert_eq!(check.next.images,v.images);
+}
+
+#[test]
+fn explicit_toolbar_patch_keeps_existing_native_picture(){
+ let raw="Before\n\n![A](a.png)\n\nAfter\n\n";
+ let v=p(raw);let start=v.images[0].source.start;
+ assert!(v.preserves_images_for_explicit_patch(raw,0..0,"# "));
+ assert!(v.preserves_images_for_explicit_patch(raw,raw.len()..raw.len(),"![B](b.png)"));
+ assert!(!v.preserves_images_for_explicit_patch(raw,start..start,"# "));
+ assert!(!v.preserves_images_for_explicit_patch(raw,start..start+1,""));
+ // Removing the empty separator fuses the image with prior prose.
+ assert!(!v.preserves_images_for_explicit_patch(raw,7..8,""));
+}
+
+#[test]
+fn live_blank_line_image_insertion_certified_separators_exact(){
+ use crate::formatting::insert::{Destination,live_image_reference};
+ let dest=Destination::parse("assets/a.png").unwrap();
+ let mut checked=0;
+ for eol in ["\n","\r\n"]{
+  for (raw,at,want) in [
+    (format!("Before{eol}{eol}After{eol}"),"Before".len()+eol.len(),format!("Before{eol}{eol}![Label](<assets/a.png>){eol}{eol}After{eol}")),
+    (format!("Before{eol}"),"Before".len()+eol.len(),format!("Before{eol}{eol}![Label](<assets/a.png>){eol}")),
+    (String::new(),0,format!("![Label](<assets/a.png>){eol}")),
+  ]{
+    if raw.is_empty()&&eol=="\r\n"{continue}
+    let patch=live_image_reference(&raw,[at;2],"Label",&dest).unwrap();let mut actual=raw.clone();actual.replace_range(patch.range.clone(),&patch.replacement);
+    assert_eq!(actual,want,"{raw:?}");
+    let old=p(&raw);let next=p(&actual);assert_eq!(next.images.len(),1);
+    assert!(old.patch_creates_native_image(&raw,patch.range,&patch.replacement));
+    let a=next.to_display(patch.selection[0]);assert_eq!(next.source_selection(a,a).unwrap(),(patch.selection[0],patch.selection[1]));checked+=1;
+  }
+ }
+ assert_eq!(checked,5);
+ let raw="![A](assets/a.png)\r\n\r\n";
+ let at=raw.len();let patch=live_image_reference(raw,[at;2],"B",&dest).unwrap();
+ let old=p(raw);assert!(old.preserves_images_for_explicit_patch(raw,patch.range.clone(),&patch.replacement));
+ assert!(old.patch_creates_native_image(raw,patch.range,&patch.replacement));
+ // Inline insertion deliberately stays raw rather than pretending a native row.
+ let patch=live_image_reference("Before", [3;2], "Label",&dest).unwrap();
+ let mut text="Before".to_owned();text.replace_range(patch.range,&patch.replacement);
+ assert!(p(&text).images.is_empty());
+}

@@ -6,6 +6,9 @@ use nomder_core::live_edit::{
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
 mod tables;
+mod images;
+pub(crate) use images::ImageTarget;
+pub(crate) mod image_diag;
 pub(crate) mod table_diag;
 pub(crate) use tables::{CellFormatTarget, CellHitTarget, CellTarget, cell_key, cell_text_key, input_key};
 #[cfg(feature = "table-structure-edit")]
@@ -64,6 +67,7 @@ struct ConflictIme {
 pub(crate) struct Surface {
     conflict_ime: Option<ConflictIme>,
     pub(crate) rows: crate::ui::live_rows::RowState,
+    pub(crate) image_layout:crate::ui::live_images::LayoutState,
     pub(crate) field: TextEdit,
     pub(crate) cell: Option<tables::CellSurface>,
     pub(crate) pending_cell: Option<String>,
@@ -84,6 +88,7 @@ impl Surface {
             Ok(v)=>v,Err(reason)=>{table_diag::projection_failure(source.model_id(),source.content_revision(),source.text.len(),reason,started);return None;}
         };
         table_diag::projection(&view,source.model_id(),source.content_revision(),source.text.len(),"entry",started);
+        image_diag::projection(&view,source.model_id(),source.content_revision(),started);
         let cell = tables::CellSurface::from_selection(&view, source, None);
         let mut field = TextEdit::new(&view.visible);
         let before = (
@@ -94,6 +99,7 @@ impl Surface {
         Some(Self {
             conflict_ime: None,
             rows: Default::default(),
+            image_layout:Default::default(),
             field_revision: field.content_revision(),
             field,
             cell,
@@ -198,6 +204,11 @@ impl Surface {
     /// assigned byte-for-byte via recorded replacement, inside one source Undo
     /// group. The native lens is then reprojected, never independently edited.
     fn apply_structural_source(&mut self, source: &mut TextEdit, change: StructuralChange) -> bool {
+        self.apply_certified_source(source,change,false)
+    }
+    // Only an explicit image command may retain an exact protected image
+    // source-start anchor. All ordinary structural callers remain mapped.
+    fn apply_certified_source(&mut self,source:&mut TextEdit,change:StructuralChange,image_command:bool)->bool{
         let StructuralChange {
             expected,
             source_before,
@@ -231,7 +242,8 @@ impl Surface {
         );
         // This also proves the directed source endpoints have a new visible
         // mapping. The check is done before any canonical or clipboard mutation.
-        if next.source_selection(after.0, after.1).ok() != Some(source_after) {
+        if next.source_selection(after.0, after.1).ok() != Some(source_after)
+            && !(image_command&&next.image_anchor_selection(source_after)) {
             return false;
         }
         source.undo_group(|s| {
@@ -471,6 +483,7 @@ impl Document {
             let selection = (source.anchor, source.focus);
             let revision = source.content_revision();
             table_diag::projection(&view,source.model_id(),revision,source.text.len(),"refresh",projection_started);
+            image_diag::projection(&view,source.model_id(),revision,projection_started);
             let visible = (view.to_display(selection.0), view.to_display(selection.1));
             let return_main = self.live.as_ref().and_then(|l| l.cell_return_main());
             let cell = tables::CellSurface::from_selection(&view, source, return_main);
@@ -640,9 +653,9 @@ impl State {
                 .filter(|d| target.matches(d))
                 .and_then(|d| d.live.as_mut())
             {
-                if l.view.touches_table(l.field.anchor, l.field.focus) {
+                if l.view.touches_embedded_object(l.field.anchor, l.field.focus) {
                     l.input_epoch = l.input_epoch.wrapping_add(1);
-                    self.status="Copy a table cell separately or use Source to copy across tables. The clipboard is unchanged.".into();
+                    self.status="Copy a table cell separately or use Source to copy across embedded objects. The clipboard is unchanged.".into();
                 }
             }
             return None;
@@ -711,9 +724,9 @@ impl State {
         if !l.current(d.editor()) || l.guarded() || l.cell.is_some() {
             return true;
         }
-        if l.view.touches_table(l.field.anchor, l.field.focus) {
+        if l.view.touches_embedded_object(l.field.anchor, l.field.focus) {
             self.status =
-                "Use a table cell or Source to paste here. Your Markdown is unchanged.".into();
+                "Use a table cell or Source to paste across embedded objects. Your Markdown is unchanged.".into();
             return true;
         }
         if c.text().is_empty() && (c.image().is_some() || !c.files().is_empty()) {
@@ -946,10 +959,10 @@ impl State {
                 tx.focus(l.focus_key(), false);
                 return true;
             }
-            if ev.edit_command() == Some('c') && l.view.touches_table(l.field.anchor, l.field.focus)
+            if ev.edit_command() == Some('c') && l.view.touches_embedded_object(l.field.anchor, l.field.focus)
             {
                 self.status =
-                    "Copy a table cell separately or open Source. Clipboard unchanged.".into();
+                    "Copy a table cell separately or open Source to copy across embedded objects. Clipboard unchanged.".into();
                 return true;
             }
             if ev.key == Key::Enter
@@ -959,6 +972,12 @@ impl State {
                 && !ev.mods.logo
                 && l.field.anchor == l.field.focus
             {
+                if let Some(image)=l.view.images.iter().find(|i|i.anchor==l.field.focus)
+                    && let Some(d)=self.active_doc()
+                    && let Some(address)=ImageTarget::bind(d,image){
+                    self.begin_live_image_edit(address,tx);
+                    return true
+                }
                 if let Some(t) = l.view.tables.iter().find(|t| t.anchor == l.field.focus) {
                     let a = nomder_core::live_edit::CellAddress {
                         table_start: t.source.start,
@@ -1019,6 +1038,7 @@ impl State {
                     .collect()
             })
             .unwrap_or_default();
+        let previous_images:Vec<String>=d.live.as_ref().map(|l|l.view.images.iter().map(|i|i.source_snapshot().to_owned()).collect()).unwrap_or_default();
         if redo {
             d.editor_mut().redo()
         } else {
@@ -1036,7 +1056,12 @@ impl State {
             if !previous_tables.is_empty() || d.live.as_ref().is_some_and(|l|!l.view.tables.is_empty()){
                 table_diag::history(if redo{table_diag::Operation::Redo}else{table_diag::Operation::Undo},table_diag::Outcome::Accepted,model,rev,d.editor().content_revision(),previous_tables.len(),table_changed);
             }
-            if table_changed {
+            let image_changed=d.live.as_ref().map_or(!previous_images.is_empty(),|l|
+                !l.view.images.iter().map(|i|i.source_snapshot()).eq(previous_images.iter().map(String::as_str)));
+            if !previous_images.is_empty()||d.live.as_ref().is_some_and(|l|!l.view.images.is_empty()){
+                image_diag::history(redo,model,rev,d.editor().content_revision(),previous_images.len(),image_changed);
+            }
+            if table_changed||image_changed {
                 tx.instant();
             }
             let key = d
@@ -1050,3 +1075,6 @@ impl State {
         true
     }
 }
+
+#[cfg(test)]
+mod image_proof_tests;

@@ -366,6 +366,7 @@ pub(super) fn pane(
         );
     }
     let field = super::live_tables::attach(s, k, target, base, field);
+    let field=super::live_images::attach(s,k,target,base,field);
     let mut pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
     if !l.view.tables.is_empty() {
         let mut hint = row()
