@@ -1,13 +1,16 @@
 //! Candidate native row-chrome adapter. Geometry only; source mutation is owned
 //! by State::apply_live_task. Keep one editable TextEdit and one scroll body.
 use crate::workspace::{Document, State, live_edit::InputTarget};
-use nomder_core::live_edit::{LineKind, StructuralLine};
+use nomder_core::live_edit::{LineKind, Projection, StructuralLine};
 use rune::{
     Color, El, HighlightLayoutBatch, LineFill, LineLayout, NodeId, ScrollSpec, TextHighlight,
     TextStyle, Tx, col, el, row, text,
 };
 use rune_kit::{Checkbox, Kit};
-use std::hash::{Hash, Hasher};
+use std::{
+    collections::BTreeMap,
+    hash::{Hash, Hasher},
+};
 
 const PAD: f32 = 18.;
 const GAP: f32 = 7.;
@@ -133,6 +136,47 @@ fn active(s: &State, target: InputTarget) -> Option<&Document> {
     s.active_doc().filter(|d| target.matches(d))
 }
 
+/// Fields consume Tab for list indentation. Give keyboard users an explicit
+/// route to the first actually mounted task control, without moving selection
+/// or allowing a stale/fallback control to take focus.
+pub(super) fn focus_task_controls(s: &State, target: InputTarget, size: f32, tx: &mut Tx) -> bool {
+    let Some(doc) = active(s, target) else {
+        return false;
+    };
+    let Some(l) = doc.live.as_ref() else {
+        return false;
+    };
+    let Some(ticket) = Ticket::read(s, target, size) else {
+        return false;
+    };
+    let Some(ready) = l.rows.ready.as_ref().filter(|r| {
+        r.ticket == ticket && r.target.matches(doc) && r.rows.len() == l.view.lines.len()
+    }) else {
+        return false;
+    };
+    if doc.has_disk_conflict() || ready.rows.is_empty() {
+        return false;
+    }
+    let Some(task) = l
+        .view
+        .lines
+        .iter()
+        .find(|l| matches!(l.kind, LineKind::Task { .. }))
+    else {
+        return false;
+    };
+    tx.focus(format!("live-task-{}", task.row), true);
+    true
+}
+pub(super) fn task_focus_shortcut(ev: &rune::KeyEvent) -> bool {
+    ev.key == rune::Key::Function(6)
+        && ev.mods.shift
+        && !ev.mods.alt
+        && !ev.mods.ctrl
+        && !ev.mods.cmd
+        && !ev.mods.logo
+}
+
 fn slot_width(line: &StructuralLine, size: f32) -> f32 {
     match &line.kind {
         LineKind::Numbered { spelling } => (size * (spelling.chars().count() as f32 + 1.)).max(24.),
@@ -141,33 +185,123 @@ fn slot_width(line: &StructuralLine, size: f32) -> f32 {
     }
 }
 
-fn indent(line: &StructuralLine, size: f32) -> f32 {
-    let nesting = line.level as f32 * (size * 1.35).max(16.);
-    match &line.kind {
-        LineKind::Quote => PAD + nesting + 13.,
-        LineKind::Rule => PAD,
-        _ => PAD + nesting + slot_width(line, size) + GAP,
+/// Compute each row's body origin from the actual certified list relations.
+/// Siblings share a marker slot; a child marker begins at the parent's body
+/// origin, independent of whether the parent is an ordinal, bullet or task.
+/// Keep marker widths per parser list (not a document-wide fixed gutter).
+fn structural_indents(view: &Projection, size: f32) -> Option<Vec<f32>> {
+    if !size.is_finite() || size <= 0. {
+        return None;
     }
+    let contexts = view.list_contexts()?;
+    let mut groups = BTreeMap::<usize, f32>::new();
+    for c in &contexts {
+        let index = view.lines.binary_search_by_key(&c.row, |l| l.row).ok()?;
+        let l = view.lines.get(index)?;
+        if !matches!(
+            l.kind,
+            LineKind::Numbered { .. } | LineKind::Task { .. } | LineKind::Bullet
+        ) {
+            return None;
+        }
+        let slot = slot_width(l, size);
+        groups
+            .entry(c.group_row)
+            .and_modify(|w| *w = w.max(slot))
+            .or_insert(slot);
+    }
+    let mut list = contexts.iter();
+    let mut origins = BTreeMap::<usize, f32>::new();
+    let mut result = Vec::with_capacity(view.lines.len());
+    for l in &view.lines {
+        let x = match l.kind {
+            LineKind::Quote => PAD + 13.,
+            LineKind::Rule => PAD,
+            _ => {
+                let c = list.next()?;
+                if c.row != l.row {
+                    return None;
+                }
+                let left = match c.parent_row {
+                    Some(parent) => *origins.get(&parent)?,
+                    None => PAD,
+                };
+                let x = left + groups.get(&c.group_row)? + GAP;
+                origins.insert(l.row, x);
+                x
+            }
+        };
+        if !x.is_finite() {
+            return None;
+        }
+        result.push(x);
+    }
+    if list.next().is_some() {
+        return None;
+    }
+    Some(result)
 }
 
-fn eligible(lines: &[StructuralLine], visible: &str, size: f32, width: f32) -> bool {
-    if lines.len() > MAX_ROWS {
+fn eligible(
+    lines: &[StructuralLine],
+    visible: &str,
+    size: f32,
+    width: f32,
+    indents: &[f32],
+) -> bool {
+    if lines.len() > MAX_ROWS || lines.len() != indents.len() {
         return false;
     }
     let mut starts = vec![0];
     starts.extend(visible.match_indices('\n').map(|(i, _)| i + 1));
     let count = starts.len();
     lines.windows(2).all(|w| w[0].row < w[1].row)
-        && lines.iter().all(|l| {
+        && lines.iter().zip(indents).all(|(l, x)| {
             l.row < count
                 && l.body_start <= l.body_end
                 && l.body_start >= starts[l.row]
                 && l.body_end <= starts.get(l.row + 1).copied().unwrap_or(visible.len())
                 && visible.is_char_boundary(l.body_start)
                 && visible.is_char_boundary(l.body_end)
-                && indent(l, size).is_finite()
-                && (width <= 0. || indent(l, size) + PAD + size < width)
+                && x.is_finite()
+                && (width <= 0. || x + PAD + size < width)
         })
+}
+
+#[cfg(test)]
+mod indentation_tests {
+    use super::*;
+    #[test]
+    fn mixed_ordinal_and_checkbox_siblings_share_their_parser_list_slot() {
+        let raw =
+            "009) Parent\n\n010) [X] Alpha\n     - Descendant\n011) [ ] Beta\n012) [ ] Beta\n";
+        let nested = "009) Parent\n\n     010) [X] Alpha\n          - Descendant\n     011) [ ] Beta\n012) [ ] Beta\n";
+        let old = Projection::parse(raw).unwrap();
+        let new = Projection::parse(nested).unwrap();
+        for size in [15., 22.5] {
+            let before = structural_indents(&old, size).unwrap();
+            assert_eq!(before.len(), 5);
+            assert_eq!(before[0], before[1]);
+            assert_eq!(before[1], before[3]);
+            assert_eq!(before[3], before[4]);
+            assert!(before[2] > before[1]);
+            let after = structural_indents(&new, size).unwrap();
+            assert_eq!(after[0], before[0]);
+            assert_eq!(after[4], after[0]);
+            assert_eq!(after[1], after[3]);
+            assert!(after[1] > after[0] && after[2] > after[1]);
+            assert!(eligible(&new.lines, &new.visible, size, 620., &after));
+            assert!(!eligible(&new.lines, &new.visible, size, after[2], &after));
+        }
+    }
+    #[test]
+    fn unrelated_lists_do_not_inherit_another_groups_wide_ordinal_slot() {
+        let p = Projection::parse("123456789) Long\n\n- First\n- Second\n").unwrap();
+        let x = structural_indents(&p, 15.).unwrap();
+        assert_eq!(x.len(), 3);
+        assert!(x[0] > x[1]);
+        assert_eq!(x[1], x[2]);
+    }
 }
 
 mod activation;

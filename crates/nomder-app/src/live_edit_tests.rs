@@ -296,3 +296,119 @@ fn list_enter_reuses_native_field_but_retires_old_input_callbacks() {
     });
     assert_eq!(std::fs::read(&p).unwrap(), b"+ Alpha\n+ Tail");
 }
+#[test]
+fn explicit_structural_commit_retires_old_epoch_and_canonical_undo_recovers_exact_direction() {
+    use crate::workspace::live_edit::InputTarget;
+    let f = Fixture::new();
+    let raw = "009) AlphaBeta\r\n010) GammaDelta\r\n011) GammaDelta\r\n";
+    let want = "009) AlphaDelta\r\n011) GammaDelta\r\n";
+    let path = f.file("A.md", raw);
+    let other = f.file("B.md", raw);
+    let mut rt = runtime(&[path.clone()]);
+    rt.click("mode-live");
+    settle(&mut rt);
+    let left = "009) Alpha".len();
+    let right = "009) AlphaBeta\r\n010) Gamma".len();
+    let old = InputTarget::bind(rt.state.active_doc().unwrap()).unwrap();
+    let model = rt
+        .state
+        .active_doc()
+        .unwrap()
+        .live
+        .as_ref()
+        .unwrap()
+        .field
+        .model_id();
+    let ev = KeyEvent {
+        key: Key::Delete,
+        mods: Mods::NONE,
+    };
+    rt.update(|s, tx| {
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().set_selection(right, left);
+        d.sync_live();
+        assert!(
+            !s.live_key(old, &ev, tx),
+            "checkbox chrome must not delete a retained field selection"
+        );
+        assert!(
+            !s.live_key(
+                old,
+                &KeyEvent {
+                    key: Key::Tab,
+                    mods: Mods::NONE
+                },
+                tx
+            ),
+            "checkbox Tab belongs to focus traversal"
+        );
+        assert_eq!(s.active_doc().unwrap().editor().text, raw);
+        assert!(s.live_input_key(old, &ev, tx));
+        assert_eq!(s.active_doc().unwrap().editor().text, want);
+        assert!(
+            s.live_input(old).is_none(),
+            "structural command must retire its input ticket"
+        );
+        assert!(
+            s.live_input_key(old, &ev, tx),
+            "stale command is consumed without editing"
+        );
+        assert_eq!(s.active_doc().unwrap().editor().text, want);
+        let d = s.active_doc_mut().unwrap();
+        assert_eq!(d.live.as_ref().unwrap().field.model_id(), model);
+        assert!(!d.live.as_ref().unwrap().field.has_history());
+        d.editor_mut().undo();
+        d.sync_live();
+        assert_eq!(d.editor().text, raw);
+        assert_eq!((d.editor().anchor, d.editor().focus), (right, left));
+        d.editor_mut().redo();
+        d.sync_live();
+        assert_eq!(d.editor().text, want);
+        assert_eq!((d.editor().anchor, d.editor().focus), (left, left));
+        s.open(std::slice::from_ref(&other));
+    });
+    settle(&mut rt);
+    rt.click("mode-live");
+    settle(&mut rt);
+    rt.update(|s, tx| {
+        assert!(s.live_input_key(old, &ev, tx));
+        assert_eq!(s.active_doc().unwrap().editor().text, raw);
+        assert!(!s.active_doc().unwrap().editor().has_history());
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+    assert_eq!(std::fs::read_to_string(other).unwrap(), raw);
+}
+
+#[test]
+fn plain_select_all_delete_and_undo_remains_a_native_edit_with_exact_crlf() {
+    let f = Fixture::new();
+    let raw = "First\r\n\r\nSecond\r\n";
+    let path = f.file("Plain.md", raw);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    rt.click("mode-live");
+    settle(&mut rt);
+    let command = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: command,
+    });
+    key(&mut rt, Key::Delete);
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "");
+    assert_eq!(d.live.as_ref().unwrap().field.text, "");
+    assert!(!d.pending_live());
+    rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: command,
+    });
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, raw);
+    assert_eq!(d.live.as_ref().unwrap().field.text, raw);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
+}

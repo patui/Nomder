@@ -470,22 +470,61 @@ def a04(binary,root,c):
         # remain exactly as authored, not globally normalized.
         task_press(ui,root,"checked-click-again",1,2)
         display(ui,VIEWS["A04"][0]);save(ui,p,c,c["source"])
-        # The native checkbox advertises keyboard accessibility; test actual
-        # sequential focus and Space. Never synthesize a task command or call
-        # the source planner to pretend a keyboard press reached that checkbox.
-        for _ in range(40):
-            if (node(ui,"live-task-1") or {}).get("focused"): break
-            key(ui,"Tab")
-        until(lambda:(node(ui,"live-task-1") or {}).get("focused"),
-              "second native checkbox was not keyboard reachable")
+        # Tab in a focused list editor now edits a certified subtree, so
+        # Shift+F6 is the documented native keyboard entrance to the mounted
+        # task controls. Actual Tab/Shift+Tab must traverse the checkboxes, not
+        # act on the retained canonical editor selection.
+        at=visible_offset(ui,"待处理",1)
+        click_boundary(ui,at);selected(ui,[at,at])
+        assert field(ui).get("focused"),"field did not actually own focus"
+        assert "Shift+F6" in (field(ui).get("label") or ""),"task keyboard entry not discoverable in accessible field label"
+        before_focus=stamp(p)
+        key(ui,"F6",shift=True)
+        until(lambda:(node(ui,"live-task-0") or {}).get("focused"),"keyboard route did not focus first real task")
+        inaccessible=field(ui)
+        assert not inaccessible.get("focused") and inaccessible.get("selection") in (None,[at,at]),inaccessible
+        key(ui,"Tab")
+        until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"second native checkbox was not keyboard reachable")
+        key(ui,"Tab",shift=True)
+        until(lambda:(node(ui,"live-task-0") or {}).get("focused"),"reverse task focus traversal failed")
+        key(ui,"Tab")
+        until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"forward task focus traversal failed")
+        screenshot(ui,root/"real-keyboard-checkbox-focus.png")
+        key(ui,"Delete")
+        display(ui,VIEWS["A04"][0]);no_pending(ui)
+        assert field(ui).get("selection") in (None,[at,at]),field(ui)
+        save(ui,p,c,c["source"]);no_write(p,c,c["source"],before_focus)
+        until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"checkbox lost focus after non-editing Delete")
+        # Inspector exposes selection only while the input has focus. The
+        # explicit return to the native field must reveal the retained caret;
+        # this is the actual selection proof, rather than guessing from None.
+        key(ui,"F6",shift=True)
+        until(lambda:field(ui).get("focused"),"keyboard return from checkbox failed")
+        selected(ui,[at,at]);screenshot(ui,root/"retained-editor-caret.png")
+        key(ui,"F6",shift=True)
+        until(lambda:(node(ui,"live-task-0") or {}).get("focused"),"keyboard re-entry failed")
+        key(ui,"Tab")
+        until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"checkbox focus re-entry failed")
         key(ui," ")
         accepted(ui,p,c,VIEWS["A04"][1])
         until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"task lost keyboard focus after activation")
         key(ui," ");save(ui,p,c,c["source"])
         until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"task lost keyboard focus after second Space")
         key(ui,"z",cmd=True);save(ui,p,c,c["expected_source"])
+        # Canonical Undo itself returns to the field. Re-enter the real task
+        # controls and prove the explicit reverse focus route separately.
+        until(lambda:field(ui).get("focused"),"canonical Undo lost editor focus")
+        selected(ui,[at,at])
+        key(ui,"F6",shift=True)
+        until(lambda:(node(ui,"live-task-0") or {}).get("focused"),"task entry after Undo failed")
+        key(ui,"Tab")
+        until(lambda:(node(ui,"live-task-1") or {}).get("focused"),"task Tab after Undo failed")
+        key(ui,"F6",shift=True)
+        until(lambda:field(ui).get("focused"),"keyboard route did not return to native editor")
+        selected(ui,[at,at])
     return dict(strict_hit=witness,body_click=body,outside_click=[bx,y+h*.5],
-                check_pixels=path.name,keyboard_activation="real Tab then Space")
+                check_pixels=path.name,keyboard_activation="field Shift+F6, real Tab/Shift+Tab, Delete no-op, Space, Shift+F6 back",
+                actual_unfocused_input_selection=inaccessible.get("selection"),retained_caret_after_return=at)
 
 
 

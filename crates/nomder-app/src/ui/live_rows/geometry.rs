@@ -75,7 +75,10 @@ pub(super) fn queue_read(
     }
     let Some(d) = active(s, target) else { return };
     let Some(l) = d.live.as_ref() else { return };
-    if !eligible(&l.view.lines, &l.view.visible, size, l.rows.width) {
+    let Some(indents) = structural_indents(&l.view, size) else {
+        return;
+    };
+    if !eligible(&l.view.lines, &l.view.visible, size, l.rows.width, &indents) {
         return;
     }
     let n = l.view.lines.len();

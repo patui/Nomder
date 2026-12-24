@@ -1,8 +1,10 @@
 //! One bounded, discardable native input surface. It never saves or publishes a draft.
 //! Every accepted edit is a single exact-range transaction in the existing source editor.
 use super::{Document, Mode, State};
-use nomder_core::live_edit::{Change, MAX_SOURCE_BYTES, Projection};
-use rune::{KeyEvent, TextEdit, Tx};
+use nomder_core::live_edit::{
+    Change, MAX_SOURCE_BYTES, Projection, Refusal, StructuralChange, StructuralEdit,
+};
+use rune::{Key, KeyEvent, TextEdit, Tx};
 
 /// Identity of the *mounted* native input. A stale callback for an earlier
 /// surface on the same document must not gate or write its replacement.
@@ -130,6 +132,105 @@ impl Surface {
         }
         self.view.plan(&source.text, before, proposed, focus).ok()
     }
+    /// A structural command has no permission to infer a different canonical
+    /// target or participate in a pinned IME commit. No field/clipboard/history
+    /// change may precede this preflight.
+    fn structural_plan(
+        &self,
+        d: &Document,
+        command: StructuralEdit,
+    ) -> Result<Option<StructuralChange>, Refusal> {
+        let source = d.editor();
+        let selection = (self.field.anchor, self.field.focus);
+        if !d.editable()
+            || d.disk_changed
+            || !self.current(source)
+            || self.pending.is_some()
+            || self.field.is_composing()
+            || self.field.has_extra_carets()
+            || self.field_revision != self.field.content_revision()
+            || self.field.text != self.view.visible
+            || source.is_secure()
+            || source.is_rich()
+            || !source.is_plain()
+            || source.is_single_line()
+            || source.has_display_transforms()
+            || source.is_composing()
+            || source.has_extra_carets()
+        {
+            return Err(Refusal::Stale);
+        }
+        let plan = self
+            .view
+            .structural_edit(&source.text, selection, command)?;
+        if plan
+            .as_ref()
+            .is_some_and(|p| p.source_before != (source.anchor, source.focus))
+        {
+            return Err(Refusal::Stale);
+        }
+        Ok(plan)
+    }
+
+    /// One exact source snapshot transaction, never several fallible insertions.
+    /// Rune's ordinary insertion sanitizes CRLF: the validated candidate must be
+    /// assigned byte-for-byte via recorded replacement, inside one source Undo
+    /// group. The native lens is then reprojected, never independently edited.
+    fn apply_structural_source(&mut self, source: &mut TextEdit, change: StructuralChange) -> bool {
+        let StructuralChange {
+            expected,
+            source_before,
+            candidate,
+            source_after,
+            next,
+        } = change;
+        if !self.current(source)
+            || source.text != expected
+            || source.text == candidate
+            || source_before != (source.anchor, source.focus)
+            || candidate.len() > MAX_SOURCE_BYTES
+            || !candidate.is_char_boundary(source_after.0)
+            || !candidate.is_char_boundary(source_after.1)
+            || source.is_secure()
+            || source.is_rich()
+            || !source.is_plain()
+            || source.is_single_line()
+            || source.has_display_transforms()
+            || source.is_composing()
+            || source.has_extra_carets()
+            || source
+                .input_budget()
+                .is_some_and(|b| b.measure(&candidate) > b.max())
+        {
+            return false;
+        }
+        let after = (
+            next.to_display(source_after.0),
+            next.to_display(source_after.1),
+        );
+        // This also proves the directed source endpoints have a new visible
+        // mapping. The check is done before any canonical or clipboard mutation.
+        if next.source_selection(after.0, after.1).ok() != Some(source_after) {
+            return false;
+        }
+        source.undo_group(|s| {
+            s.replace_text_recorded(candidate);
+            s.set_selection(source_after.0, source_after.1);
+        });
+        debug_assert_eq!((source.anchor, source.focus), source_after);
+        self.source_revision = source.content_revision();
+        self.canonical_selection = source_after;
+        self.input_epoch = self.input_epoch.wrapping_add(1);
+        if self.field.text != next.visible {
+            self.field.replace_text(&next.visible);
+        }
+        self.field.set_selection(after.0, after.1);
+        debug_assert_eq!((self.field.anchor, self.field.focus), after);
+        self.view = next;
+        self.finish_field();
+        true
+    }
+
     /// Apply a verified display proposal only through the single source undo owner.
     /// Cut calls this *before* touching either its displayed selection or clipboard.
     fn apply_source(
@@ -443,13 +544,26 @@ impl State {
         let copied = l.field.selected().to_owned();
         let mut proposed = l.field.text.clone();
         proposed.replace_range(a..b, "");
-        let accepted = l
-            .plan_input(d, sel, &proposed, a, false)
-            .is_some_and(|change| l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(a)));
+        let structural = l.structural_plan(d, StructuralEdit::Cut);
+        let accepted = match structural {
+            Ok(Some(change)) => l.apply_structural_source(d.editor_mut(), change),
+            Ok(None) => {
+                let accepted = l
+                    .plan_input(d, sel, &proposed, a, false)
+                    .is_some_and(|change| {
+                        l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(a))
+                    });
+                if accepted {
+                    l.field.insert("");
+                    l.finish_field();
+                }
+                accepted
+            }
+            Err(_) => false,
+        };
         if accepted {
-            l.field.insert("");
-            l.finish_field();
             d.live = Some(l);
+            self.status.clear();
             self.note_source_change(target.doc, tx);
             tx.copy(copied);
         } else {
@@ -559,6 +673,75 @@ impl State {
         } else {
             "Live Edit kept the original Markdown. Review the unapplied edit."
         }.into();
+    }
+    fn live_structural_key(
+        &mut self,
+        target: InputTarget,
+        ev: &KeyEvent,
+        tx: &mut Tx,
+    ) -> Option<bool> {
+        // Ctrl+Tab and Alt/Command navigation are not structural commands.
+        if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.logo {
+            return None;
+        }
+        let command = match ev.key {
+            Key::Backspace if !ev.mods.shift => StructuralEdit::Backspace,
+            Key::Delete if !ev.mods.shift => StructuralEdit::Delete,
+            Key::Tab if ev.mods.shift => StructuralEdit::Outdent,
+            Key::Tab => StructuralEdit::Indent,
+            _ => return None,
+        };
+        let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
+            return Some(true);
+        };
+        let Some(l) = d.live.as_ref() else {
+            return Some(true);
+        };
+        let plan = l.structural_plan(d, command);
+        let refusal = if l.field.is_composing() {
+            "Finish or cancel the current input composition first. Your Markdown is unchanged."
+        } else if l.pending.is_some() {
+            "Review the unapplied edit before editing again. Your Markdown is unchanged."
+        } else if d.disk_changed {
+            "Resolve the external file change before editing this structure. Your Markdown is unchanged."
+        } else if matches!(&plan, Err(Refusal::Limit)) {
+            "This edit exceeds the Live Edit size limit. Use Source; your Markdown is unchanged."
+        } else {
+            "This structural edit is not available in Live Edit. Your Markdown is unchanged. Use Source for this structure."
+        };
+        let accepted = match plan {
+            Ok(None) => return Some(false),
+            Ok(Some(change)) => {
+                let mut l = d.live.take().expect("validated structural lens");
+                let accepted = l.apply_structural_source(d.editor_mut(), change);
+                d.live = Some(l);
+                accepted
+            }
+            Err(_) => false,
+        };
+        if accepted {
+            self.status.clear();
+            self.note_source_change(target.doc, tx);
+            tx.focus("input", false);
+        } else {
+            self.status = refusal.into();
+        }
+        Some(true)
+    }
+
+    /// Only the focused native text field invokes structural keys. Checkbox
+    /// chrome also invokes live_key for canonical Undo/Redo, but its Tab and
+    /// Delete must never act on a retained editor selection.
+    pub(crate) fn live_input_key(
+        &mut self,
+        target: InputTarget,
+        ev: &KeyEvent,
+        tx: &mut Tx,
+    ) -> bool {
+        if let Some(handled) = self.live_structural_key(target, ev, tx) {
+            return handled;
+        }
+        self.live_key(target, ev, tx)
     }
     pub(crate) fn live_key(&mut self, target: InputTarget, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let redo = match ev.edit_command() {

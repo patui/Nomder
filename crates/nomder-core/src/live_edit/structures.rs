@@ -1,6 +1,6 @@
 //! Certificate for a complete parser root. Source spelling is never regenerated.
 //! A line marker is a paint/hit target (not an editable or clipboard character).
-use super::{LineKind, RawKind, Run, StructuralLine, Style};
+use super::{LineKind, ListItem, RawKind, Run, StructuralLine, Style};
 use crate::wysiwyg_projection::has_unmapped_spelling;
 use pulldown_cmark::{Event, HeadingLevel, LinkType, Tag, TagEnd};
 use std::ops::Range;
@@ -11,6 +11,7 @@ pub(super) struct Plan {
     pub hidden: Vec<(Range<usize>, bool)>,
     pub styles: Vec<Run>,
     pub lines: Vec<StructuralLine>,
+    pub items: Vec<ListItem>,
 }
 
 pub(super) fn classify(e: &Event<'_>) -> RawKind {
@@ -104,7 +105,8 @@ pub(super) fn certified(
         return Err(root_kind);
     }
     let mut p = Plan::default();
-    let mut lists: Vec<bool> = vec![];
+    let mut lists: Vec<(bool, Option<usize>)> = vec![];
+    let mut item_stack: Vec<usize> = vec![];
     let list_root = matches!(first, Event::Start(Tag::List(_)));
     let quote_root = matches!(first, Event::Start(Tag::BlockQuote(None)));
     if quote_root {
@@ -202,11 +204,13 @@ pub(super) fn certified(
             }
             Event::Start(Tag::BlockQuote(None)) if quote_root && r == root => None,
             Event::Start(Tag::List(n)) if list_root => {
-                lists.push(n.is_some());
+                lists.push((n.is_some(), None));
                 None
             }
             Event::Start(Tag::Item) if list_root && !lists.is_empty() => {
-                let ordered = *lists.last().unwrap();
+                let (ordered, list) = lists.last_mut().ok_or(RawKind::List)?;
+                let ordered = *ordered;
+                let list = *list.get_or_insert(r.start);
                 let row = rows.row(r.start);
                 let b = rows.bounds(src, row);
                 let bytes = src.as_bytes().get(r.start..b.end).ok_or(RawKind::List)?;
@@ -239,6 +243,16 @@ pub(super) fn certified(
                 if p.lines.last().is_some_and(|l| l.row >= row) {
                     return Err(RawKind::List);
                 }
+                p.items.push(ListItem {
+                    row,
+                    prefix: ln.prefix.clone(),
+                    marker: r.start..ln.prefix.end,
+                    content_width: ln.prefix.end - r.start,
+                    list,
+                    parent: item_stack.last().copied(),
+                    extent: r.clone(),
+                });
+                item_stack.push(r.start);
                 p.lines.push(ln);
                 None
             }
@@ -260,6 +274,9 @@ pub(super) fn certified(
                 };
                 l.prefix.end = r.end + n;
                 l.body_start = l.prefix.end;
+                let item = p.items.last_mut().ok_or(RawKind::List)?;
+                item.prefix.end = l.prefix.end;
+                item.marker.end = l.prefix.end;
                 None
             }
             Event::Rule if matches!(first, Event::Rule) => {
@@ -271,6 +288,9 @@ pub(super) fn certified(
             }
             _ => return Err(classify(e)),
         };
+        if matches!(e, Event::End(TagEnd::Item)) {
+            item_stack.pop().ok_or(RawKind::List)?;
+        }
         if matches!(e, Event::End(TagEnd::List(_))) {
             lists.pop().ok_or(RawKind::List)?;
         }

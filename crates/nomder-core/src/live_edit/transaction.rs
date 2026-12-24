@@ -29,6 +29,8 @@ impl Projection {
             || self.runs != next.runs
             || self.hidden != next.hidden
             || self.raw_blocks != next.raw_blocks
+            || self.items != next.items
+            || self.roots != next.roots
             || next.task_change(&candidate, row)?.0 != source
         {
             return Err(Refusal::Structural);
