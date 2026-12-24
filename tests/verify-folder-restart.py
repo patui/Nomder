@@ -11,6 +11,7 @@ def run(binary,case):
         with Inspector(binary,t/"first",[],watching=False,state=state,size=(1024,720),scale=1) as ui:
             ui.rpc("hello",timeout=45); eventually(lambda:live(ui,key="workspace-toggle"),"no window")
             if not live(ui,key="files-panel"):ui.tap("workspace-toggle")
+            eventually(lambda:live(ui,key="files-panel"),"Files panel did not open")  # #51: starts hidden in every mode
             ui.tap("files-open-folder");eventually(lambda:chooser(ui),"no folder picker")
             ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(root)}})
             eventually(lambda:node(ui,root.name) and node(ui,note.name),"root was never added")
@@ -26,6 +27,7 @@ def run(binary,case):
             ui.rpc("hello",timeout=45);eventually(lambda:live(ui,key="workspace-toggle"),"no reopened window")
             initially_visible=bool(live(ui,key="files-panel"))
             if not initially_visible:ui.tap("workspace-toggle")
+            eventually(lambda:live(ui,key="files-panel"),"Files panel did not open")
             try:
                 eventually(lambda:node(ui,root.name) and node(ui,note.name),"root/child missing on reopen",timeout=6)
                 recovered=True
@@ -41,6 +43,7 @@ def extra(binary,baseline):
         with Inspector(baseline,t/"old",[],watching=False,state=state,size=(1024,720),scale=1)as ui:
             ui.rpc("hello",timeout=45);eventually(lambda:live(ui,key="workspace-toggle"),"no old window")
             if not live(ui,key="files-panel"):ui.tap("workspace-toggle")
+            eventually(lambda:live(ui,key="files-panel"),"Files panel did not open")  # #51: starts hidden in every mode
             ui.tap("files-open-folder");eventually(lambda:chooser(ui),"old chooser missing")
             ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(root)}})
             eventually(lambda:node(ui,note.name),"old root not mounted")
@@ -52,6 +55,7 @@ def extra(binary,baseline):
         with Inspector(binary,t/"migrated",[],watching=False,state=state,size=(1024,720),scale=1) as ui:
             ui.rpc("hello",timeout=45);eventually(lambda:live(ui,key="workspace-toggle"),"new window absent")
             if not live(ui,key="files-panel"):ui.tap("workspace-toggle")
+            eventually(lambda:live(ui,key="files-panel"),"Files panel did not open")  # #51: starts hidden in every mode
             row=eventually(lambda:node(ui,root.name),"v1 project lost in migration")
             eventually(lambda:node(ui,note.name),"v1 expansion lost")
             assert os.fsencode(root.resolve()) in file.read_bytes()
@@ -64,6 +68,7 @@ def extra(binary,baseline):
         with Inspector(binary,t/"removed",[],watching=False,state=state,size=(1024,720),scale=1) as ui:
             ui.rpc("hello",timeout=45);eventually(lambda:live(ui,key="workspace-toggle"),"no reopened window")
             if not live(ui,key="files-panel"):ui.tap("workspace-toggle")
+            eventually(lambda:live(ui,key="files-panel"),"Files panel did not open")  # #51: starts hidden in every mode
             eventually(lambda:live(ui,key="files-open-folder"),"no workspace")
             assert not node(ui,root.name) and note.read_bytes()==original
         results["v1_migration_and_immediate_detach"]=True
@@ -74,6 +79,7 @@ def extra(binary,baseline):
         with Inspector(binary,t/"host",[],watching=False,state=state,size=(1024,720),scale=1)as ui:
             ui.rpc("hello",timeout=45);eventually(lambda:live(ui,key="workspace-toggle"),"no window")
             if not live(ui,key="files-panel"):ui.tap("workspace-toggle")
+            eventually(lambda:live(ui,key="files-panel"),"Files panel did not open")  # #51: starts hidden in every mode
             ui.tap("files-open-folder");eventually(lambda:chooser(ui),"no folder picker")
             ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(root)}})
             eventually(lambda:node(ui,doc.name),"root never displayed")

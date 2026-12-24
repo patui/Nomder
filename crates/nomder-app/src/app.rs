@@ -190,7 +190,7 @@ fn init() -> State {
         ..State::default()
     };
     if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
-    (s.show_reading_workspace,s.show_edit_workspace)=s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
+    s.show_workspace=s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
     crate::app_log::app_log!(crate::app_log::Level::Info, "settings", "settings_loaded",
         "autosave" => crate::app_log::Value::Flag(s.autosave),
         "remote_images" => crate::app_log::Value::Flag(s.remote_images_enabled));

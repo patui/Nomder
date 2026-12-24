@@ -192,6 +192,8 @@ fn refreshing_a_loaded_branch_keeps_ids_and_tabs_and_collapsing_hides_the_whole_
 fn selecting_a_preview_file_from_editor_files_keeps_the_files_workspace_mounted(){
     let f=Fixture::new();let a=f.file("A.md","# A");let b=f.file("B.md","# B");
     let mut rt=runtime(&[a]);settle(&mut rt);rt.click("mode-editor");settle(&mut rt);
+    // #51: visibility is shared across modes and starts hidden, so show it explicitly.
+    if !rt.state.workspace_visible(){rt.click("workspace-toggle");settle(&mut rt);}
     assert!(rt.state.workspace_visible());
     rt.click("files-open-folder");rt.resolve_file_dialog(Some(f.0.clone())).unwrap();
     until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
@@ -376,4 +378,120 @@ fn trash_folder_refuses_dirty_descendants_and_nested_workspace_roots(){
     assert_eq!(fs::read_to_string(a).unwrap(),"# A");
     assert_eq!(fs::read_to_string(b).unwrap(),"# B");
     assert_eq!(rt.state.folders.root_count(),2);
+}
+
+// #51: Files workspace visibility is one preference shared by Preview, Editor and Split.
+fn sidebar_shown(rt:&Runtime<State>)->bool{rt.find("files-panel").is_some()}
+fn switch(rt:&mut Runtime<State>,modes:&[&str],expect_shown:bool){
+    for mode in modes{
+        rt.click(mode);settle(rt);
+        let actual=rt.state.active_doc().map(|d|d.mode);
+        assert_eq!(rt.state.workspace_visible(),expect_shown,"visibility changed after {mode} (mode {actual:?})");
+        assert_eq!(sidebar_shown(rt),expect_shown,"Files panel mismatch after {mode}");
+    }
+}
+
+#[test]
+fn hiding_files_in_split_stays_hidden_across_preview_split_and_editor(){
+    let f=Fixture::new();let a=f.file("A.md","# A");
+    let mut rt=runtime(&[a]);settle(&mut rt);
+    // The user once showed Files while reading, so the legacy reading flag is true.
+    rt.click("workspace-toggle");settle(&mut rt);assert!(sidebar_shown(&rt),"shown in preview");
+    rt.click("mode-split");settle(&mut rt);
+    if !rt.state.workspace_visible(){rt.click("workspace-toggle");settle(&mut rt);}
+    assert!(sidebar_shown(&rt));
+    rt.click("workspace-toggle");settle(&mut rt);
+    assert!(!sidebar_shown(&rt),"hidden in split");
+    switch(&mut rt,&["mode-preview","mode-split","mode-editor","mode-preview","mode-editor","mode-split"],false);
+}
+
+#[test]
+fn showing_files_in_preview_stays_shown_across_split_and_editor(){
+    let f=Fixture::new();let a=f.file("A.md","# A");
+    let mut rt=runtime(&[a]);settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode,Mode::Preview);
+    if !rt.state.workspace_visible(){rt.click("workspace-toggle");settle(&mut rt);}
+    assert!(sidebar_shown(&rt),"shown in preview");
+    switch(&mut rt,&["mode-split","mode-editor","mode-preview","mode-editor","mode-split","mode-preview"],true);
+    // Hiding in Preview is honoured by the editing modes as well.
+    rt.click("workspace-toggle");settle(&mut rt);assert!(!sidebar_shown(&rt));
+    switch(&mut rt,&["mode-split","mode-editor","mode-preview"],false);
+}
+
+#[test]
+fn switching_tabs_with_different_modes_or_closing_all_tabs_keeps_files_visibility(){
+    let f=Fixture::new();let a=f.file("A.md","# A");let b=f.file("B.md","# B");
+    for hidden in [true,false]{
+        let mut rt=runtime(&[a.clone(),b.clone()]);settle(&mut rt);
+        let ids=open_ids(&rt);
+        rt.update(|s,_|{assert!(s.activate_tab(ids[0]));});settle(&mut rt);
+        rt.click("mode-split");settle(&mut rt);
+        rt.update(|s,_|{assert!(s.activate_tab(ids[1]));});settle(&mut rt);
+        rt.click("mode-preview");settle(&mut rt);
+        rt.update(|s,_|{assert!(s.activate_tab(ids[0]));});settle(&mut rt);
+        rt.update(|s,_|s.set_workspace_visible(!hidden));settle(&mut rt);
+        assert_eq!(sidebar_shown(&rt),!hidden);
+        for id in [ids[1],ids[0],ids[1]]{
+            rt.click(&format!("select-{id}"));settle(&mut rt);
+            assert_eq!(rt.state.active_id(),Some(id));
+            assert_eq!(rt.state.workspace_visible(),!hidden,"tab switch changed visibility");
+            assert_eq!(sidebar_shown(&rt),!hidden);
+        }
+        rt.update(|s,_|s.docs.clear());settle(&mut rt);
+        assert!(rt.state.active_doc().is_none());
+        assert_eq!(rt.state.workspace_visible(),!hidden,"no-tab state changed visibility");
+    }
+}
+
+#[test]
+fn files_visibility_round_trips_and_legacy_two_flag_states_never_reopen_a_hidden_sidebar(){
+    use nomder_core::folder_workspace::{Snapshot,Store};
+    let f=Fixture::new();let a=f.file("A.md","# A");
+    // Round trip of the unified preference through the persisted state.
+    for visible in [true,false]{
+        let state=f.0.join(format!("roundtrip-{visible}"));
+        let mut rt=runtime(&[a.clone()]);settle(&mut rt);
+        rt.update(|s,_|{s.folders.restore_workspace(Store::load(state.clone()));s.set_workspace_visible(visible);});
+        let saved=Store::load(state.clone());
+        assert!(saved.error().is_none());
+        assert_eq!((saved.value().reading_visible,saved.value().editing_visible),(visible,visible),"both legacy bits carry the unified value");
+        let mut restart=runtime(&[a.clone()]);settle(&mut restart);
+        restart.update(|s,_|{s.show_workspace=s.folders.restore_workspace(Store::load(state.clone()));});settle(&mut restart);
+        assert_eq!(restart.state.workspace_visible(),visible);
+        for mode in ["mode-split","mode-preview","mode-editor"]{
+            restart.click(mode);settle(&mut restart);
+            assert_eq!(restart.state.workspace_visible(),visible,"{mode}");
+        }
+    }
+    // Legacy v2 states written by older builds with independent per-mode bits.
+    // Migration rule: visible only if BOTH legacy bits were visible, so a sidebar
+    // hidden in either Preview or Editor/Split never pops back open.
+    for (reading,editing) in [(false,false),(false,true),(true,false),(true,true)]{
+        let state=f.0.join(format!("legacy-{reading}-{editing}"));
+        Store::load(state.clone()).save(Snapshot{reading_visible:reading,editing_visible:editing,..Snapshot::default()}).unwrap();
+        let mut rt=runtime(&[a.clone()]);settle(&mut rt);
+        let store=Store::load(state.clone());assert!(store.error().is_none());
+        rt.update(|s,_|{s.show_workspace=s.folders.restore_workspace(store);});settle(&mut rt);
+        let expect=reading&&editing;
+        assert_eq!(rt.state.workspace_visible(),expect,"legacy reading={reading} editing={editing}");
+        switch(&mut rt,&["mode-split","mode-editor","mode-preview"],expect);
+    }
+    // Legacy v1 state (no visibility byte) decodes to the old defaults
+    // (reading hidden, editing shown) and therefore migrates to hidden.
+    let state=f.0.join("legacy-v1");
+    let mut v1=b"Nomder folder workspace v1\0".to_vec();
+    v1.extend_from_slice(&0u32.to_le_bytes());v1.push(0);
+    fs::write(&state,&v1).unwrap();
+    let store=Store::load(state.clone());assert!(store.error().is_none(),"v1 must load");
+    assert_eq!((store.value().reading_visible,store.value().editing_visible),(false,true));
+    let mut rt=runtime(&[a.clone()]);settle(&mut rt);
+    rt.update(|s,_|{s.show_workspace=s.folders.restore_workspace(store);});settle(&mut rt);
+    assert!(!rt.state.workspace_visible());
+    switch(&mut rt,&["mode-split","mode-preview"],false);
+    // Corrupt state fails closed to the default without panicking.
+    let state=f.0.join("corrupt");fs::write(&state,b"corrupt").unwrap();
+    let store=Store::load(state);assert!(store.error().is_some());
+    let mut rt=runtime(&[a.clone()]);
+    rt.update(|s,_|{s.show_workspace=s.folders.restore_workspace(store);});settle(&mut rt);
+    assert!(!rt.state.workspace_visible());
 }
