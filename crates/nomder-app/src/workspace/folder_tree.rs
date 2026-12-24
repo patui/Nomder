@@ -631,13 +631,17 @@ impl FolderTree {
         true
     }
 
-    pub(crate) fn restore_workspace(&mut self,store:Store)->(bool,bool){
+    /// Returns the single Files workspace visibility. Legacy states stored one
+    /// bit per mode group (Preview vs Editor/Split); they migrate to visible
+    /// only when both were visible, so a sidebar the user had hidden in either
+    /// group never pops back open (#51).
+    pub(crate) fn restore_workspace(&mut self,store:Store)->bool{
         let value=store.value().clone();
         self.persistence_error=store.error().map(|error|format!("Could not read folder workspace: {error}"));
         use crate::diagnostics::{Event,Trace};
         Trace::default().emit(if self.persistence_error.is_some(){Event::WorkspaceReadFailed}else{Event::WorkspaceLoaded},value.roots.len() as u64);
         self.store=store;
-        let visibility=(value.reading_visible,value.editing_visible);
+        let visibility=value.reading_visible&&value.editing_visible;
         self.restore_cursor=value.selected;
         for root in value.roots{
             let id=self.key();

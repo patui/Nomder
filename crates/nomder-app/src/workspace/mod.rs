@@ -98,9 +98,9 @@ pub(crate) struct State {
     pub(crate) settings: crate::ui::settings_route::Navigation,
     pub(crate) outline: bool,
     pub(crate) folders: folder_tree::FolderTree,
-    // Per-mode workspace preference; hiding does not discard folder/outline state.
-    pub(crate) show_reading_workspace: bool,
-    pub(crate) show_edit_workspace: bool,
+    // One Files workspace preference shared by Preview, Editor and Split (#51);
+    // hiding does not discard folder/outline state.
+    pub(crate) show_workspace: bool,
     pub(crate) formatting: formatting::Formatting,
     #[cfg(feature = "table-structure-edit")]
     pub(crate) table_edit: table_edit::TableEdit,
@@ -172,8 +172,7 @@ impl Default for State {
             settings: Default::default(),
             outline: false,
             folders: Default::default(),
-            show_reading_workspace: false,
-            show_edit_workspace: true,
+            show_workspace: false,
             formatting: Default::default(),
             #[cfg(feature = "table-structure-edit")]
             table_edit: Default::default(),
@@ -227,17 +226,17 @@ impl Default for State {
 }
 impl State {
     pub(crate) fn workspace_visible(&self) -> bool {
-        if self.active_doc().is_some_and(|d| d.mode.editor()) { self.show_edit_workspace }
-        else { self.show_reading_workspace }
+        self.show_workspace
     }
 
     pub(crate) fn set_workspace_visible(&mut self, visible: bool) {
-        if self.active_doc().is_some_and(|d| d.mode.editor()) { self.show_edit_workspace = visible; }
-        else { self.show_reading_workspace = visible; }
+        self.show_workspace = visible;
         self.persist_folder_workspace();
     }
     pub(crate) fn persist_folder_workspace(&mut self)->bool{
-        self.folders.persist_workspace(self.show_reading_workspace,self.show_edit_workspace)
+        // The on-disk format keeps its two legacy visibility bits; writing the
+        // same value to both keeps older builds consistent across modes too.
+        self.folders.persist_workspace(self.show_workspace,self.show_workspace)
     }
 }
 
