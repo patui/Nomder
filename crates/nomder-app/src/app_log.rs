@@ -495,6 +495,10 @@ pub(crate) struct ReportInput {
     pub dirty_tabs: usize,
 }
 
+/// Full build version computed by build.rs: the plain version for a clean release tag,
+/// otherwise <version>+dev.<short-sha>[.dirty], or <version>+dev without git.
+pub(crate) const BUILD_VERSION: &str = env!("NOMDER_BUILD_VERSION");
+
 fn json_string(s: &str) -> String {
     let mut out = String::from("\"");
     escape(&mut out, s);
@@ -510,8 +514,9 @@ pub(crate) fn report(dir: Option<&Path>, input: &ReportInput) -> String {
         format_time(SystemTime::now())
     ));
     s.push_str(&format!(
-        "  \"app\": {{\"name\": \"Nomder\", \"version\": {}}},\n",
-        json_string(env!("CARGO_PKG_VERSION"))
+        "  \"app\": {{\"name\": \"Nomder\", \"version\": {}, \"build_version\": {}}},\n",
+        json_string(env!("CARGO_PKG_VERSION")),
+        json_string(BUILD_VERSION)
     ));
     s.push_str(&format!(
         "  \"platform\": {{\"os\": \"{}\", \"arch\": \"{}\", \"family\": \"{}\", \"debug_build\": {}}},\n",
@@ -766,6 +771,7 @@ mod tests {
         let v = rune_json::parse(&text).unwrap();
         assert_eq!(v.root().get("schema").unwrap().as_str(), Some("nomder-diagnostics/1"));
         assert_eq!(v.root().get("app").unwrap().get("version").unwrap().as_str(), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(v.root().get("app").unwrap().get("build_version").unwrap().as_str(), Some(BUILD_VERSION));
         assert_eq!(v.root().get("platform").unwrap().get("os").unwrap().as_str(), Some(std::env::consts::OS));
         assert_eq!(v.root().get("settings").unwrap().get("autosave").unwrap().as_bool(), Some(true));
         assert_eq!(v.root().get("settings").unwrap().get("remote_images").unwrap().as_bool(), Some(false));

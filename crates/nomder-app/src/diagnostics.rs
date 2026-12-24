@@ -234,8 +234,9 @@ impl<W: Write> Bounded<W> {
             return Ok(());
         }
         let line = format!(
-            "v={} platform={}/{} level=INFO module={} request={} elapsed_ms={} event={:?} value={}\n",
+            "v={} build={} platform={}/{} level=INFO module={} request={} elapsed_ms={} event={:?} value={}\n",
             env!("CARGO_PKG_VERSION"),
+            crate::app_log::BUILD_VERSION,
             std::env::consts::OS,
             std::env::consts::ARCH,
             match r.event{Event::WorkspaceLoaded|Event::WorkspaceReadFailed|Event::WorkspaceSaved|Event::WorkspaceSaveFailed=>"workspace",_=>"image"},
