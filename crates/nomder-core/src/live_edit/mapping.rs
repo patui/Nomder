@@ -1,0 +1,67 @@
+//! Source/display endpoints and explicit delimiter affinity.
+use super::{Projection, Refusal};
+impl Projection {
+    pub fn raw_at(&self, visible_caret: usize) -> Option<&super::RawBlock> {
+        let i = self
+            .raw_blocks
+            .partition_point(|b| b.range.start <= visible_caret);
+        self.raw_blocks
+            .get(i.checked_sub(1)?)
+            .filter(|b| visible_caret <= b.range.end)
+    }
+
+    pub fn to_display(&self, offset: usize) -> usize {
+        let i = self.hidden.partition_point(|h| h.source.start < offset);
+        if i == 0 {
+            return offset.min(self.visible.len());
+        }
+        let h = &self.hidden[i - 1];
+        (h.at + offset.saturating_sub(h.source.end)).min(self.visible.len())
+    }
+
+    pub(super) fn edges(&self, v: usize) -> Result<(usize, usize), Refusal> {
+        if !self.visible.is_char_boundary(v) {
+            return Err(Refusal::Boundary);
+        }
+        let i = self.hidden.partition_point(|h| h.at < v);
+        let j = self.hidden.partition_point(|h| h.at <= v);
+        if i != j {
+            return Ok((self.hidden[i].source.start, self.hidden[j - 1].source.end));
+        }
+        let off = if i == 0 {
+            v
+        } else {
+            let h = &self.hidden[i - 1];
+            h.source.end + v - h.at
+        };
+        Ok((off, off))
+    }
+
+    pub fn caret(&self, v: usize) -> Result<usize, Refusal> {
+        let (first, last) = self.edges(v)?;
+        if first == last {
+            return Ok(first);
+        }
+        let i = self.hidden.partition_point(|h| h.at < v);
+        let j = self.hidden.partition_point(|h| h.at <= v);
+        // Typing at an opening/closing boundary inherits the formatted run.
+        if self.hidden[i..j].iter().all(|h| h.open) {
+            Ok(last)
+        } else if self.hidden[i..j].iter().all(|h| !h.open) {
+            Ok(first)
+        } else {
+            Err(Refusal::Structural)
+        }
+    }
+
+    pub fn source_selection(&self, a: usize, b: usize) -> Result<(usize, usize), Refusal> {
+        if a == b {
+            let x = self.caret(a)?;
+            return Ok((x, x));
+        }
+        let (lo, hi) = (a.min(b), a.max(b));
+        let l = self.edges(lo)?.1;
+        let r = self.edges(hi)?.0;
+        Ok(if a < b { (l, r) } else { (r, l) })
+    }
+}

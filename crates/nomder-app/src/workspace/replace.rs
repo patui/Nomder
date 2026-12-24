@@ -22,8 +22,12 @@ impl State {
     pub(crate) fn reveal_replace(&mut self, tx: &mut Tx) {
         self.menu = false;
         let Some(d) = self.active_doc() else { return };
+        if d.live_guarded() {self.status="Resolve the current Live Edit before replacing source text.".into();return}
         let editable = d.editable();
-        if editable && !d.mode.editor() {
+        if editable && d.mode==Mode::Live {
+            // Replace searches literal source, not the projected view.
+            self.set_mode(Mode::Editor, tx);
+        } else if editable && !d.mode.editor() {
             self.set_mode(Mode::Split, tx);
         }
         self.find_open = true;
@@ -50,7 +54,7 @@ impl State {
             self.status = PREVIEW_ONLY.into();
             return None;
         }
-        if d.editor().is_composing() {
+        if d.editor().is_composing() || d.live_guarded() || !d.mapped_live_selection() {
             self.status = "Finish the current text composition before replacing.".into();
             return None;
         }

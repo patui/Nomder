@@ -49,6 +49,7 @@ static PINNED_ICON: Icon = Icon {
     view: 24.,
     body: r#"<path d="M8 3.5h8a1 1 0 0 1 1 1v1.3c0 .35-.17.68-.46.89l-1.7 1.2v3.3l2.63 2.18c.34.28.53.7.53 1.14v.99a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-.99c0-.44.2-.86.53-1.14l2.63-2.18v-3.3l-1.7-1.2A1.1 1.1 0 0 1 7 5.8V4.5a1 1 0 0 1 1-1Z"/><path d="M12 16v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
+static LIVE_ICON: Icon = Icon {name:"nomder-live-edit",view:24.,body:r#"<path d="M4 7h8m-8 5h5m-5 5h3m5-2 6-7 2 2-6 7-3 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>"#};
 static MARKDOWN_ICON: Icon = Icon {
     name: "nomder-md-file",
     view: 24.,
@@ -505,6 +506,10 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                 |s, tx| s.set_mode(Mode::Editor, tx),
             )
             .disabled(d.is_none_or(|d| d.large.is_some())),
+        )
+        .child(
+            icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), s.dark, |s,tx| s.set_mode(Mode::Live,tx))
+                .disabled(d.is_none_or(|v|!v.supports_live())),
         )
         .child(
             icon_button(

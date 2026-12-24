@@ -94,6 +94,7 @@ impl State {
     }
 
     pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
+        if self.docs.iter().any(Document::live_guarded) {self.status="Resolve the unapplied Live Edit before closing.".into();return true}
         if self.folders.trash_running {return true;}
         self.persist_session();
         self.menu = false;
@@ -340,6 +341,10 @@ impl State {
             self.status = READ_ONLY.into();
             return;
         }
+        if d.live_guarded() || (d.resident() && d.editor().is_composing()) {
+            self.status="Finish the current input before switching views.".into(); return;
+        }
+        if mode==Mode::Live && !d.supports_live() {self.status="Live Edit currently supports documents up to 256 KiB.".into();return}
         let from = d.mode;
         d.sync_mode(mode);
         if from != mode {
@@ -353,6 +358,7 @@ impl State {
         }
     }
     pub(crate) fn request_close(&mut self, i: usize) {
+        if self.docs.get(i).is_some_and(Document::live_guarded){self.status="Resolve the unapplied Live Edit before closing.".into();return}
         self.dismiss_source_insert();
         self.dismiss_slash();
         let Some(doc) = self.docs.get(i) else { return };

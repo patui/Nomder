@@ -228,6 +228,7 @@ pub(crate) struct Document {
     pub(crate) path: Option<PathBuf>,
     /// A lexical session path has not been probed or resolved into a disk file.
     pub(super) resolve_on_activate: bool,
+    pub(crate) live: Option<super::live_edit::Surface>,
     edit: Option<Box<TextEdit>>,
     dormant_caret: u32,
     pub(super) residency: super::residency::DocumentResidency,
@@ -305,6 +306,7 @@ impl Document {
             path,
             resolve_on_activate: false,
             edit,
+            live: None,
             dormant_caret: 0,
             residency: Default::default(),
             saved: source,
@@ -428,6 +430,7 @@ impl Document {
         let changed = self.mode != mode;
         self.residency.was_editor |= self.mode.editor() || mode.editor();
         self.mode = mode;
+        self.sync_live();
         if !mode.preview() {
             self.preview_pending = None;
             self.preview_text = None;
@@ -454,7 +457,7 @@ impl Document {
     pub(crate) fn edit_preview(&mut self, now: Instant) -> Option<Duration> {
         self.index_dirty = true;
         match self.mode {
-            Mode::Editor => None,
+            Mode::Live | Mode::Editor => None,
             Mode::Split if self.preview_text.is_some() => {
                 let began = self.preview_pending.map_or(now, |(began, _)| began);
                 let due = (now + PREVIEW_IDLE).min(began + PREVIEW_MAX_WAIT);

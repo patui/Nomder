@@ -1,0 +1,202 @@
+//! Native W1 viewport. This is the only editable view of projected bytes;
+//! its handlers cannot save them as Markdown.
+use crate::workspace::{State, live_edit::InputTarget};
+use nomder_core::live_edit::{RawKind, Style};
+use rune::{
+    Color, DecorationLine, El, ScrollSpec, Span, TextDecoration, TextStyle, col, row, text,
+    tok::Family,
+};
+use rune_kit::{CodeEditor, Kit};
+
+fn source_label(kind: RawKind) -> &'static str {
+    match kind {
+        RawKind::Code => "Code block",
+        RawKind::Link => "Link",
+        RawKind::Image => "Image",
+        RawKind::List => "List",
+        RawKind::Table => "Table",
+        RawKind::Quote => "Quote",
+        RawKind::Html => "HTML",
+        RawKind::Math => "Math",
+        RawKind::Rule => "Horizontal rule",
+        RawKind::Gap => "Markdown source",
+        RawKind::Syntax => "Markdown syntax",
+    }
+}
+
+pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
+    let d = s.active_doc().expect("active document");
+    let id = d.id;
+    let Some(l) = d.live.as_ref() else {
+        return text("Preparing Live Edit…");
+    };
+    let target = InputTarget::bind(d).expect("mounted Live Edit");
+    let prefs = s.appearance.current();
+    let size = 15. * f32::from(prefs.preview_percent) / 100.;
+    let base = TextStyle::new(size, 400.)
+        .family(super::typography::font(&prefs.preview_family, Family::Sans));
+    let mut spans = Vec::new();
+    let mut decorations = Vec::new();
+    for run in &l.view.runs {
+        let span = Span::new(run.range.start, run.range.end);
+        match run.style {
+            Style::Heading(n) => spans.push(
+                span.size(
+                    size * match n {
+                        1 => 1.9,
+                        2 => 1.58,
+                        3 => 1.32,
+                        _ => 1.14,
+                    },
+                )
+                .weight(650.),
+            ),
+            Style::Strong => spans.push(span.bold()),
+            Style::Emphasis => spans.push(span.italic()),
+            Style::Code => spans.push(span.mono().bg(k.c.layer_01, 1.)),
+            Style::Strike => decorations.push(TextDecoration::new(
+                run.range.clone(),
+                DecorationLine::Strikethrough,
+            )),
+        }
+    }
+    // Raw fallback is an explicit source block, not an imitation rendered object.
+    for raw in &l.view.raw_blocks {
+        spans.push(Span::new(raw.range.start, raw.range.end).mono());
+    }
+    let field = CodeEditor::new(&l.field)
+        .key(format!("live-{id}-{}", l.field.model_id()))
+        .label("Live Markdown editor")
+        .plain()
+        .multi_caret_click(rune::MultiCaretClick::Off)
+        .style(base)
+        .spans(spans)
+        .text_decorations(decorations)
+        .wrap(true)
+        .gutter_line_selection(false)
+        .line_numbers(false)
+        .highlight_active_line(false)
+        .internal_scroll(false)
+        .without_field_menu()
+        .read_only(l.pending.is_some())
+        .on_edit_opt(move |s: &mut State| s.live_input(target))
+        .on_change(move |s: &mut State, tx| s.live_changed(target, tx))
+        .on_input_copy(move |s: &mut State, cut, tx| s.live_copy(target, cut, tx))
+        .on_input_paste(move |s: &mut State, content, _| s.live_paste_guard(target, content))
+        .on_input_selection(move |s: &mut State, _| s.live_selection(target))
+        .on_key(move |s: &mut State, ev, tx| {
+            if !s.active_doc().is_some_and(|d| target.matches(d)) {
+                return true;
+            }
+            if s.live_key(target, ev, tx) {
+                return true;
+            }
+            if ev.key == rune::Key::Tab && ev.mods.ctrl {
+                s.cycle_tab(ev.mods.shift, tx);
+                return true;
+            }
+            if s.active_doc().is_some_and(|d| d.mapped_live_selection()) {
+                return super::formatting_toolbar::source_key(s, id, ev, tx);
+            }
+            false
+        })
+        .build(k);
+    let mut pane = col()
+        .key("live-viewport")
+        .grow(1.)
+        .h_full()
+        .min_w(0.)
+        .fill(paper);
+    let source_hint = if !l.view.raw_blocks.is_empty() {
+        let active = l.view.raw_at(l.field.focus);
+        let n = l.view.raw_blocks.len();
+        let label = active.map_or_else(
+            || {
+                format!(
+                    "{n} {} shown as Markdown source",
+                    if n == 1 { "block" } else { "blocks" }
+                )
+            },
+            |b| format!("Editing Markdown source: {}", source_label(b.kind)),
+        );
+        let mut hint = row()
+            .key("live-source-hint")
+            .label(label.clone())
+            .w_full()
+            .h(24.)
+            .px(18.)
+            .gap(8.)
+            .items_center()
+            .child(text(label).font(k.ty.small).color(k.c.text_muted));
+        if active.is_some() && l.pending.is_none() {
+            hint = hint.child(
+                super::controls::button("live-source-open", "Open in Source", s.dark, |s, tx| {
+                    s.set_mode(crate::workspace::Mode::Editor, tx)
+                })
+                .py(2.)
+                .px(6.),
+            );
+        }
+        Some(hint)
+    } else {
+        None
+    };
+    if l.pending.is_some() {
+        pane = pane.child(
+            row()
+                .key("live-pending")
+                .w_full()
+                .px(12.)
+                .gap(5.)
+                .items_center()
+                .child(text("Unapplied edit. Your Markdown is unchanged."))
+                .child(super::controls::button(
+                    "live-copy-pending",
+                    "Copy attempted version",
+                    s.dark,
+                    move |s, tx| {
+                        if let Some(p) = s
+                            .active_doc()
+                            .filter(|d| target.matches(d))
+                            .and_then(|d| d.live.as_ref())
+                            .and_then(|l| l.pending.as_ref())
+                        {
+                            tx.copy(p.clone())
+                        }
+                    },
+                ))
+                .child(super::controls::button(
+                    "live-discard",
+                    "Discard attempted edit",
+                    s.dark,
+                    move |s, tx| {
+                        if let Some(l) = s
+                            .active_doc_mut()
+                            .filter(|d| target.matches(d))
+                            .and_then(|d| d.live.as_mut())
+                        {
+                            l.pending = None;
+                        }
+                        s.status.clear();
+                        tx.focus("input", false);
+                    },
+                )),
+        );
+    }
+    let pane = pane.child(
+        col()
+            .grow(1.)
+            .min_h(0.)
+            .w_full()
+            .padding(18.)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(field),
+    );
+    if let Some(hint) = source_hint {
+        pane.child(hint)
+    } else {
+        pane
+    }
+}

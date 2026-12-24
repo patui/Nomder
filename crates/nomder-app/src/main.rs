@@ -53,3 +53,6 @@ mod find_replace_tests;
 
 #[cfg(test)]
 mod diagnostics_tests;
+
+#[cfg(test)]
+mod live_edit_tests;

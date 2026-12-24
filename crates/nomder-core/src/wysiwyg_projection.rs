@@ -7,17 +7,33 @@
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag};
 use std::ops::Range;
 
+/// Live Edit never substitutes curly quotes/typographic dashes as an edit side effect.
+pub(crate) fn editing_options() -> Options {
+    Options::all() - Options::ENABLE_SMART_PUNCTUATION
+}
+
+/// Keep actual escapes/entities raw, not ordinary prose like "R&D".
+fn has_unmapped_spelling(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    bytes.windows(2).any(|w| {
+        w[0] == b'\\' && (w[1].is_ascii_punctuation() || matches!(w[1], b'\r' | b'\n'))
+    }) || bytes.split(|b| *b == b'&').skip(1).any(|piece| {
+        let count = piece.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'#').count();
+        count != 0 && piece.get(count) == Some(&b';')
+    })
+}
+
 /// Return sorted, disjoint UTF-8 byte ranges. An empty result is a valid plain document.
 pub fn conceal_ranges(source: &str) -> Option<Vec<Range<usize>>> {
     // In escaped/entity text pulldown can omit bytes from an event or expand a
     // source spelling. Even when the displayed glyph is identical, its offset
     // isn't a direct edit target. Keep those cases raw until modeled explicitly.
-    if source.starts_with('\u{feff}') || source.contains(['\\', '&']) {
+    if source.starts_with('\u{feff}') || has_unmapped_spelling(source) {
         return None;
     }
 
     let mut hidden = Vec::new();
-    for (event, span) in Parser::new_ext(source, Options::all()).into_offset_iter() {
+    for (event, span) in Parser::new_ext(source, editing_options()).into_offset_iter() {
         let raw = source.get(span.clone())?;
         match event {
             Event::Start(Tag::Paragraph) | Event::End(_) => {}

@@ -368,6 +368,10 @@ fn target(s: &State) -> Target {
     if !d.editable() {
         return Target::Refused("This large file is open read-only. Images were not added.".into());
     }
+    if d.mode == super::Mode::Live {
+        // Do not create an asset before the user chooses an exact source insertion point.
+        return Target::Refused("Use Source to insert image files. No assets were written.".into());
+    }
     let Some(dir) = d.path.as_deref().and_then(Path::parent) else {
         return Target::Refused(
             "Save this document first so images can be stored in an assets folder beside it."

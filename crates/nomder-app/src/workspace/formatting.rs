@@ -39,7 +39,7 @@ impl State {
     }
 
     fn format_surface(&self) -> bool {
-        self.active_doc().is_some_and(|d| d.editable() && d.mode.editor())
+        self.active_doc().is_some_and(|d| d.editable() && d.mode.editor() && d.mapped_live_selection())
             && !self.settings.is_open()
             && !self.history.workbench.open()
             && !self.file_picker_is_open()
@@ -181,6 +181,7 @@ impl State {
             self.dismiss_slash();
         }
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+            if doc.mode==super::Mode::Live {doc.sync_live();}
             if let Some(delay) = doc.edit_preview(std::time::Instant::now()) {
                 tx.wake_after(delay);
             } else {

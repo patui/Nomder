@@ -5,6 +5,7 @@ mod controls;
 mod conflict;
 mod continuous;
 mod editor;
+mod live_edit;
 mod files;
 mod formatting_toolbar;
 #[cfg(test)]
@@ -114,6 +115,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
         let id = d.id;
         let document = match d.mode {
+            Mode::Live => live_edit::pane(s,&k,p.reading),
             Mode::Editor => editor(),
             Mode::Preview => reading(),
             Mode::Split => SplitPane::horizontal(d.split, editor(), reading())
