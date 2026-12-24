@@ -12,6 +12,8 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
             if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
                 if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
                     d.scroll_sync.editor_reflow = None;
+                    // A manual editor scroll supersedes a deferred Outline reveal.
+                    d.scroll_sync.outline_reveal = None;
                 }
             }
             if restore_editor_font(s, id, Some(pos), tx) { return; }

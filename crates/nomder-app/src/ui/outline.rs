@@ -429,6 +429,41 @@ fn heading(doc: &Document, source: Rows<'_>, index: usize, dark: bool) -> El {
                 mark(d,index);
                 d.reading_position.cancel_continuous();
                 tx.scroll_into_view_in(format!("scroll-{id}"), format!("heading-{id}-{index}"));
+                // Split shows the source beside the preview. The programmatic preview
+                // jump is not a user gesture, so scroll sync never carries it to the
+                // editor; reveal the heading's source line in the editor directly.
+                if d.mode == Mode::Split && let Some(byte) = d.outline.get(index).map(|h| h.offset) {
+                    d.scroll_sync.outline_reveal = Some(byte);
+                    reveal_split_source(d, tx);
+                }
             }
         })
+}
+
+/// Reveal a pending Outline heading in the Split editor pane once the wrapped
+/// source layout is settled. The jump is programmatic, so `scroll_sync` does not
+/// mirror it back to the preview. Source text, selection and undo history are untouched.
+pub(crate) fn reveal_split_source(d: &mut Document, tx: &mut Tx) {
+    let Some(byte) = d.scroll_sync.outline_reveal else { return };
+    if d.mode != Mode::Split {
+        d.scroll_sync.outline_reveal = None;
+        return;
+    }
+    let source = &d.scroll_sync.source;
+    let Some(layout) = source.snapshot().filter(|_| source.is_wrap_settled()) else {
+        tx.wake_after(std::time::Duration::from_millis(50));
+        return;
+    };
+    let byte = byte.min(d.editor().text.len());
+    let y = (layout.y_for_byte(byte) + layout.pad_y()).max(0.);
+    let x = source.scroll_offset()[0];
+    d.scroll_sync.outline_reveal = None;
+    tx.scroll_to_instant(format!("editor-scroll-{}", d.id), x, y);
+}
+
+/// Retry pending Outline reveals for every open tab from the periodic app tick.
+pub(crate) fn poll_split_source_reveals(s: &mut State, tx: &mut Tx) {
+    for d in &mut s.docs {
+        reveal_split_source(d, tx);
+    }
 }

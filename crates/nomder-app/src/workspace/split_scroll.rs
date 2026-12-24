@@ -13,6 +13,9 @@ pub(crate) struct ScrollSync {
     pub(crate) editor_reflow: Option<EditorReflow>,
     pub(crate) preview: Rc<PreviewGeometry>,
     pub(crate) positions: [ScrollPos; 2],
+    /// Source byte of an Outline heading the Split editor pane still has to reveal
+    /// because its wrapped layout had not settled when the heading was activated.
+    pub(crate) outline_reveal: Option<usize>,
 }
 
 pub(crate) struct EditorReflow {
