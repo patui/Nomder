@@ -8,6 +8,10 @@ use crate::workspace::{State, formatting::editor_commands::{self as commands, Sp
 use rune::{Cursor, El, Icon, Key, KeyEvent, Tx, el, icon, row, text, tok};
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
+/// The owner asked to hide the "More ▾" and "Table ▾" toolbar entries for now (#42).
+/// Set to `true` to restore both entries; their menus, commands and planners stay implemented.
+pub(super) const SHOW_MORE_AND_TABLE_ENTRIES: bool = false;
+
 fn open_menu(s:&mut State,heading:bool){
     s.menu=false;
     let same=s.formatting.menu.is_some()&&s.formatting.heading_menu==heading;
@@ -27,7 +31,8 @@ pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> 
     }
     if !s.can_format_source() || s.active_id() != Some(id) { return false; }
     if ev.key == Key::Function(6) && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd {
-        tx.focus(if s.formatting.hidden { "format-visibility" } else { "format-menu-trigger" }, true);
+        let target = if s.formatting.hidden || !SHOW_MORE_AND_TABLE_ENTRIES { "format-visibility" } else { "format-menu-trigger" };
+        tx.focus(target, true);
         return true;
     }
     #[cfg(feature = "table-structure-edit")]
@@ -105,6 +110,8 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
         }
         // Keep the accessible, keyboard-focusable command menu on all widths.
         // On narrow windows the same menu also contains all hidden actions.
+        // Temporarily hidden on request (#42); see SHOW_MORE_AND_TABLE_ENTRIES.
+        if SHOW_MORE_AND_TABLE_ENTRIES {
         let trigger=control(k,"format-menu-trigger","More ▾","Formatting commands",enabled,|s,_|open_menu(s,false))
             .preserve_focus_on_press(true);
         let target=s.formatting.menu.filter(|t|!s.formatting.heading_menu&&Some(*t)==s.format_target());
@@ -121,10 +128,12 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
         menu=menu.separator();
         for spec in [LINK,IMAGE,RULE,CHECKED_TASK].into_iter().chain(TEMPLATES){menu=menu.item(item(target,spec));}
         body=body.child(menu.build(k,overlays));
+        }
     }
     #[cfg(feature = "table-structure-edit")]
     {
-        if visible || s.table_menu().is_some() {
+        // The "Table ▾" entry is temporarily hidden on request (#42).
+        if SHOW_MORE_AND_TABLE_ENTRIES && (visible || s.table_menu().is_some()) {
             body = body.child(table::menu(s, k, id, overlays));
         }
         table::confirm(s, k, overlays);

@@ -24,14 +24,14 @@ def main():
                 ui.rpc("hello",timeout=45);ui.rpc("wait",{"idle":True,"timeout":20},timeout=30)
                 ui.rpc("input",{"events":[dict(t=0,type="tap",key="mode-editor")]},timeout=60)
                 until(lambda:node(ui,"markdown-format-toolbar"),"no toolbar")
+                assert not node(ui, "format-menu-trigger") and not node(ui, "table-actions-trigger"), "hidden More/Table entry is rendered"
                 ui.tap("input");raw(ui,source);per={}
                 for action in actions:
                     key(ui,"End",cmd=True)
                     if action.startswith("shortcut:"):
                         key(ui,action.split(":")[1],cmd=True)
                     elif action.startswith("menu:"):
-                        ui.tap("format-menu-trigger");until(lambda:node(ui,"format-menu-"+action.split(":")[1]),"no More item")
-                        ui.tap("format-menu-"+action.split(":")[1])
+                        ui.tap("format-" + action.split(":")[1])  # direct button; More hidden (#42)
                     else:
                         ui.tap("format-"+action)
                     ui.rpc("wait",{"idle":True,"timeout":12},timeout=20)
@@ -60,7 +60,7 @@ def main():
     if not a.red:
         result["unclosed-fence"]=run("unclosed-fence","```md\ninside\n\n",list(INLINE)+BLOCK,False)
         result["table-without-blank"]=run("table-without-blank","|a|b|\n|---|---|\n|1|2|\n",list(INLINE),False)
-        result["narrow-keyboard-more"]=run("narrow-keyboard-more",BASE+"\n",["shortcut:b","shortcut:i","menu:strike","menu:code"],True,580)
+        result["narrow-keyboard-more"]=run("narrow-keyboard-more",BASE+"\n",["shortcut:b","shortcut:i"],True,580)
     (a.out/"result.json").write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n")
     print(json.dumps({"red":a.red,"cases":len(result),"command_checks":sum(map(len,result.values()))},indent=2))
 if __name__=="__main__":main()

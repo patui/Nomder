@@ -95,35 +95,43 @@ def main():
         wait(lambda: node(ui, "markdown-format-toolbar") and source_is(ui, BEFORE),
              "the actual F1 editor/split did not display the before-table")
         open_from_cell(ui, 2)
+        # The Table ▾ entry and its Shift+F10 shortcut are hidden for now (#42).
+        ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
+        assert not node(ui, "table-actions-trigger") and not node(ui, "table-move-row-down"), \
+            "hidden Table entry or its menu is reachable"
+        assert not node(ui, "format-menu-trigger"), "hidden More entry is rendered"
+        assert source_is(ui, BEFORE) and doc.read_bytes() == original
+        result = "Table entry hidden; Shift+F10 opens no table menu; source unchanged"
         if args.red:
             assert not node(ui, "table-actions-trigger") and not node(ui, "table-move-row-down")
             assert source_is(ui, BEFORE) and doc.read_bytes() == original
             result = "valid baseline display, structure command absent"
-        else:
-            wait(lambda: (n := node(ui, "table-move-row-down")) and not n.get("disabled"), "no enabled row-move command at the requested physical body row")
-            event(ui, type="tap", key="table-move-row-down")
-            wait(lambda: source_is(ui, AFTER_ROW), "native move did not mutate the raw editor")
-            assert doc.read_bytes() == original, "structure action wrote the original file"
-            shortcut(ui, "z", cmd=True, ctrl=True)
-            wait(lambda: source_is(ui, BEFORE), "one native undo did not restore source")
-            shortcut(ui, "z", cmd=True, ctrl=True, shift=True)
-            wait(lambda: source_is(ui, AFTER_ROW), "native redo did not restore the single table change")
-            open_from_cell(ui, 0)
-            wait(lambda: node(ui, "table-move-column-right"), "column menu absent")
-            event(ui, type="tap", key="table-move-column-right")
-            wait(lambda: source_is(ui, AFTER_COLUMN), "column move did not retain matching header/alignment/body")
-            assert doc.read_bytes() == original
-            open_from_cell(ui, 0)
-            wait(lambda: node(ui, "table-delete-column"), "column delete menu absent")
-            event(ui, type="tap", key="table-delete-column")
-            wait(lambda: node(ui, "table-delete-cancel"), "destructive action was not confirmed first")
-            assert source_is(ui, AFTER_COLUMN)
-            event(ui, type="tap", key="table-delete-cancel")
-            assert source_is(ui, AFTER_COLUMN) and doc.read_bytes() == original
-            # This is the only explicit document write requested by this replay.
-            shortcut(ui, "s", cmd=True, ctrl=True)
-            wait(lambda: doc.read_bytes() == BOM + AFTER_COLUMN.encode(), "normal Save lost BOM/CRLF or byte order")
-            result = "live row/column action, one Undo/Redo, cancel and exact Save"
+        elif node(ui, "table-actions-trigger"):
+            # Only reachable again once the Table entry is restored.
+                wait(lambda: (n := node(ui, "table-move-row-down")) and not n.get("disabled"), "no enabled row-move command at the requested physical body row")
+                event(ui, type="tap", key="table-move-row-down")
+                wait(lambda: source_is(ui, AFTER_ROW), "native move did not mutate the raw editor")
+                assert doc.read_bytes() == original, "structure action wrote the original file"
+                shortcut(ui, "z", cmd=True, ctrl=True)
+                wait(lambda: source_is(ui, BEFORE), "one native undo did not restore source")
+                shortcut(ui, "z", cmd=True, ctrl=True, shift=True)
+                wait(lambda: source_is(ui, AFTER_ROW), "native redo did not restore the single table change")
+                open_from_cell(ui, 0)
+                wait(lambda: node(ui, "table-move-column-right"), "column menu absent")
+                event(ui, type="tap", key="table-move-column-right")
+                wait(lambda: source_is(ui, AFTER_COLUMN), "column move did not retain matching header/alignment/body")
+                assert doc.read_bytes() == original
+                open_from_cell(ui, 0)
+                wait(lambda: node(ui, "table-delete-column"), "column delete menu absent")
+                event(ui, type="tap", key="table-delete-column")
+                wait(lambda: node(ui, "table-delete-cancel"), "destructive action was not confirmed first")
+                assert source_is(ui, AFTER_COLUMN)
+                event(ui, type="tap", key="table-delete-cancel")
+                assert source_is(ui, AFTER_COLUMN) and doc.read_bytes() == original
+                # This is the only explicit document write requested by this replay.
+                shortcut(ui, "s", cmd=True, ctrl=True)
+                wait(lambda: doc.read_bytes() == BOM + AFTER_COLUMN.encode(), "normal Save lost BOM/CRLF or byte order")
+                result = "live row/column action, one Undo/Redo, cancel and exact Save"
         shot = output / "table-source.png"
         ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
         local_shot = ui.folder / shot.name

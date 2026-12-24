@@ -100,7 +100,7 @@ def replay(binary, out, baseline, narrow):
             wait_for(lambda: node(ui,"workspace-top-bar"), "dark workspace did not remount")
         ui.tap("mode-editor" if narrow else "mode-split")
         raw(ui, SOURCE)
-        wait_for(lambda: node(ui, "format-menu-trigger"), "wrong baseline: no frozen Format toolbar")
+        wait_for(lambda: node(ui, "markdown-format-toolbar"), "wrong baseline: no frozen Format toolbar")
         top_line(ui, 1)
         typed_slash(ui)
         raw(ui, LITERAL)

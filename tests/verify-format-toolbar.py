@@ -128,22 +128,24 @@ def narrow(binary, output):
     with Inspector(binary, run / "host", [path], watching=False, size=(580, 560), scale=1) as ui:
         ui.rpc("hello", timeout=45)
         ui.tap("mode-split")
-        until(lambda: node(ui, "format-menu-trigger"), "missing compact toolbar")
+        until(lambda: node(ui, "format-bold"), "missing compact toolbar")
+        # More is hidden for now (#42); F6 moves to the visible toolbar toggle.
+        assert not node(ui, "format-menu-trigger") and not node(ui, "table-actions-trigger"), "hidden More/Table entry is rendered"
         ui.tap("input")
         key(ui, "a", cmd=True)
         key(ui, "F6")
-        until(lambda: (el := node(ui, "format-menu-trigger")) and el.get("focused"), "F6 did not focus Format")
-        key(ui, "Enter")
-        until(lambda: node(ui, "format-menu-strike"), "compact menu omitted the Strike command")
-        ui.tap("format-menu-strike")
-        raw_source(ui, "~~Alpha~~")
+        until(lambda: (el := node(ui, "format-visibility")) and el.get("focused"), "F6 did not focus the toolbar toggle")
+        ui.tap("input")
+        key(ui, "a", cmd=True)
+        ui.tap("format-italic")
+        raw_source(ui, "*Alpha*")
         assert path.read_bytes() == b"Alpha"
         ui.tap("more"); ui.tap("settings")
         until(lambda: node(ui, "settings-dark"), "dark settings absent")
         ui.tap("settings-dark")
         ui.tap("settings-back")
-        until(lambda: node(ui, "format-menu-trigger"), "format did not remount after Settings")
-        raw_source(ui, "~~Alpha~~")
+        until(lambda: node(ui, "format-bold"), "format did not remount after Settings")
+        raw_source(ui, "*Alpha*")
         if not node(ui,"files-panel"): ui.tap("workspace-toggle")
         until(lambda: node(ui, "files-panel"), "narrow Files absent")
         ui.tap("files-open-folder")
@@ -153,7 +155,8 @@ def narrow(binary, output):
         ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
         doc = next(x for x in ui.tree() if x.get("role") == "tab" and x.get("label") == path.name)["key"].removeprefix("select-")
         assert all(node(ui, k)["rect"][2] >= 160 for k in (f"editor-scroll-{doc}", f"scroll-{doc}"))
-        assert node(ui, "format-menu-trigger") and node(ui, "format-visibility")
+        assert node(ui, "format-bold") and node(ui, "format-visibility")
+        assert not node(ui, "format-menu-trigger") and not node(ui, "table-actions-trigger"), "hidden More/Table entry is rendered"
         ui.rpc("input", {"event": {"t": 0, "type": "move", "x": 570, "y": 530}})
         screenshot(ui, run / "actual-580.png")
         with Image.open(run / "actual-580.png") as image:

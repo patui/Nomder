@@ -2,11 +2,18 @@ use super::*;
 use crate::menu_tests::{Fixture, runtime, settle};
 use rune::{FileDialogKind, Key};
 
+/// Opens an insertion command from its direct toolbar button. The "More ▾" menu
+/// that previously hosted these entries is hidden for now (#42).
 fn menu(rt: &mut rune::Runtime<State>, key: &str) {
-    rt.click("format-menu-trigger");
-    settle(rt);
-    assert!(rt.find(key).is_some(), "missing {key}");
-    rt.click(key);
+    let direct = match key {
+        "format-menu-insert-link" => "format-link",
+        "format-menu-insert-image" => "format-image",
+        "format-menu-insert-rule" => "format-rule",
+        other => panic!("no direct toolbar button for {other}"),
+    };
+    assert!(rt.find("format-menu-trigger").is_none(), "hidden More entry is rendered");
+    assert!(rt.find(direct).is_some(), "missing {direct}");
+    rt.click(direct);
     settle(rt);
 }
 
@@ -107,9 +114,15 @@ fn wide_toolbar_direct_controls_use_same_verified_source_transactions() {
     let path=fixture.file("toolbar-direct.md","Alpha\n\nBeta");
     let mut rt=runtime(&[path.clone()]);
     rt.click("mode-editor");settle(&mut rt);
-    for key in ["format-heading-trigger","format-link","format-image","format-rule","format-menu-trigger"]{
+    for key in ["format-heading-trigger","format-link","format-image","format-rule"]{
         assert!(rt.find(key).is_some(),"missing {key}");
     }
+    // #42: the More and Table entries are hidden for now; their features stay implemented.
+    for key in ["format-menu-trigger","table-actions-trigger"]{
+        assert!(rt.find(key).is_none(),"hidden toolbar entry {key} is rendered");
+    }
+    rt.key(rune::KeyEvent{key:rune::Key::Function(6),mods:rune::Mods::NONE});settle(&mut rt);
+    assert!(rt.elements().iter().any(|e|e.key.as_deref()==Some("format-visibility")&&e.focused),"F6 did not move focus to the visible toolbar toggle");
     rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_caret(0));
     rt.click("format-heading-trigger");settle(&mut rt);
     assert!(rt.find("format-heading-h2").is_some());

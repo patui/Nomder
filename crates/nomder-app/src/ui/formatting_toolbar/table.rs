@@ -34,6 +34,10 @@ pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> 
     if s.active_doc().is_some_and(|d| d.editor().is_composing()) {
         return false;
     }
+    // While the "Table ▾" entry is hidden (#42), Shift+F10 must not open an unanchored menu.
+    if !super::SHOW_MORE_AND_TABLE_ENTRIES {
+        return false;
+    }
     s.toggle_table_menu(id, tx);
     if s.table_menu().is_some() {
         tx.focus("table-append-row", true);
