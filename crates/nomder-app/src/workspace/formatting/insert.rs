@@ -96,6 +96,7 @@ impl State {
         self.formatting.menu=None;self.formatting.notice=None;
     }
     pub(crate) fn dismiss_source_insert(&mut self) {
+        self.dismiss_live_math_draft();
         let form = &mut self.formatting.insert;
         if form.dialog.take().is_some() {
             form.label = TextEdit::default();
@@ -173,6 +174,7 @@ impl State {
         let editor=doc.editor();
         if doc.disk_changed{self.formatting.notice=Some((target.id,"Resolve this document's disk change before inserting."));tx.focus("input",false);return}
         if editor.is_secure()||editor.is_rich(){return}
+        if kind==insert::BlockTemplate::Math&&doc.mode==crate::workspace::Mode::Live{self.begin_live_math_insert(tx);return}
         match insert::template(&editor.text,target.caret,kind){
             Ok(patch)=>self.apply_format_patch(target,patch,tx),
             Err(error)=>self.insert_notice(target.id,error,tx),
@@ -234,8 +236,8 @@ impl State {
         };
         // Nothing above opens a URL, fetches an image, imports a file or writes
         // source. Existing preview policy still applies once the user inserts.
-        if !self.image_safe_format_patch(&patch){
-            self.formatting.insert.error=Some("This command would change an existing image boundary. Use Source; your Markdown is unchanged.".into());return
+        if !self.embedded_safe_format_patch(&patch){
+            self.formatting.insert.error=Some("This command would change an embedded image or formula boundary. Use Source; your Markdown is unchanged.".into());return
         }
         self.dismiss_source_insert();
         self.apply_format_patch(target, patch, tx);
@@ -313,8 +315,8 @@ impl State {
         let preflight=match self.plan_reference(slash,target.caret,Kind::Image,&preview){
             Ok(plan)=>plan,Err(error)=>{self.formatting.insert.error=Some(message(error).into());return;}
         };
-        if !self.image_safe_format_patch(&preflight){
-            self.formatting.insert.error=Some("This command would change an existing image boundary. Use Source; your Markdown is unchanged.".into());return
+        if !self.embedded_safe_format_patch(&preflight){
+            self.formatting.insert.error=Some("This command would change an embedded image or formula boundary. Use Source; your Markdown is unchanged.".into());return
         }
         let Some(dir) = dialog.path.as_deref().and_then(Path::parent).map(Path::to_owned) else {
             self.formatting.insert.error = Some("Save this document first to use a local file.".into());
@@ -342,10 +344,10 @@ impl State {
                 return;
             }
         };
-        if !self.image_safe_format_patch(&patch){
+        if !self.embedded_safe_format_patch(&patch){
             self.formatting.insert.destination=TextEdit::new(relative).with_input_budget(InputBudget::chars(2048));
             self.formatting.insert.external_image=None;
-            self.formatting.insert.error=Some("Image was copied, but an existing image boundary would change. Your Markdown is unchanged.".into());return
+            self.formatting.insert.error=Some("Image was copied, but a protected image or formula boundary would change. Your Markdown is unchanged.".into());return
         }
         self.dismiss_source_insert();
         self.apply_format_patch(target, patch, tx);

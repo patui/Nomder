@@ -1,6 +1,6 @@
 //! Native picture object commands. The form is a private draft; authorization
 //! is tied to the mounted canonical source revision and exact parser object.
-use super::{InputTarget,State,Document};
+use super::{InputTarget,State,Document,AnchorPermission};
 use nomder_core::live_edit::{ImageObject,Refusal};
 use rune::Tx;
 use std::time::Instant;
@@ -86,7 +86,7 @@ impl State {
         else{l.view.plan_image_remove(&d.editor().text,target.start,before).map(Some)};
         let result=match plan{
             Ok(None)=>Ok(false),
-            Ok(Some(change))=>if l.apply_certified_source(d.editor_mut(),change,true){Ok(true)}else{Err(Refusal::Stale)},
+            Ok(Some(change))=>if l.apply_certified_source(d.editor_mut(),change,AnchorPermission::Image(target.start)){Ok(true)}else{Err(Refusal::Stale)},
             Err(e)=>Err(e),
         };
         let after=d.editor().content_revision();

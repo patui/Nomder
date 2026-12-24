@@ -152,7 +152,7 @@ impl Projection {
         let(lo,hi)=(a.min(b),a.max(b));self.images.iter().any(|i|lo<=i.anchor&&i.anchor<=hi)
     }
     pub fn touches_embedded_object(&self,a:usize,b:usize)->bool{
-        self.touches_image(a,b)||self.touches_table(a,b)
+        self.touches_image(a,b)||self.touches_table(a,b)||self.touches_math(a,b)
     }
     /// A precise source anchor for an explicit image object command only.
     pub fn image_anchor_selection(&self,a:(usize,usize))->bool{a.0==a.1&&self.image(a.0).is_some()}

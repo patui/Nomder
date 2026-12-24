@@ -294,3 +294,70 @@ software Vulkan evidence is not Windows/system IME or physical GPU acceptance.
 `tests/verify-live-images.py`，覆盖 PNG/SVG 实际像素、源及 Undo/Redo、同名
 对象/多文档、缺失/损坏/禁用、首次原生布局和邻接任务/表格、安全 Source
 回退及严格字节保持，另需完整相关工作区回归。
+
+## W3c2a — 独立显示公式原生对象
+
+MathObject 只认证完整独立的 $$…$$ 单行或多行，以及闭合、bare math/latex
+围栏；明确记录源 token、物理范围、原始 opener/body/closer 和 EOL，整对象
+隐藏但保留末行原分隔，使用唯一真实行锚点。直接 Pulldown DisplayMath 完整
+段落或原生围栏源码证书优先。针对多行 TeX 行首 +、-、=、> 等被普通
+Markdown Parser 误认为列表／标题／引用的情况，使用与固定 Rune 显示公式
+语法一致、故意更窄的物理闭合范围证明；只有上下独立空行或文档边界、非空
+无歧义正文和顶层 opener 才可尝试。对原公式内部进行等字节遮罩（aa 段落，
+body/closer 空格，CRLF 原位置不变）后，全局 parser 必须仅产生唯一内部
+占位根，所有外部原事件和 source span 精确不变。若未遮罩时的 TeX 假列表
+延伸到后续真实列表，额外要求其独立外部后缀 parser 与遮罩后全局真实事件及
+偏移一致；不能证明时不消费外部内容、明确保留源码。最多 32 次完整证明，
+且已有 256 KiB 文档、32 个公式、16 KiB TeX 尺寸边界。未经证明的混合行内、
+嵌套、引用、非 bare 围栏等不声明原生支持。
+
+- 复用固定的 Rune public Markdown renderer 和已有本地 RaTeX/wasmi 异步
+  sandbox；只传入已认证独立原始公式片段，不自己计算、绘制或伪造公式。
+  Native bitmap 成功时由 Rune 呈现；加载中或无效/不支持 TeX 时显示其真实
+  源码回退。Rune Math Client 和 collect/version 提供完成代次，而不暴露
+  公开的 Ready/Failed 状态或行内像素/基线；不假造状态，不引入渲染器、
+  依赖、新网络或改动其他模式。每个独立对象使用同一 TextEdit line_widget_auto
+  原生布局，费用有界、按真实可用宽度处理宽公式。完成和修改代次改变时更新
+  任务框/表格/原生行坐标票据，并使用原子布局，避免命中旧对象。
+- 只以当前文档、本地 model/revision、input epoch 和确切 source start 识别
+  对象，重复公式同文本不共享命令身份。原生 Edit formula、Source、Remove
+  控件位于公式上方；光标在被保护的公式行可按 Enter 打开原生多行 TeX 草稿。
+  草稿原文准确、独立可复制、可取消，输入/IME/草稿 Undo 不直接写 Markdown。
+  只有显式 Apply/Insert 的完整重解析、原对象分隔和其他所有对象证明通过后才
+  改变唯一 canonical TextEdit，一次原文 Undo/Redo 和方向选区保护；源权限
+  只授权精确的公式／图片对象锚点，不开放任意隐藏区间。未改原字节和混合
+  EOL 原样保留；统一 CRLF 公式的新建换行沿用 CRLF。空正文、注入分隔、
+  单行改为多行、跨度变化或超过限制拒绝而保留草稿。外部替换使旧草稿失权，
+  不覆盖新内容；仅移除公式源码 token 不改其他对象。
+- 现有 Live 空行 Math toolbar 打开私有 Insert formula 草稿，取消不插入，
+  确认后按同一 proven block-slot 创建独立公式，Source/Split 现有模板行为
+  不变。普通选择/剪贴板/粘贴/格式化、表格/列表/代码/图片事务无权修改或
+  新增受保护公式；合法相邻事务核实精确源字节、根和对象身份。常规 Source
+  隐藏不影响明确安全回退。
+- typed local live_math 日志包含有限枚举、model/revision、源偏移/长度、对象
+  序位、完成代次、命令结果和耗时；按对象和代次/原因有界去重，绝不包括 TeX
+  或文档正文、路径/URL、剪贴板、IME 内容。不新增日志服务或外传。
+
+实际原生门禁 tests/verify-live-math.py，独立旧基线 Preview 像素与 Live
+未渲染对照，真实编辑、重复对象、IME、输入、撤销、源回退、外部冲突、
+同 marker 任务及相邻表格/图片、暗色缩放和首帧重排等。固定 Rune 的
+行内 math bitmap/baseline API 不公开；暂保留混合行内源码，而非把只读
+渲染段落冒称可编辑行内公式；独立行内证明、Mermaid、W4 继续推进。
+
+**Disjoint tables with display math.** The fixed Rune public table resolver
+deliberately refuses an entire document whenever its math-preparation pass
+changes bytes. It remains the first authority for ordinary tables; do not
+weaken or patch it. Only if a real top-level Table root exists, the Live native
+parse may ask its same-byte standalone display proof to also mask a direct
+formula whose complete physical certificate agrees with its parsed certificate.
+The whole original outside parser event stream, offsets and payloads must match.
+The table resolver may then retry against that *proof-only* parser witness if
+the complete requested table root is original-byte identical. The public Rune
+raw row/cell boundaries, alignment, full table range, real parser events and
+each inline token still validate against the canonical original. No masked
+formula interval or unproved transformed syntax receives write authority,
+ordinary Source/Split resolution is unchanged, and no surrogate is saved,
+edited, rendered or used as a second model. Reprojection repeats this proof
+for every edit. Tests cover native table structure and rich-cell changes
+between duplicate formulas, a table-shaped TeX body, and refusal with a
+remaining unproved transformed math region.

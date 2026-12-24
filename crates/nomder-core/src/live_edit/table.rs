@@ -160,6 +160,7 @@ fn matching_alignment(a: Alignment, b: pulldown_cmark::Alignment) -> bool {
 /// physical proof. The first stage admits only lossless plain cell text.
 pub(super) fn certified(
     source: &str,
+    parser_witness: &str,
     tokens: &[Token<'_>],
     resolve: TableResolver,
 ) -> Result<TableObject,TableProjectionReason> {
@@ -167,7 +168,20 @@ pub(super) fn certified(
     let (Event::Start(Tag::Table(align)), root) = tokens.first().ok_or(Why::Parser)? else {
         return Err(Why::Parser);
     };
-    let raw = resolve(source, root.start).ok_or(Why::Grammar)?;
+    // Prefer Rune's unchanged full-source certificate. Its conservative math
+    // guard is document-wide. Only the caller's same-length, globally proven
+    // outside-event witness may retry, and not one byte of this complete
+    // parser table root may differ. The real RawTableSource and every cell
+    // range/payload are still checked against the ORIGINAL source below.
+    let raw = resolve(source, root.start).or_else(|| {
+        if source == parser_witness
+            || source.len() != parser_witness.len()
+            || source.get(root.clone())? != parser_witness.get(root.clone())?
+        {
+            return None;
+        }
+        resolve(parser_witness, root.start)
+    }).ok_or(Why::Grammar)?;
     table_edit::check_table(source, &raw).map_err(|e|match e{
         table_edit::Error::Budget=>Why::Limits,_=>Why::Shape
     })?;
@@ -268,6 +282,10 @@ impl Projection {
             && self.images.iter().zip(&next.images).all(|(a,b)|
                 a.anchor==b.anchor&&a.display_row==b.display_row&&a.source_snapshot()==b.source_snapshot()
                     &&a.alt==b.alt&&a.destination==b.destination&&a.title==b.title)
+            && self.math_objects.len()==next.math_objects.len()
+            && self.math_objects.iter().zip(&next.math_objects).all(|(a,b)|
+                a.anchor==b.anchor&&a.display_row==b.display_row&&a.kind==b.kind
+                    &&a.source_snapshot()==b.source_snapshot())
             && self.tables.len() == next.tables.len()
             && self.tables.iter().zip(&next.tables).all(|(a, b)| {
                 a.anchor == b.anchor

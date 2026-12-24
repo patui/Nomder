@@ -107,3 +107,14 @@ IME 或折叠光标删除不因显示变短而自动取得隐藏标记删除权�
 保留原始 title、空白、换行、周边代码/任务/表格和其他图片；复杂混合/引用式/
 不证明的源转换仍为明确 Markdown source。真实验收入口
 `tests/verify-live-images.py`。W3c2 公式、W3c3 Mermaid、W4 完整整合验收另行推进。
+
+### W3c2a — 独立显示公式原生对象
+
+独立且可认证的 $$ 单行/多行、bare math/latex 围栏使用固定 Rune 真实原生
+公式渲染。常见 TeX 行首 +、-、=、> 的物理及等字节遮罩证明，不误生成
+Markdown 列表或吞掉相邻同名任务。Edit formula / Source / Remove、键盘
+Enter、私有原生多行 TeX 草稿及空行 Insert formula，严格保留分隔符和原有
+EOL，一次原文撤销/重做；无效 TeX 保持真实原始源码回退，原生日志只记录
+有界不含内容的代次/事件。混合行内、嵌套或未认证语法保持源码，不把
+W3c2b 行内原生公式、W3c3 Mermaid 或 W4 完整整合验收当作已完成。
+真实桌面验收入口 tests/verify-live-math.py。

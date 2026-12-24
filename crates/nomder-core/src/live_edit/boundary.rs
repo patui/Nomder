@@ -8,6 +8,7 @@ use std::ops::Range;
 mod code_commands;
 mod indentation;
 mod image_commands;
+mod math_commands;
 mod joins;
 mod proof;
 mod table_commands;
@@ -341,6 +342,7 @@ impl Projection {
             || now.roots != self.roots
             || now.tables != self.tables
             || now.images != self.images
+            || now.math_objects != self.math_objects
         {
             return Err(Refusal::Stale);
         }
