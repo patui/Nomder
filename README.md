@@ -131,6 +131,7 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 | 查找并替换（编辑／分栏） | Ctrl/Cmd+H |
 | 返回链接跳转前的位置 | Alt+Left |
 | Settings／返回文档 | Ctrl/Cmd+,／Esc |
+| 放大／缩小／重置正在使用的窗格字号（与浏览器一致，右上角短暂显示当前比例） | Ctrl/Cmd++（或 Ctrl/Cmd+=）／Ctrl/Cmd+-／Ctrl/Cmd+0；Ctrl+滚轮向上放大、向下缩小（分栏时作用于指针所在窗格） |
 | 从磁盘重新加载（保留未保存草稿） | Ctrl/Cmd+R |
 | 图片放大查看：上一张／下一张 | ←／→ |
 | 退出 Nomder | Ctrl/Cmd+Q |

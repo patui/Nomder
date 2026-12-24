@@ -7,7 +7,7 @@ use nomder_core::appearance::{
     EDITOR_DEFAULT, EDITOR_MAX, EDITOR_MIN, PREVIEW_DEFAULT, PREVIEW_MAX, PREVIEW_MIN, Preferences,
     family_name,
 };
-use rune::{El, KeyEvent, TextStyle, Tx, row, text, tok::Family};
+use rune::{El, KeyEvent, MagnifyEvent, TextStyle, Tx, WheelEvent, row, text, tok::Family};
 use rune_kit::Kit;
 
 pub(super) fn font(name: &str, fallback: Family) -> Family {
@@ -125,7 +125,7 @@ fn step(s: &mut State, target: Target, step: Step) {
     apply(s, next);
 }
 
-pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings.is_open()
         || s.menu
         || s.recent_menu
@@ -157,7 +157,214 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
         return false;
     };
     step(s, target, step_);
+    show_indicator(s, target, tx);
     true
+}
+
+/// Wheel, trackpad and pinch zoom, browser style, plus the transient zoom-level pill.
+const INDICATOR_SECS: f64 = 1.5;
+/// Pointer travel (points) of a precise Ctrl+scroll / pinch that counts as one zoom step.
+const PRECISE_STEP_POINTS: f32 = 50.;
+/// Points one notch of a non-precise wheel moves when the event carries no tick count.
+const NOTCH_POINTS: f32 = if cfg!(target_os = "linux") { 120. } else { 40. };
+/// Trackpad pinch magnification (scale - 1) that counts as one zoom step.
+const PINCH_STEP: f32 = 0.1;
+/// Never apply more than this many steps for one event (coalesced multi-notch wheels).
+const MAX_STEPS_PER_EVENT: u32 = 5;
+/// Leftover fractions from an earlier gesture are forgotten after this idle gap (seconds).
+const GESTURE_GAP_SECS: f64 = 0.5;
+
+#[derive(Default)]
+pub(crate) struct Zoom {
+    /// Pane and deadline (seconds on `Tx::clock`) of the visible zoom pill.
+    indicator: Option<(Target, f64)>,
+    /// Accumulated wheel/pinch travel in steps, keeping the fractional remainder.
+    travel: f32,
+    last_event: Option<f64>,
+}
+
+/// Same guards as the zoom shortcuts, plus the modal dialogs the app-level keyboard
+/// handler keeps away from `keyboard`.
+fn blocked(s: &State) -> bool {
+    s.settings.is_open()
+        || s.menu
+        || s.recent_menu
+        || s.tab_context.is_some()
+        || s.tab_rename.is_some()
+        || s.pending_close.is_some()
+        || s.viewing_image.is_some()
+        || s.viewing_diagram.is_some()
+        || s.find_open && s.query.focused
+        || s.history.workbench.open()
+        || s.insertion_dialog().is_some()
+        || s.folders.create_dialog_open()
+        || s.folders.trash.is_some()
+}
+
+/// The pane `Ctrl++` / `Ctrl+-` / `Ctrl+0` would resize.
+fn keyboard_target(s: &State) -> Option<Target> {
+    let d = s.active_doc()?;
+    Some(if d.mode.editor() && (d.editor().focused || !d.mode.preview()) {
+        Target::Editor
+    } else {
+        Target::Preview
+    })
+}
+
+fn show_indicator(s: &mut State, target: Target, tx: &mut Tx) {
+    let due = tx.clock() + INDICATOR_SECS;
+    s.zoom.indicator = Some((target, due));
+    tx.wake_at(due);
+}
+
+#[cfg(test)]
+pub(crate) fn indicator_visible(s: &State) -> bool {
+    s.zoom.indicator.is_some()
+}
+
+/// Hides the zoom pill once its idle timeout has passed.
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+    let Some((_, due)) = s.zoom.indicator else {
+        return false;
+    };
+    if tx.clock() >= due {
+        s.zoom.indicator = None;
+        true
+    } else {
+        tx.wake_at(due);
+        false
+    }
+}
+
+/// Adds `travel` (in steps, positive zooms in) and applies every whole step.
+fn travel(s: &mut State, target: Target, amount: f32, time: Option<f64>, tx: &mut Tx) {
+    if !amount.is_finite() || amount == 0. {
+        return;
+    }
+    let stale = match (time, s.zoom.last_event) {
+        (Some(now), Some(last)) => now - last > GESTURE_GAP_SECS,
+        _ => false,
+    };
+    if stale || s.zoom.travel * amount < 0. {
+        s.zoom.travel = 0.;
+    }
+    if let Some(now) = time {
+        s.zoom.last_event = Some(now);
+    }
+    s.zoom.travel += amount;
+    let whole = s.zoom.travel.trunc();
+    s.zoom.travel -= whole;
+    let steps = (whole.abs() as u32).min(MAX_STEPS_PER_EVENT);
+    let direction = if whole > 0. { Step::Larger } else { Step::Smaller };
+    for _ in 0..steps {
+        step(s, target, direction);
+    }
+    // Browsers show the current level even when the zoom is already at its limit.
+    show_indicator(s, target, tx);
+}
+
+/// Ctrl+wheel (and Ctrl+trackpad scroll) over the document. `pane` is the pane under the
+/// pointer when the event reached a pane handler; `None` uses the shortcut's target.
+fn wheel(s: &mut State, pane: Option<Target>, ev: &WheelEvent, tx: &mut Tx) -> bool {
+    // Ctrl without Alt/Option, as browsers and Rune's own Ctrl+wheel pinch detection.
+    if !ev.mods.ctrl || ev.mods.alt || ev.touch {
+        return false;
+    }
+    if blocked(s) {
+        return false;
+    }
+    let Some(target) = pane.or_else(|| keyboard_target(s)) else {
+        return false;
+    };
+    // Consume even momentum or empty deltas so Ctrl+wheel never scrolls the document.
+    if !ev.momentum && ev.dy != 0. {
+        // Positive dy / ticks is the wheel turned away from the user, which zooms in,
+        // as in browsers.
+        let amount = match ev.ticks.filter(|t| t.is_finite() && !ev.precise) {
+            Some(ticks) => ticks,
+            None if ev.precise => ev.dy / PRECISE_STEP_POINTS,
+            None => ev.dy / NOTCH_POINTS,
+        };
+        travel(s, target, amount, ev.time, tx);
+    }
+    true
+}
+
+/// Trackpad pinch (native on macOS and Wayland).
+fn magnify(s: &mut State, pane: Option<Target>, ev: &MagnifyEvent, tx: &mut Tx) -> bool {
+    if blocked(s) {
+        return false;
+    }
+    let Some(target) = pane.or_else(|| keyboard_target(s)) else {
+        return false;
+    };
+    if !ev.cancelled && ev.delta != 0. {
+        let amount = match ev.ticks.filter(|t| t.is_finite()) {
+            Some(ticks) => ticks,
+            None if ev.wheel => ev.delta * (200. / PRECISE_STEP_POINTS),
+            None => ev.delta / PINCH_STEP,
+        };
+        travel(s, target, amount, None, tx);
+    }
+    true
+}
+
+fn pane_handlers(el: El, pane: Option<Target>) -> El {
+    el.on_wheel(move |s: &mut State, ev, tx| wheel(s, pane, &ev, tx))
+        .on_magnify(move |s: &mut State, ev, tx| magnify(s, pane, &ev, tx))
+}
+
+/// Zoom handler for the window root: areas outside either pane use the shortcut target.
+pub(super) fn root(el: El) -> El {
+    pane_handlers(el, None)
+}
+/// Zoom handler for the Markdown source editor pane.
+pub(super) fn editor_pane(el: El) -> El {
+    pane_handlers(el, Some(Target::Editor))
+}
+/// Zoom handler for the rendered Markdown preview (and continuous reading) pane.
+pub(super) fn preview_pane(el: El) -> El {
+    pane_handlers(el, Some(Target::Preview))
+}
+/// Zoom handler for Live Edit, which the shortcuts resize like the source editor.
+pub(super) fn live_pane(el: El) -> El {
+    pane_handlers(el, Some(Target::Editor))
+}
+
+/// Browser-style zoom pill in the top-right corner of the window. It is inert, so the
+/// pointer, wheel and keyboard pass straight through it.
+pub(super) fn indicator(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<El>) {
+    let Some((target, _)) = s.zoom.indicator else {
+        return;
+    };
+    if s.settings.is_open() || s.history.workbench.open() {
+        return;
+    }
+    let p = s.appearance.current();
+    let label = match target {
+        Target::Editor => format!("{} pt", p.editor_size),
+        Target::Preview => format!("{}%", p.preview_percent),
+    };
+    overlays.push(
+        row()
+            .key("zoom-indicator-layer")
+            .absolute(0., 0.)
+            .w(window[0])
+            .justify_end()
+            .pt(84.)
+            .pr(24.)
+            .inert()
+            .child(
+                row()
+                    .key("zoom-indicator")
+                    .px(12.)
+                    .py(6.)
+                    .radius(14.)
+                    .fill(k.c.layer_01)
+                    .border(1., k.c.border_base)
+                    .child(text(label).key("zoom-indicator-label").font(k.ty.ui_medium).color(k.c.text_base)),
+            ),
+    );
 }
 
 pub(super) fn options(
@@ -259,6 +466,6 @@ pub(super) fn options(
     ))
     .child(settings::hint(
         k,
-        &format!("{modifier} + Plus, Minus, or 0 resizes the pane you are using."),
+        &format!("{modifier} + Plus, Minus, 0, or {modifier} + mouse wheel (scroll up to enlarge) resizes the pane you are using."),
     ))
 }
