@@ -124,7 +124,7 @@ impl Projection {
     }
     // Final whole-document proof shared by ordinary inline edits and explicit
     // style commands. A target address does not authorize any other cell.
-    fn cell_candidate(&self,raw:&str,lens:&CellLens,edits:&[Splice])->Result<(String,Projection,CellLens),Refusal>{
+    pub(super) fn cell_candidate(&self,raw:&str,lens:&CellLens,edits:&[Splice])->Result<(String,Projection,CellLens),Refusal>{
         let want=candidate(raw,edits)?;
         let next=self.reproject(&want)?;
         let w=span(edits,&lens.window,true).ok_or(Refusal::Structural)?;
@@ -177,7 +177,7 @@ impl Projection {
         let insert=proposed.get(start..after).ok_or(Refusal::Boundary)?.to_owned();
         let edits=[Splice{source:sa..sb,insert}];
         let(want,next,n)=self.cell_candidate(raw,lens,&edits)?;
-        if n.visible()!=proposed||!same_marks(raw,&want,lens,&n,&edits,None,None){
+        if n.visible()!=proposed||!same_marks(raw,&want,lens,&n,&edits,&[],None){
             return Err(Refusal::Structural)
         }
         let source_after=next.cell_selection(&want,&n,local_after)?;
@@ -197,7 +197,7 @@ impl Projection {
         added: Option<(Range<usize>, Style)>,
     ) -> Result<Option<CellChange>, Refusal> {
         let (want, next, n) = self.cell_candidate(raw, lens, edits)?;
-        if n.visible() != proposed || !same_marks(raw, &want, lens, &n, edits, removed, added) {
+        if n.visible() != proposed || !same_marks(raw, &want, lens, &n, edits, removed.as_slice(), added) {
             return Err(Refusal::Structural);
         }
         let source_after = next.cell_selection(&want, &n, local_after)?;
@@ -354,16 +354,44 @@ impl Projection {
 }
 
 // Compare real protected marker ranges and exact original bytes, not just
-// style names or rendered text. Explicit command may add/remove ONE pair.
-fn same_marks(raw:&str,want:&str,old:&CellLens,new:&CellLens,edits:&[Splice],removed:Option<usize>,added:Option<(Range<usize>,Style)>)->bool{
-    let old_abs=|r:&Range<usize>|r.start+old.window.start..r.end+old.window.start;
-    let new_abs=|r:&Range<usize>|r.start+new.window.start..r.end+new.window.start;
-    let expected=old.map.marks.len()-usize::from(removed.is_some())+usize::from(added.is_some());
-    if new.map.marks.len()!=expected{return false}
-    let mut seen=vec![false;new.map.marks.len()];
-    for(i,m)in old.map.marks.iter().enumerate(){
-        if Some(i)==removed{continue}
-        let a=old_abs(&m.open);let b=old_abs(&m.close);
+// style names or rendered text. Format may add/remove one pair; explicit
+// selected deletion may remove multiple *certified* pairs. Every removed
+// pair must have both delimiter ranges fully covered by empty replacements.
+pub(super) fn same_marks(
+    raw: &str,
+    want: &str,
+    old: &CellLens,
+    new: &CellLens,
+    edits: &[Splice],
+    removed: &[usize],
+    added: Option<(Range<usize>, Style)>,
+) -> bool {
+    let old_abs = |r: &Range<usize>| r.start + old.window.start..r.end + old.window.start;
+    let new_abs = |r: &Range<usize>| r.start + new.window.start..r.end + new.window.start;
+    if removed.windows(2).any(|w| w[0] >= w[1])
+        || removed.iter().any(|&i| i >= old.map.marks.len())
+    {
+        return false;
+    }
+    let expected = old.map.marks.len() - removed.len() + usize::from(added.is_some());
+    if new.map.marks.len() != expected {
+        return false;
+    }
+    let covered = |r: &Range<usize>| {
+        edits.iter().any(|e| {
+            e.insert.is_empty() && e.source.start <= r.start && r.end <= e.source.end
+        })
+    };
+    let mut seen = vec![false; new.map.marks.len()];
+    for (i, m) in old.map.marks.iter().enumerate() {
+        let a = old_abs(&m.open);
+        let b = old_abs(&m.close);
+        if removed.binary_search(&i).is_ok() {
+            if !covered(&a) || !covered(&b) {
+                return false;
+            }
+            continue;
+        }
         let Some(op)=map_span(edits,&a)else{return false};
         let Some(cl)=map_span(edits,&b)else{return false};
         if raw.get(a)!=want.get(op.clone())||raw.get(b)!=want.get(cl.clone()){return false}

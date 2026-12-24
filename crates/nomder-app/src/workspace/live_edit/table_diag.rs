@@ -79,10 +79,10 @@ pub(crate) fn geometry_once(model:u64,rev:u64,offset:usize,stale:bool){
 
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-pub(super) enum Operation {Input,Format,Paste,Cut,ImeCommit,ImePin,Undo,Redo}
+pub(super) enum Operation {Input,Delete,Format,Paste,Cut,ImeCommit,ImePin,Undo,Redo}
 impl Operation {
     fn code(self)->&'static str {
-        match self {Self::Input=>"input",Self::Format=>"format",Self::Paste=>"paste",
+        match self {Self::Input=>"input",Self::Delete=>"delete",Self::Format=>"format",Self::Paste=>"paste",
             Self::Cut=>"cut",Self::ImeCommit=>"ime_commit",Self::ImePin=>"ime_pin",
             Self::Undo=>"undo",Self::Redo=>"redo"}
     }
