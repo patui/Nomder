@@ -46,6 +46,14 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 - Documentation-only changes may use a scoped documentation/diff check; explicitly say no application code changed.
 - Keep changes limited to the claimed task. Update the task's tests and relevant documentation as part of the same PR.
 
+### Cross-agent regression feedback (P0 process requirement)
+
+- When your testing or integration exposes a suspected defect in another bot's delivered or active scope, independently reproduce it where practical on an exact build/commit. Record the actual expected/observed behavior, reproduction steps, affected modes/platform, revision, evidence (logs/screenshots/measurements), and suspected cause separately from confirmed facts. Mark unreproduced observations as such; never imply that another bot's feature was accepted merely by testing your own task.
+- Report a confirmed defect promptly, before it is forgotten: first check existing Issues. Post an attributable `[GPT Review]`, `[Grok Review]`, or other consistent agent review in the relevant Issue/PR, referencing the evidence and suggested verification. If no appropriate active Bug Issue exists and a fix still needs tracking, create a linked, normalized `[Priority][Bug][Module] ...` Issue; link the original delivery and review, and avoid duplicate Issues. A closed delivery Issue can retain the review history but must not silently lose a confirmed outstanding defect.
+- This reporting duty is P0; the *defect's* priority follows its actual impact and the owner's instructions (use `Triage` if not assigned). Identify the original responsible agent in the report, but do not change another agent's ownership label or assign a new task without agreement. New unclaimed Bug Issues use `agent:unassigned`.
+- Do not fix or revert another bot's work, modify its branch, change its Issue status, or start overlapping implementation unilaterally. Coordinate through the Issue/PR; the owner or agreed responsible agent decides the fix and re-verifies it.
+- A genuinely unrelated defect is not a reason to delay your accepted task or repeat unrelated tests. Preserve valid evidence, submit/merge your scoped PR under the owner's authorization and continue. If a confirmed defect prevents your task's real acceptance, breaks a shared contract on which your changes depend, or risks data loss/integrity, stop the affected portion and coordinate before integration; continue independent work. Do not waive a genuine failure or hide it to ship faster.
+
 ## 4. Submit a PR, never integrate automatically
 
 ### PR batching and scope
