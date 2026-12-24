@@ -57,6 +57,9 @@ pub struct Projection {
     table_resolver: Option<TableResolver>,
     pub tables: Vec<TableObject>,
     pub images: Vec<ImageObject>,
+    pub math_objects: Vec<MathObject>,
+    pub math_diagnostics: Vec<MathDiagnostic>,
+    pub math_diagnostics_omitted: usize,
     pub image_diagnostics: Vec<ImageDiagnostic>,
     pub image_diagnostics_omitted: usize,
     pub table_diagnostics: Vec<TableDiagnostic>,
@@ -199,6 +202,8 @@ pub struct StructuralChange {
 mod boundary;
 mod table;
 mod image;
+mod math;
+pub use math::{MathObject,MathKind,MathDiagnostic,MathProjectionReason,MAX_MATH_BODY,MAX_MATH_OBJECTS,MAX_MATH_DIAGNOSTICS,draft_body};
 pub use image::{ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
 mod inline_map;
 pub use boundary::{CellChange, TableActionChange};
@@ -226,3 +231,5 @@ mod code_tests;
 
 #[cfg(test)]
 mod image_tests;
+#[cfg(test)]
+mod math_tests;

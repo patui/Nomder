@@ -30,8 +30,14 @@ fn setup(s: &mut State, wake: rune::Waker) {
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let mut changed = crate::cjk_font::register(tx);
-    changed |= s.math.changed();
-    if let Some(d)=s.active_doc_mut() { changed |= d.sync_live(); }
+    let math_changed=s.math.changed();
+    changed |= math_changed;
+    if let Some(d)=s.active_doc_mut() {
+        changed |= d.sync_live();
+        // Existing local Rune math completion changes a line widget's geometry.
+        // Publish the new native rows atomically before using hit tickets.
+        if math_changed&&let Some(l)=d.live.as_mut()&&!l.view.math_objects.is_empty(){l.rows.invalidate();tx.instant();}
+    }
     let mut match_ready = None;
     let mut cancelled_find = false;
     let active = s.active_id();
@@ -232,7 +238,7 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // application shortcut can act on the same path.
     if s.folders.trash_running { return true; }
     // The modal owns the keyboard, not the document or application shortcuts.
-    if s.insertion_dialog().is_some() || s.folders.create_dialog_open() || s.folders.trash.is_some() { return false; }
+    if s.insertion_dialog().is_some() || s.math_draft().is_some() || s.folders.create_dialog_open() || s.folders.trash.is_some() { return false; }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
     if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {

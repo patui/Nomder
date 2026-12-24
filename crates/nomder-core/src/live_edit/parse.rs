@@ -45,10 +45,19 @@ impl Projection {
             return Err(Refusal::Limit);
         }
         let rows = SourceLines::new(source);
+        let raw_math_ranges=super::math::suspected_display_ranges(source);
+        let (parser_source,masked_math)=super::math::masked_split_formulas(
+            source, &rows, &raw_math_ranges,
+            table_resolver.is_some() && matches!(row_mode, super::RowMode::Native),
+        );
+        let mut masked_math=masked_math.into_iter().peekable();
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
         let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
         let mut tables = Vec::<super::TableObject>::new();
         let mut images = Vec::<super::ImageObject>::new();
+        let mut math_objects=Vec::<super::MathObject>::new();
+        let mut math_diagnostics=Vec::new();
+        let mut math_diagnostics_omitted=0usize;
         let mut image_diagnostics=Vec::new();
         let mut image_diagnostics_omitted=0usize;
         let mut table_cells = 0usize;
@@ -57,7 +66,7 @@ impl Projection {
         let mut depth = 0usize;
         let mut prev_end = 0;
         let mut tokens: Vec<Token<'_>> = vec![];
-        for (event, r) in Parser::new_ext(source, editing_options()).into_offset_iter() {
+        for (event, r) in Parser::new_ext(parser_source.as_ref(), editing_options()).into_offset_iter() {
             if tokens.is_empty() {
                 mark_gap(source, prev_end..r.start, &mut raw_blocks);
                 prev_end = r.end;
@@ -76,13 +85,50 @@ impl Projection {
                     other => RootKind::Other(super::structures::classify(other)),
                 };
                 let mut supported = false;
+                use super::{MathDiagnostic,MathProjectionReason as MathWhy,MAX_MATH_DIAGNOSTICS};
+                // The same-byte masked parser has proved a single isolated
+                // placeholder root, all other event/range identities exact.
+                // Project the original complete source span, not the marker.
+                if masked_math.peek().is_some_and(|m|m.source.start==source_range.start){
+                    let m=masked_math.next().ok_or(Refusal::Structural)?;
+                    let root=m.root.clone();
+                    let reason=if !matches!(row_mode,super::RowMode::Native){MathWhy::Verbatim}
+                      else if math_objects.len()>=super::MAX_MATH_OBJECTS{MathWhy::Limits}
+                      else{MathWhy::Native};
+                    if math_diagnostics.len()<MAX_MATH_DIAGNOSTICS{
+                        math_diagnostics.push(MathDiagnostic{offset:root.start,bytes:root.len(),reason});
+                    }else{math_diagnostics_omitted+=1;}
+                    if reason==MathWhy::Native{hidden.push((m.hidden.clone(),true));math_objects.push(m);supported=true;}
+                    else{raw_blocks.push(RawBlock{range:root.clone(),kind:RawKind::Math});}
+                    prev_end=root.end;
+                    roots.push(BlockRoot{source:root,kind:RootKind::Paragraph,supported});
+                    tokens.clear();continue
+                }
+                let intersects_math = |root:&std::ops::Range<usize>| {
+                    let i=raw_math_ranges.partition_point(|r|r.end<=root.start);
+                    raw_math_ranges.get(i).is_some_and(|r|r.start<root.end)
+                };
+                let unproved_math_range=intersects_math(&source_range);
+                let formula_tokens=super::math::formula_token(&tokens);
+                let mut formula=None;
+                if formula_tokens||unproved_math_range {
+                    let result=if !matches!(row_mode,super::RowMode::Native){Err(MathWhy::Verbatim)}
+                    else if math_objects.len()>=super::MAX_MATH_OBJECTS{Err(MathWhy::Limits)}
+                    else{super::math::certified(source,&rows,&tokens)};
+                    let reason=match result{Ok(m)=>{formula=Some(m);MathWhy::Native},Err(e)=>e};
+                    if math_diagnostics.len()<MAX_MATH_DIAGNOSTICS{
+                        math_diagnostics.push(MathDiagnostic{offset:source_range.start,bytes:source_range.len(),reason});
+                    }else{math_diagnostics_omitted+=1;}
+                }
+                let force_math_raw=unproved_math_range||formula_tokens&&matches!(tokens[0].0,
+                    Event::Start(Tag::Paragraph|Tag::CodeBlock(_)));
                 use super::{TableDiagnostic,TableProjectionReason as Why,MAX_TABLE_DIAGNOSTICS};
                 let mut table=None;
                 if let Event::Start(Tag::Table(align))=&tokens[0].0 {
                     let result=if !matches!(row_mode,super::RowMode::Native){Err(Why::Verbatim)}
                     else if tables.len()>=super::MAX_TABLE_OBJECTS{Err(Why::Limits)}
                     else if let Some(resolve)=table_resolver{
-                        super::table::certified(source,&tokens,resolve).and_then(|t|{
+                        super::table::certified(source, parser_source.as_ref(), &tokens, resolve).and_then(|t|{
                             if t.cell_count()<=super::MAX_TABLE_NATIVE_CELLS.saturating_sub(table_cells){Ok(t)}else{Err(Why::Limits)}
                         })
                     }else{Err(Why::NoResolver)};
@@ -103,7 +149,13 @@ impl Projection {
                         image_diagnostics.push(ImageDiagnostic{offset:source_range.start,bytes:source_range.len(),reason});
                     }else{image_diagnostics_omitted+=1;}
                 }
-                if let Some(i)=image{
+                if let Some(m)=formula {
+                    supported=true;
+                    hidden.push((m.hidden.clone(),true));
+                    math_objects.push(m);
+                } else if force_math_raw {
+                    raw_blocks.push(RawBlock{range:source_range.clone(),kind:RawKind::Math});
+                } else if let Some(i)=image{
                     supported=true;
                     hidden.push((i.hidden.clone(),true));
                     images.push(i);
@@ -157,12 +209,16 @@ impl Projection {
                 tokens.clear();
             }
         }
+        if masked_math.next().is_some(){return Err(Refusal::Structural)}
         mark_gap(source, prev_end..source.len(), &mut raw_blocks);
         let mut p = Self {
             row_mode,
             table_resolver,
             tables: vec![],
             images:vec![],
+            math_objects:vec![],
+            math_diagnostics,
+            math_diagnostics_omitted,
             image_diagnostics,
             image_diagnostics_omitted,
             table_diagnostics,
@@ -252,6 +308,20 @@ impl Projection {
                 return Err(Refusal::Structural)
             }
             p.images.push(i);
+        }
+        for mut m in math_objects{
+            m.anchor=p.to_display(m.hidden.start);
+            m.display_row=display_rows.row(m.anchor);
+            let b=display_rows.bounds(&p.visible,m.display_row);
+            if b.start!=m.anchor||b.end!=m.anchor
+                ||p.lines.iter().any(|l|l.display_row==m.display_row)
+                ||p.code_blocks.iter().any(|c|c.display_rows.contains(&m.display_row))
+                ||p.tables.iter().any(|t|t.display_row==m.display_row)
+                ||p.images.iter().any(|i|i.display_row==m.display_row)
+                ||p.math_objects.last().is_some_and(|old|old.display_row>=m.display_row){
+                return Err(Refusal::Structural)
+            }
+            p.math_objects.push(m);
         }
         for block in raw_blocks {
             let a = p.to_display(block.range.start);

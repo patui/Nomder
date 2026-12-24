@@ -241,6 +241,22 @@ pub fn live_image_reference(source:&str,selection:[usize;2],label:&str,destinati
     Ok(Patch{range,replacement,selection:[caret;2]})
 }
 
+/// Live-only private formula draft insertion. Exact blank slot, original
+/// surrounding bytes and local EOL policy; a certified math object is required.
+pub(crate) fn live_math_formula(source:&str,selection:[usize;2],draft:&str)->Result<Patch,Error>{
+    let (range,eol,leading)=blank_block_slot(source,selection)?;
+    let body=crate::live_edit::draft_body("",draft,eol=="\r\n").map_err(|e|
+        if e==crate::live_edit::Refusal::Limit{Error::TooLarge}else{Error::Context})?;
+    let start=range.start+leading.len();
+    let token=format!("$${eol}{body}{eol}$$");
+    let replacement=format!("{leading}{token}{eol}");
+    let probe=candidate(source,&range,&replacement);
+    let view=crate::live_edit::Projection::parse(&probe).map_err(|_|Error::Context)?;
+    let obj=view.math(start).ok_or(Error::Context)?;
+    if obj.source!=(start..start+token.len())||obj.body_text()!=body{return Err(Error::Context)}
+    Ok(Patch{range,replacement,selection:[start;2]})
+}
+
 /// Insert a small top-level native Markdown template at a blank cursor line.
 /// Never rewrite existing blocks; verify the parser sees the intended node.
 pub fn template(source:&str,selection:[usize;2],kind:BlockTemplate)->Result<Patch,Error>{
