@@ -34,6 +34,7 @@ impl State {
             .is_some_and(|d| d.editable() && d.mode.editor())
     }
 }
+pub(crate) mod live_edit;
 mod selection;
 pub(crate) use selection::Selection;
 mod session;
@@ -56,6 +57,7 @@ const INTRO: &str = include_str!("../../../../Welcome.md");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
+    Live,
     Editor,
     Split,
     #[default]
@@ -66,7 +68,7 @@ impl Mode {
         self != Self::Preview
     }
     pub fn preview(self) -> bool {
-        self != Self::Editor
+        matches!(self, Self::Preview | Self::Split)
     }
 }
 
@@ -404,6 +406,7 @@ impl State {
     }
 
     pub(crate) fn close(&mut self, i: usize) {
+        if self.docs.get(i).is_some_and(Document::live_guarded){self.status="Resolve the unapplied Live Edit before closing.".into();return}
         let prior = self.active_id();
         if self.close_inner(i) {
             if self.active_id() != prior {
@@ -423,7 +426,7 @@ impl State {
         for i in (0..self.docs.len()).rev(){
             let d=&self.docs[i];
             if !affected.iter().any(|(id,path)| d.id==*id&&d.path.as_ref()==Some(path)){continue}
-            if d.dirty(){
+            if d.dirty() || d.live_guarded(){
                 // Defensive: the modal blocks normal input, but do not close
                 // or write anything if another source transaction changed it.
                 self.docs[i].disk_changed=true;
@@ -442,9 +445,7 @@ impl State {
     }
 
     fn close_inner(&mut self, i: usize) -> bool {
-        if i >= self.docs.len() {
-            return false;
-        }
+        if self.docs.get(i).is_none_or(Document::live_guarded) {return false;}
         self.before_tab_closed(i);
         if self.hovered_tab == Some(self.docs[i].id) {
             self.hovered_tab = None;
@@ -491,7 +492,7 @@ impl State {
             if !self.group_close_candidate(selected, right_only, i) {
                 continue;
             }
-            if self.docs[i].dirty() && !(self.autosave && self.auto_commit(i)) {
+            if self.docs[i].live_guarded() || (self.docs[i].dirty() && !(self.autosave && self.auto_commit(i))) {
                 skipped += 1;
                 continue;
             }
@@ -574,7 +575,7 @@ impl State {
                 Refresh::Poll(deferred) if deferred.contains(p) => continue,
                 _ => {}
             }
-            let editing = d.dirty() || (!manual && d.editor().preedit().is_some());
+            let editing = d.dirty() || d.live_guarded() || (!manual && d.editor().preedit().is_some());
             let meta = fs::metadata(p).ok();
             if !verify_contents
                 && !d.disk_changed

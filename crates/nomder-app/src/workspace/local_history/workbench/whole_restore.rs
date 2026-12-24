@@ -27,7 +27,7 @@ impl State {
         if !proof.stamp.same(stamp)||w.model.selected!=Some(proof.target)
             ||!self.history.live(&screen.binding)||doc.id!=screen.binding.tab
             ||doc.path.as_ref()!=Some(&screen.binding.path)||!doc.resident()||!doc.editable()
-            ||doc.disk_changed||doc.editor().is_secure()
+            ||doc.disk_changed||doc.live_guarded()||doc.editor().is_secure()
             ||doc.preview_revision!=screen.revision||doc.editor().content_revision()!=proof.generation {
             return Err("The document, selection, or working copy changed.".into());
         }

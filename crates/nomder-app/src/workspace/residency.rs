@@ -126,7 +126,7 @@ fn can_sleep(d: &Document) -> bool {
         || d.editor().text.len() > MAX_SAFE_PREVIEW
         || d.dirty()
         || d.editor().has_history()
-        || d.editor().preedit().is_some()
+        || d.editor().preedit().is_some() || d.live_guarded()
     {
         return false;
     }

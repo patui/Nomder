@@ -339,6 +339,7 @@ pub(crate) fn take_pending() -> Option<Pending> {
 pub(crate) fn mode_name(mode: crate::workspace::Mode) -> &'static str {
     match mode {
         crate::workspace::Mode::Editor => "editor",
+        crate::workspace::Mode::Live => "live",
         crate::workspace::Mode::Split => "split",
         crate::workspace::Mode::Preview => "preview",
     }

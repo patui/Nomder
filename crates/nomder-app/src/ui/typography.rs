@@ -61,7 +61,7 @@ fn apply(s: &mut State, next: Preferences) {
     // Capture editor source coordinates before Rune re-wraps with new glyph widths.
     if editor_changed {
         for d in &mut s.docs {
-            if d.mode.editor() && d.scroll_sync.editor_reflow.is_none() {
+            if d.mode.editor() && d.mode != Mode::Live && d.scroll_sync.editor_reflow.is_none() {
                 let pos = d.scroll_sync.positions[0];
                 if pos.offset[1] > 0.5 {
                     let anchor = if d.mode == Mode::Split || d.editor().text.len() <= 256 * 1024 {

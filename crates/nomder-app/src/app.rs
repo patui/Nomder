@@ -31,6 +31,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let mut changed = crate::cjk_font::register(tx);
     changed |= s.math.changed();
+    if let Some(d)=s.active_doc_mut() { changed |= d.sync_live(); }
     let mut match_ready = None;
     let mut cancelled_find = false;
     let active = s.active_id();

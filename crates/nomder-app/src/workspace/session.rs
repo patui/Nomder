@@ -246,7 +246,8 @@ impl State {
                     target: tab_target(d)?,
                     view: match d.mode {
                         Mode::Preview => View::Preview,
-                        Mode::Editor => View::Editor,
+                        // Existing session versions restore Live Edit safely to Source.
+                        Mode::Editor | Mode::Live => View::Editor,
                         Mode::Split => View::Split,
                     },
                     caret: d.saved_caret(),

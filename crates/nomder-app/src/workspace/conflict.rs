@@ -90,7 +90,7 @@ impl State {
         let d = self.active_doc().filter(|d| d.has_disk_conflict())?;
         let id = d.id;
         let original = d.path.clone()?;
-        if d.editor().preedit().is_some() {
+        if d.editor().preedit().is_some() || d.live_guarded() {
             self.status = "Finish entering text before resolving the file conflict.".into();
             return None;
         }
@@ -117,7 +117,7 @@ impl State {
         (d.id == ticket.id
             && d.path.as_ref() == Some(&ticket.original)
             && d.has_disk_conflict()
-            && d.editor().preedit().is_none())
+            && d.editor().preedit().is_none() && !d.live_guarded())
         .then_some(i)
     }
 

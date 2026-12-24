@@ -125,7 +125,7 @@ fn matches_trash(path:&std::path::Path, directory:bool, candidate:&std::path::Pa
 fn trash_has_unsaved_or_conflict(s:&State,id:&str)->bool{
     let Some(node)=s.folders.tree.get(id)else{return true};
     s.docs.iter().any(|d|d.path.as_ref().is_some_and(|p|matches_trash(&node.path,node.dir,p))
-        && (d.dirty()||d.disk_changed))
+        && (d.dirty()||d.disk_changed||d.live_guarded()))
 }
 fn can_trash(s:&State,id:&str)->bool{
     let Some(node)=s.folders.tree.get(id)else{return false};

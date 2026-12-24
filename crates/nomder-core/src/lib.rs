@@ -23,3 +23,4 @@ pub mod source_windows;
 pub mod table_edit;
 pub mod window_geometry;
 pub mod wysiwyg_projection;
+pub mod live_edit;

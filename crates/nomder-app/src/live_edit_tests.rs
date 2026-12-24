@@ -1,0 +1,238 @@
+use crate::menu_tests::{Fixture, key, runtime, settle};
+use crate::workspace::Mode;
+use rune::{Key, KeyEvent, Mods};
+
+#[test]
+fn live_only_publishes_the_exact_source_transaction() {
+    let f = Fixture::new();
+    let p = f.file("A.md", "a**bold**c");
+    let mut rt = runtime(std::slice::from_ref(&p));
+    rt.click("mode-live");
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Live);
+    key(&mut rt, Key::Home);
+    key(&mut rt, Key::Right);
+    // Native Delete at the display start of bold must not delete just an asterisk.
+    key(&mut rt, Key::Delete);
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "a**old**c");
+    assert!(d.editor().has_history());
+    let mirror = d.live.as_ref().unwrap();
+    assert_eq!(mirror.field.text, "aoldc");
+    assert!(!mirror.field.has_history());
+    rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    });
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "a**bold**c");
+    assert_eq!(d.live.as_ref().unwrap().field.text, "aboldc");
+    assert_eq!(std::fs::read(&p).unwrap(), b"a**bold**c");
+}
+
+#[test]
+fn cross_syntax_paste_cannot_dirty_source_or_close_away_unapplied_input() {
+    let f = Fixture::new();
+    let p = f.file("A.md", "# Title\n\n**body**");
+    let mut rt = runtime(std::slice::from_ref(&p));
+    rt.click("mode-live");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    });
+    rt.paste("new version");
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "# Title\n\n**body**");
+    assert!(!d.dirty() && !d.editor().has_history());
+    assert_eq!(
+        d.live.as_ref().unwrap().pending.as_deref(),
+        Some("new version")
+    );
+    rt.update(|s, _| s.request_close(s.active_index().unwrap()));
+    assert_eq!(rt.state.active_id(), Some(id));
+    rt.click("mode-editor");
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Live);
+    rt.click("live-discard");
+    settle(&mut rt);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
+    assert_eq!(std::fs::read(&p).unwrap(), b"# Title\n\n**body**");
+}
+
+#[test]
+fn inactive_or_stale_native_input_cannot_be_applied_to_another_document() {
+    let f = Fixture::new();
+    let p = f.file("A.md", "**alpha**");
+    let q = f.file("B.md", "other");
+    let mut rt = runtime(&[p]);
+    rt.click("mode-live");
+    settle(&mut rt);
+    let target =
+        crate::workspace::live_edit::InputTarget::bind(rt.state.active_doc().unwrap()).unwrap();
+    rt.update(|s, _| {
+        let d = s.active_doc_mut().unwrap();
+        d.replace_editor(rune::TextEdit::new("external data"));
+        assert!(
+            s.live_input(target).is_none(),
+            "reject input tagged to previous source model"
+        );
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.active_doc().unwrap().editor().text,
+        "external data"
+    );
+    rt.update(|s, tx| {
+        assert!(
+            s.live_input(target).is_none(),
+            "old view must not reach replacement on same tab"
+        );
+        s.live_changed(target, tx);
+    });
+    rt.update(|s, _| s.open(&[q]));
+    settle(&mut rt);
+    rt.update(|s, tx| {
+        assert!(s.live_input(target).is_none());
+        s.live_changed(target, tx)
+    });
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "other");
+}
+
+#[test]
+fn pending_input_survives_bulk_close_and_a_large_external_replacement() {
+    let f = Fixture::new();
+    let a = f.file("A.md", "# Heading\n\n**Known**");
+    let b = f.file("B.md", "other");
+    let mut rt = runtime(std::slice::from_ref(&a));
+    rt.click("mode-live");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    });
+    rt.paste("do not silently discard this");
+    settle(&mut rt);
+    assert!(rt.state.active_doc().unwrap().pending_live());
+    rt.update(|s, _| s.open(std::slice::from_ref(&b)));
+    settle(&mut rt);
+    rt.update(|s, _| s.close_group(s.active_index().unwrap(), false));
+    let d = rt.state.docs.iter().find(|d| d.id == id).unwrap();
+    assert_eq!(
+        d.live.as_ref().unwrap().pending.as_deref(),
+        Some("do not silently discard this")
+    );
+    let replacement = "r".repeat(nomder_core::live_edit::MAX_SOURCE_BYTES + 1024);
+    std::fs::write(&a, &replacement).unwrap();
+    let watched = std::collections::HashSet::from([a.clone()]);
+    rt.update(|s, _| {
+        s.refresh_watched(&watched);
+    });
+    settle(&mut rt);
+    let d = rt.state.docs.iter().find(|d| d.id == id).unwrap();
+    assert!(d.disk_changed);
+    assert!(d.pending_live());
+    assert_eq!(d.editor().text, "# Heading\n\n**Known**");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), replacement);
+}
+
+#[test]
+fn toolbar_does_not_reuse_older_selection_at_an_ambiguous_visible_boundary() {
+    let f = Fixture::new();
+    let p = f.file("A.md", "**one**`two`");
+    let mut rt = runtime(&[p]);
+    rt.click("mode-live");
+    settle(&mut rt);
+    key(&mut rt, Key::Home);
+    for _ in 0..3 {
+        key(&mut rt, Key::Right);
+    }
+    let d = rt.state.active_doc().unwrap();
+    let l = d.live.as_ref().unwrap();
+    assert_eq!((l.field.anchor, l.field.focus), (3, 3));
+    assert!(!d.mapped_live_selection());
+    assert!(!rt.state.can_format_source());
+}
+
+#[test]
+fn cut_copies_visible_bytes_only_after_the_source_edit_has_succeeded() {
+    let f = Fixture::new();
+    let p = f.file("A.md", "**one** and `two`");
+    let mut rt = runtime(&[p]);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.click("mode-live");
+    settle(&mut rt);
+    key(&mut rt, Key::Home);
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    let command = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::NONE
+    };
+    for _ in 0..2 {
+        rt.key(KeyEvent {
+            key: Key::Right,
+            mods: shift,
+        });
+    }
+    rt.key(KeyEvent {
+        key: Key::Command('x'),
+        mods: command,
+    });
+    settle(&mut rt);
+    assert_eq!(board.content().unwrap().text(), "on");
+    assert_eq!(
+        rt.state.active_doc().unwrap().editor().text,
+        "**e** and `two`"
+    );
+    rt.key(KeyEvent {
+        key: Key::Command('z'),
+        mods: command,
+    });
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.active_doc().unwrap().editor().text,
+        "**one** and `two`"
+    );
+    board.set_content(rune::ClipboardContent::new("unchanged sentinel"));
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: command,
+    });
+    rt.key(KeyEvent {
+        key: Key::Command('x'),
+        mods: command,
+    });
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "**one** and `two`");
+    assert!(
+        !d.pending_live(),
+        "a blocked cut creates no draft to recover"
+    );
+    assert_eq!(d.live.as_ref().unwrap().field.selected(), "one and two");
+    assert_eq!(board.content().unwrap().text(), "unchanged sentinel");
+}
