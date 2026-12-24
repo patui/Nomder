@@ -7,6 +7,7 @@ mod continuous_harness;
 mod app_log;
 mod op_log;
 mod diagnostics;
+mod animated_images;
 mod local_images;
 mod remote_images;
 mod ui;

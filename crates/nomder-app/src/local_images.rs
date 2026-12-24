@@ -14,7 +14,13 @@ const LATIN: &[u8] = include_bytes!("../../../deps/rune/crates/rune/assets/Inter
 
 pub(crate) fn load(cache: &ImageCache, path: PathBuf) -> Image {
     if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg")) {
-        return cache.file_scaled(path, SIDE as f32, 1.);
+        // Scaled loads decode frame 0 only unless the limits opt into animation playback.
+        return cache.file_scaled_with_limits(
+            path,
+            SIDE as f32,
+            1.,
+            crate::animated_images::limits(ImageLimits::new()),
+        );
     }
     if fs::metadata(&path).is_ok_and(|meta| meta.len() > IMAGE_LIMIT) {
         return cache.file_scaled(path, SIDE as f32, 1.);

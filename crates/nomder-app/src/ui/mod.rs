@@ -54,6 +54,11 @@ use rune_kit::{Kit, SplitPane};
 use theme::Palette;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Follow the OS reduced-motion preference; decoded images reload under the new policy.
+    if crate::animated_images::set_reduced_motion(cx.system_reduced_motion()) {
+        s.image_handles.borrow_mut().clear();
+        s.remote_images.borrow_mut().forget_decoded();
+    }
     cx.help_look(
         HelpLook::system(s.dark)
             .max_width(Some(720.))

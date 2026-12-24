@@ -44,6 +44,12 @@ const LIMITS: ImageLimits = ImageLimits::new()
     .with_max_source_alloc(96_000_000)
     .with_first_frame_only(true);
 
+/// Display limits: animated GIF, WebP and APNG play (streaming large animations) unless the
+/// system asks for reduced motion. `LIMITS` stays first-frame-only for decode validation.
+fn display_limits() -> ImageLimits {
+    crate::animated_images::limits(LIMITS.with_first_frame_only(false))
+}
+
 struct Entry {
     image: Image,
     recheck: bool,
@@ -90,6 +96,12 @@ impl RemoteImages {
         }
         self.windowed_doc = windowed_doc;
         self.pass += 1;
+    }
+
+    /// Drops decoded remote handles so the next preview pass loads them again, used when the
+    /// reduced-motion policy changes between animated playback and first frame only.
+    pub(crate) fn forget_decoded(&mut self) {
+        self.handles.clear();
     }
 
     pub(crate) fn end(&mut self) {
@@ -383,7 +395,7 @@ impl RemoteImages {
                 key[..16].copy_from_slice(b"nomder-remote-v1");
                 key[16..24].copy_from_slice(&self.next.to_le_bytes());
                 let candidate =
-                    cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |_| Ok(b));
+                    cache.fetch_keyed_scaled_with_limits(key, 780., 1., display_limits(), move |_| Ok(b));
                 if !e.hidden {
                     candidate.warm();
                 }
@@ -412,7 +424,7 @@ impl RemoteImages {
     }
 
     #[cfg(test)]
-    fn image_with(
+    pub(crate) fn image_with(
         &mut self,
         source: &str,
         cache: &ImageCache,
@@ -465,7 +477,7 @@ impl RemoteImages {
         let wanted = Arc::new(AtomicBool::new(true));
         let request_wanted = wanted.clone();
         let trace = ticket.lock().unwrap().trace;
-        let img = cache.fetch_keyed_scaled_with_limits(key, 780., 1., LIMITS, move |max| {
+        let img = cache.fetch_keyed_scaled_with_limits(key, 780., 1., display_limits(), move |max| {
             if !request_wanted.load(Ordering::Acquire) {
                 trace.emit(crate::diagnostics::Event::ImageUnwanted, 0);
                 return Err(ImageError(
