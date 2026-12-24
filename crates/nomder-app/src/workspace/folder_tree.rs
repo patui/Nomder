@@ -651,6 +651,36 @@ impl FolderTree {
         }
         visibility
     }
+    /// Mounts `<Documents>/Nomder` once, on a genuine first-ever launch.
+    /// `documents` is the resolved Documents directory (`None` disables it).
+    /// Returns whether the default folder was mounted.
+    pub(crate) fn initialize_default_folder(&mut self,documents:Option<PathBuf>,visible:bool)->bool{
+        use super::default_folder as default;
+        let Some(state)=self.store.file().and_then(Path::parent).map(Path::to_owned)else{return false};
+        if self.store.error().is_some(){return false}
+        if default::marker_present(&state){return false}
+        if self.store.existed()||self.root_count()>0{
+            // Existing profile (or roots already mounted): never add the default later.
+            let _=default::write_marker(&state);
+            return false
+        }
+        let Some(documents)=documents else{return false};
+        let folder=default::default_folder(&documents);
+        if let Err(error)=default::ensure_folder(&folder){
+            self.notice=Some(format!("Could not create the default folder {}: {error}",folder.display()));
+            return false
+        }
+        let path=std::fs::canonicalize(&folder).unwrap_or(folder);
+        let id=self.key();
+        let title=scan::label(&path);
+        self.pending_expanded.insert(path.clone(),std::iter::once(PathBuf::new()).collect());
+        self.tree.insert_branch(None,id,Node{path,title,dir:true,load:Load::Unseen});
+        self.persist_workspace(visible,visible);
+        // Only record initialization once the mounted root is durable, so a failed
+        // save can retry on the next launch instead of silently losing the folder.
+        if self.persistence_error.is_none(){let _=default::write_marker(&state);}
+        true
+    }
     pub(crate) fn user_selected(&mut self){self.restore_cursor=None;}
     pub(crate) fn collapsed(&mut self,id:&str){
         if let Some(root)=self.root_path(id){
