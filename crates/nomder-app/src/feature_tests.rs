@@ -2716,3 +2716,64 @@ fn wheel_scrolled_windowed_preview_keeps_the_reading_anchor_across_mode_switches
         assert_eq!(row, before, "top block changed after {mode}");
     }
 }
+
+#[test]
+fn standalone_image_viewer_covers_the_preview_with_an_opaque_backdrop() {
+    // Regression: the viewer used to be transparent, so an animated image in the preview kept
+    // showing (and animating on its own clock) behind the viewer copy, which looked like flicker.
+    let f = Fixture::new();
+    fs::write(f.0.join("anim.gif"), include_bytes!("animated_fixtures/anim.gif")).unwrap();
+    let a = f.0.join("anim.md");
+    fs::write(&a, "# Anim\n\n![gif](anim.gif)\n").unwrap();
+    let mut rt = runtime(&[a]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2000);
+    loop {
+        rt.frame(1.0 / 60.0);
+        let ready = rt
+            .state
+            .image_handles
+            .borrow()
+            .values()
+            .any(|image| image.is_ready() && image.is_animated());
+        if ready {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "animated fixture was not decoded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    settle(&mut rt);
+    assert!(
+        !rt.elements().iter().any(|e| e.key.as_deref() == Some("image-viewer-backdrop")),
+        "no backdrop before opening the viewer"
+    );
+    let image = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "image" && e.label.as_deref() == Some("gif") && e.rect[2] > 16.)
+        .expect("visible decoded preview GIF");
+    rt.pointer_down(image.rect[0] + 8., image.rect[1] + 8.);
+    rt.pointer_up(image.rect[0] + 8., image.rect[1] + 8.);
+    settle(&mut rt);
+    assert!(rt.state.viewing_image.is_some(), "viewer opened");
+    // Let the modal entrance transition finish before checking opacity.
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    let elements = rt.elements();
+    let backdrop = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("image-viewer-backdrop"))
+        .expect("viewer backdrop is mounted");
+    let (width, height) = rt.viewport();
+    assert!(
+        backdrop.rect[0] <= 0.5
+            && backdrop.rect[1] <= 0.5
+            && backdrop.rect[0] + backdrop.rect[2] >= width - 0.5
+            && backdrop.rect[1] + backdrop.rect[3] >= height - 0.5,
+        "backdrop covers the whole window: {:?} vs {width}x{height}",
+        backdrop.rect
+    );
+    assert!(backdrop.opacity >= 0.999, "backdrop is fully opaque, opacity {}", backdrop.opacity);
+    assert!(backdrop.fill.a >= 0.999, "backdrop fill is opaque, alpha {}", backdrop.fill.a);
+}
