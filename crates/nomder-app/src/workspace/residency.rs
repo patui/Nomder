@@ -101,6 +101,7 @@ impl State {
             {
                 continue;
             }
+            if !self.history.flush_document(d) {continue;}
             d.sleep_preview(reading);
             count -= 1;
             bytes = bytes.saturating_sub(estimate);

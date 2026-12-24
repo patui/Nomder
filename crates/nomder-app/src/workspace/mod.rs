@@ -453,6 +453,7 @@ impl State {
             self.hovered_tab = None;
         }
         self.tab_drag.forget(self.docs[i].id);
+        self.history.flush_document(&self.docs[i]);
         let closed = self.docs.remove(i);
         self.forget_residency(closed.id);
         self.history.forget(closed.id);

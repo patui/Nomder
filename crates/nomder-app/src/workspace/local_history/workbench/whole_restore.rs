@@ -12,6 +12,7 @@ impl State {
     pub(super) fn history_restore_error(&mut self, e:String) {
         let w=&mut self.history.workbench;
         w.preparing=None;
+        w.reselect_after_restore_change=true;
         w.model.restore=RestoreStage::Idle;w.model.part=None;
         w.model.status=format!("Restore not applied: {e}");
     }

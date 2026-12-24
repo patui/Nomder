@@ -404,6 +404,7 @@ fn finish_window(s: &mut State, tx: &mut Tx) {
         s.persist_session();
     }
     s.persist_folder_workspace();
+    s.history.flush_documents(&s.docs);
     s.history.shutdown();
     s.remote_images.borrow().finish_settings();
     flush_window_geometry(s, tx);

@@ -18,6 +18,9 @@ def run(exe,out,red):
         ui.rpc('hello',timeout=45);tap(ui,'mode-editor')
         for txt in (B,A):
             replace(ui,'input',txt);wait(lambda:doc.read_text()==txt,'actual autosave not durable')
+            # Explicit Save creates a meaningful checkpoint; cadence has its own
+            # real-time tests and must not turn every autosave into a revision.
+            key(ui,'s',cmd=True)
         tab=next(n for n in ui.tree() if n.get('role')=='tab' and n.get('label')==doc.name)
         ui.rpc('input',{'events':[dict(t=0,type='tap',button='secondary',key=tab['key'])]})
         tap(ui,'tab-create-snapshot');replace(ui,'history-snapshot-name',NAMED);tap(ui,'history-create-apply')

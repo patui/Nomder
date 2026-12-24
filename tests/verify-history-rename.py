@@ -54,6 +54,7 @@ def exit_app(ui):
 def write_autosaved(ui,path,body):
     tap(ui,'mode-editor');replace(ui,'input',body)
     await_(lambda:path.read_bytes()==body.encode(),'autosave did not persist source')
+    key(ui,'s',cmd=True) # Explicit checkpoint for the rename identity proof.
 def main():
     q=argparse.ArgumentParser(description=__doc__);q.add_argument('--binary',required=True,type=P)
     q.add_argument('--history-key',default='tab-local-history',help='actual History tab context command')
@@ -68,7 +69,7 @@ def main():
                 write_autosaved(ui,a,body)
                 def new_snapshot():
                     seen=history_rows(ui,nav);leave(ui);return seen if seen-prior else None
-                seen=await_(new_snapshot,'separate autosave did not create a distinct UI snapshot')
+                seen=await_(new_snapshot,'explicit save did not create a distinct UI snapshot')
                 proof.append(sorted(seen-prior));prior=seen
             rename(ui,'A.md');assert a.is_file() and not b.exists()
             assert history_rows(ui,nav)==prior;leave(ui);events.append('cancel preserves identity')

@@ -88,7 +88,21 @@ def main():
         d=base/"race";doc=seed(exe,d,b"old\n");doc.write_bytes(b"new\n")
         with start(exe,d,"race",doc) as ui:
             choose(ui);show(ui,1);other=d/"outside.md";other.write_bytes(b"someone else\n");os.replace(other,doc)
-            c.tap(ui,"history-restore-confirm");c.wait(lambda:c.text_(ui,"Restore not applied")or c.text_(ui,"working copy changed"),"external swap not refused")
-            assert doc.read_bytes()==b"someone else\n";checks.append({"case":"confirmed change cannot overwrite external replacement"})
+            if c.node(ui,"history-restore-confirm"):
+                try:c.tap(ui,"history-restore-confirm")
+                except AssertionError as e:
+                    if c.node(ui,"history-restore-confirm") or not any(msg in str(e) for msg in ("no element with key","no key history-restore-confirm")):raise
+            c.wait(lambda:c.text_(ui,"Restore not applied")or c.text_(ui,"working copy changed"),"external swap not refused")
+            assert doc.read_bytes()==b"someone else\n"
+            assert not c.node(ui,"history-restore-confirm"),"stale consent remained actionable"
+            c.wait(lambda:c.rows(ui),"refreshed timeline missing")
+            # User must choose a new version after invalidation; automatic
+            # comparison must not erase the stale-restore notice.
+            ui.rpc("wait",{"idle":True,"timeout":12},timeout=20)
+            assert c.text_(ui,"Restore not applied")or c.text_(ui,"working copy changed"),"stale-restore notice vanished"
+            c.tap(ui,next(iter(c.rows(ui))))
+            c.wait(lambda:c.text_(ui,"someone else") and c.node(ui,"history-native-diff"),"fresh comparison did not use the external replacement")
+            assert not c.node(ui,"history-restore-confirm")
+            assert doc.read_bytes()==b"someone else\n";checks.append({"case":"confirmed change cannot overwrite external replacement; refusal persists until fresh version selection"})
     (out/"checks.json").write_text(json.dumps({"release_sha256":c.hashfile(exe),"checks":checks},indent=2))
 if __name__=="__main__":main()

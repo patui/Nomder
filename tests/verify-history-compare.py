@@ -33,10 +33,13 @@ def tap(ui,k):
     wait(lambda:node(ui,k),'no key '+k);ui.tap(k)
 def replace(ui,k,value):
     tap(ui,k);key(ui,'a',cmd=True)
-    # The inspector limits a single input request to 4096 expanded events.
-    # Preserve identical text and normal editor behavior using bounded chunks.
-    for start in range(0,len(value),1500):
-        ui.rpc('input',{'events':[dict(t=0,type='type',text=value[start:start+1500])]})
+    # Large synthetic history fixtures are pasted through the real native input path.
+    # The goal is exact on-disk bytes and diff beyond 8 KiB, not typing throughput.
+    if len(value)>1500:
+        ui.rpc('input',{'events':[dict(t=0,type='paste',text=value)],'timeout':60},timeout=70)
+    else:
+        ui.rpc('input',{'events':[dict(t=0,type='type',text=value)],'timeout':30},timeout=35)
+
 def rows(ui):return {e['key']:e for e in ui.tree() if (e.get('key') or '').startswith('history-item-')}
 def text_(ui,needle):return any(needle in (n.get('text') or '') for n in ui.tree())
 def paint(ui,out,stem):
@@ -64,11 +67,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix='nomder-real-history-compare-') as tmp:
         tmp=Path(tmp);state=tmp/'profile';state.mkdir();doc=tmp/'Architecture.md';doc.write_text(before)
         # Seed from the actual editor, not a handcrafted history index. Each distinct save is observable on disk.
-        with inspector.Inspector(exe,tmp/'run',[doc],state=state,autosave=True,size=(1720,1020),duration=240) as ui:
+        with inspector.Inspector(exe,tmp/'run',[doc],state=state,autosave=True,size=(1720,1020),duration=360) as ui:
             tap(ui,'mode-editor')
             for txt in (before+'\nDraft review.\n',before+'\nDraft review revised.\n',after):
                 replace(ui,'input',txt)
                 wait(lambda:doc.read_text()==txt,'actual autosave timeout')
+                key(ui,'s',cmd=True) # Deliberate version seed, not each automatic save.
             tap(ui,'mode-split');editor,et=paint(ui,out,'editor');visual.pair(Image.open(a.editor_reference).convert('RGB'),editor,out/'editor')
             original=hashfile(doc);tap(ui,'tab-local-history');wait(lambda:len(rows(ui))>=3,'actual historical changes missing after hiding current duplicate')
             ids=sorted(rows(ui),key=lambda k:int(k.rsplit('-',1)[1]))
@@ -93,6 +97,7 @@ def main():
             old=prefix+'BEYOND_HEAD_OLD\n';new=prefix+'BEYOND_HEAD_NEW\n'
             for txt in (old,new):
                 replace(ui,'input',txt);wait(lambda:doc.read_text()==txt,'long autosave timeout')
+                key(ui,'s',cmd=True)
                 if txt==old:
                     tab=next(x for x in ui.tree() if x.get('role')=='tab' and x.get('label')=='Architecture.md')
                     ui.rpc('input',{'events':[dict(t=0,type='tap',button='secondary',key=tab['key'])]})
