@@ -1,11 +1,16 @@
 use std::{env, fs, io, path::PathBuf};
 
+#[path = "build_support.rs"]
+mod build_support;
+
 const ICON_PATH: &str = "../../assets/nomder.ico";
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_support.rs");
+    let build = emit_build_version();
     verify_rune_patch();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -16,8 +21,9 @@ fn main() {
     println!("cargo:rerun-if-changed={ICON_PATH}");
     let ico = fs::read(ICON_PATH).expect("read Nomder's Windows icon");
     let res = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("nomder-icon.res");
-    fs::write(&res, icon_resource(&ico).expect("invalid Nomder ICO"))
-        .expect("write Nomder's Windows icon resource");
+    let mut resources = icon_resource(&ico).expect("invalid Nomder ICO");
+    build_support::push_version_resource(&mut resources, &pkg_version(), &build);
+    fs::write(&res, resources).expect("write Nomder's Windows icon resource");
     println!("cargo:rustc-link-arg-bin=nomder={}", res.display());
 }
 
@@ -41,7 +47,7 @@ fn icon_resource(ico: &[u8]) -> io::Result<Vec<u8>> {
     let mut group = Vec::from(header);
     let mut res = Vec::new();
     // The binary .res format starts with an empty null resource.
-    resource(&mut res, 0, 0, &[]);
+    build_support::push_resource(&mut res, 0, 0, 0, &[]);
     for (i, entry) in (1..=count).zip(directory.chunks_exact(16)) {
         let size = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
         let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
@@ -50,11 +56,11 @@ fn icon_resource(ico: &[u8]) -> io::Result<Vec<u8>> {
         }
         let end = offset.checked_add(size).ok_or_else(invalid)?;
         let image = ico.get(offset..end).ok_or_else(invalid)?;
-        resource(&mut res, RT_ICON, i, image);
+        build_support::push_resource(&mut res, RT_ICON, i, 0, image);
         group.extend_from_slice(&entry[..12]);
         group.extend_from_slice(&i.to_le_bytes());
     }
-    resource(&mut res, RT_GROUP_ICON, 1, &group);
+    build_support::push_resource(&mut res, RT_GROUP_ICON, 1, 0, &group);
     Ok(res)
 }
 
@@ -128,16 +134,95 @@ fn verify_rune_patch() {
         expected.iter().map(String::as_str).collect::<BTreeSet<_>>(), "{HINT}");
 }
 
-// DWORD-aligned RESOURCEHEADER with numeric type/name and neutral language.
-fn resource(out: &mut Vec<u8>, kind: u16, name: u16, data: &[u8]) {
-    for value in [u32::try_from(data.len()).expect("resource size"), 32] {
-        out.extend_from_slice(&value.to_le_bytes());
+
+fn pkg_version() -> String {
+    env::var("CARGO_PKG_VERSION").expect("Cargo CARGO_PKG_VERSION")
+}
+
+/// Runs git in the workspace root. Any failure (no git binary, no repository,
+/// source archive) yields `None` instead of failing the build.
+fn git(args: &[&str]) -> Option<String> {
+    use std::process::Command;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg("../..")
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Watches a git metadata file only when it exists, so builds without `.git`
+/// (or with a worktree `.git` file) never rerun the build script endlessly.
+fn watch_if_file(path: &str) {
+    let path = std::path::Path::new(path);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new("../..").join(path)
+    };
+    watch_if_exists(path.to_str().unwrap_or_default(), false);
+}
+
+/// Emits a rerun directive for an existing file, or for an existing directory when `dir` is set.
+fn watch_if_exists(path: &str, dir: bool) {
+    let path = std::path::Path::new(path);
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new("../..").join(path)
+    };
+    if !path.as_os_str().is_empty()
+        && (path.is_file() || (dir && path.is_dir()))
+        && let Some(path) = path.to_str()
+    {
+        println!("cargo:rerun-if-changed={path}");
     }
-    for value in [0xffff, kind, 0xffff, name] {
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-    // Data version, flags, language ID, version, characteristics.
-    out.extend_from_slice(&[0; 16]);
-    out.extend_from_slice(data);
-    out.resize(out.len().next_multiple_of(4), 0);
+}
+
+/// Computes `NOMDER_BUILD_VERSION` (see AGENTS.md, "Versioning & Releases"):
+/// `<version>` on a clean checkout of the exact `v<version>` tag,
+/// `<version>+dev.<short-sha>[.dirty]` otherwise, `<version>+dev` without git.
+fn emit_build_version() -> String {
+    let pkg = pkg_version();
+    let sha = git(&["rev-parse", "--short=7", "HEAD"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (dirty, release_tag) = if sha.is_some() {
+        let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
+            .is_none_or(|status| !status.trim().is_empty());
+        let tag = format!("v{pkg}");
+        let release_tag = git(&["tag", "--points-at", "HEAD"])
+            .is_some_and(|tags| tags.lines().any(|line| line.trim() == tag));
+        // Rerun when the commit, index, tags or any tracked file changes.
+        // Tag refs live in the common git dir; watch them so adding or removing a
+        // release tag on an otherwise unchanged checkout recomputes the version.
+        if let Some(path) = git(&["rev-parse", "--git-path", "refs/tags"]) {
+            watch_if_exists(path.trim(), true);
+        }
+        for spec in ["HEAD", "index", "packed-refs"] {
+            if let Some(path) = git(&["rev-parse", "--git-path", spec]) {
+                watch_if_file(path.trim());
+            }
+        }
+        if let Some(files) = git(&["ls-files", "-z"]) {
+            for file in files.split('\0').filter(|f| !f.is_empty()) {
+                watch_if_file(file);
+            }
+        }
+        (dirty, release_tag)
+    } else {
+        (false, false)
+    };
+    let build = build_support::format_build_version(&pkg, sha.as_deref(), dirty, release_tag);
+    println!("cargo:rustc-env=NOMDER_BUILD_VERSION={build}");
+    println!(
+        "cargo:rustc-env=NOMDER_GIT_SHA={}",
+        sha.as_deref().unwrap_or("unknown")
+    );
+    build
 }

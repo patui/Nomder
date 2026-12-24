@@ -317,7 +317,8 @@ pub(crate) fn run() {
     crate::diagnostics::init();
     crate::app_log::init();
     crate::app_log::app_log!(crate::app_log::Level::Info, "app", "startup",
-        "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")));
+        "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")),
+        "build_version" => crate::app_log::Value::Code(crate::app_log::BUILD_VERSION));
     if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/nomder.png").as_slice()) {
         eprintln!("{e}");
         crate::app_log::app_log!(crate::app_log::Level::Warn, "app", "app_icon_failed");
