@@ -76,7 +76,17 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
     // code-editor gutter whose separately measured rows drift on wrapped headings.
     let field = text_input(&l.field, base)
         .key("input")
-        .label("Live Markdown editor")
+        .label(
+            if l.view
+                .lines
+                .iter()
+                .any(|line| matches!(line.kind, nomder_core::live_edit::LineKind::Task { .. }))
+            {
+                "Live Markdown editor. Shift+F6 focuses task checkboxes."
+            } else {
+                "Live Markdown editor"
+            },
+        )
         .w_full()
         .min_h(base.line_px() + 8.)
         .color(k.c.text_base)
@@ -102,7 +112,13 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
             if !s.active_doc().is_some_and(|d| target.matches(d)) {
                 return true;
             }
-            if s.live_key(target, ev, tx) {
+            if super::live_rows::task_focus_shortcut(ev) {
+                if !super::live_rows::focus_task_controls(s, target, size, tx) {
+                    s.status = "No available task checkboxes in Live Edit.".into();
+                }
+                return true;
+            }
+            if s.live_input_key(target, ev, tx) {
                 return true;
             }
             if ev.key == rune::Key::Tab && ev.mods.ctrl {

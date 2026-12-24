@@ -1,8 +1,11 @@
 //! Process one complete parser root at a time. Reject the whole root on ambiguity.
 use super::structures::{SourceLines, Token, certified};
-use super::{Hidden, MAX_SOURCE_BYTES, Projection, RawBlock, RawKind, Refusal, Run, Style};
+use super::{
+    BlockRoot, Hidden, MAX_SOURCE_BYTES, Projection, RawBlock, RawKind, Refusal, RootKind, Run,
+    Style,
+};
 use crate::wysiwyg_projection::editing_options;
-use pulldown_cmark::{Event, Parser};
+use pulldown_cmark::{Event, Parser, Tag};
 /// Pulldown omits reference definitions from its event stream. Mark nonblank
 /// gaps as source too rather than pretending they are editable rendered text.
 fn mark_gap(source: &str, range: std::ops::Range<usize>, raw: &mut Vec<RawBlock>) {
@@ -36,6 +39,7 @@ impl Projection {
         }
         let rows = SourceLines::new(source);
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
+        let (mut roots, mut items) = (vec![], vec![]);
         let mut depth = 0usize;
         let mut prev_end = 0;
         let mut tokens: Vec<Token<'_>> = vec![];
@@ -51,6 +55,13 @@ impl Projection {
             }
             tokens.push((event, r));
             if depth == 0 {
+                let source_range = tokens[0].1.clone();
+                let kind = match &tokens[0].0 {
+                    Event::Start(Tag::Paragraph) => RootKind::Paragraph,
+                    Event::Start(Tag::List(_)) => RootKind::List,
+                    other => RootKind::Other(super::structures::classify(other)),
+                };
+                let mut supported = false;
                 match certified(source, &rows, &tokens) {
                     Ok(block)
                         if !block.lines.is_empty()
@@ -64,6 +75,8 @@ impl Projection {
                         });
                     }
                     Ok(mut block) => {
+                        supported = true;
+                        items.append(&mut block.items);
                         hidden.append(&mut block.hidden);
                         styles.append(&mut block.styles);
                         lines.append(&mut block.lines);
@@ -73,12 +86,19 @@ impl Projection {
                         kind,
                     }),
                 }
+                roots.push(BlockRoot {
+                    source: source_range,
+                    kind,
+                    supported,
+                });
                 tokens.clear();
             }
         }
         mark_gap(source, prev_end..source.len(), &mut raw_blocks);
         let mut p = Self {
             row_mode,
+            roots,
+            items,
             lines: vec![],
             raw_blocks: vec![],
             hidden: vec![],

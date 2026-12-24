@@ -35,7 +35,10 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
     };
     let lines = &l.view.lines;
     let ticket = Ticket::read(s, target, size);
-    let can_layout = eligible(lines, &l.view.visible, size, l.rows.width);
+    let indents = structural_indents(&l.view, size);
+    let can_layout = indents
+        .as_ref()
+        .is_some_and(|v| eligible(lines, &l.view.visible, size, l.rows.width, v));
     // The body remains the coordinate origin for certified pinned controls.
     // A padded field wrapper supplies the document margins, including the
     // native quote rail; per-row layout supplies *only* structural indentation.
@@ -48,9 +51,9 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
         };
         n
     ];
-    if can_layout {
-        for line in lines {
-            let x = indent(line, size) - PAD;
+    if let Some(indents) = indents.as_ref().filter(|_| can_layout) {
+        for (line, origin) in lines.iter().zip(indents) {
+            let x = origin - PAD;
             layouts[line.row] = LineLayout {
                 first_line_x: x,
                 wrap_x: x,
@@ -174,7 +177,16 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
                         .pin(Some(x), Some(top), None, None)
                         .size(slot, h)
                         .center()
-                        .on_key(move |s: &mut State, ev, tx| s.live_key(target, ev, tx))
+                        .on_key(move |s: &mut State, ev, tx| {
+                            if task_focus_shortcut(ev) {
+                                if active(s, target).is_some() {
+                                    tx.focus("input", true);
+                                }
+                                true
+                            } else {
+                                s.live_key(target, ev, tx)
+                            }
+                        })
                         .child(cb)
                 }
                 LineKind::Bullet => el()

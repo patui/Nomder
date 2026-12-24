@@ -6,7 +6,7 @@ pub const MAX_SOURCE_BYTES: usize = 256 * 1024;
 /// Beyond this many mounted structural rows, subsequent complete containers
 /// stay verbatim source; do not hide thousands of controls we cannot mount.
 pub const MAX_STRUCTURAL_ROWS: usize = 2048;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowMode {
     Native,
     Verbatim,
@@ -54,6 +54,10 @@ pub struct RawBlock {
 }
 #[derive(Clone, Debug)]
 pub struct Projection {
+    // Only parser-certified relationships, attached to the same transient lens.
+    // These are source positions, not identities inferred from rendered labels.
+    roots: Vec<BlockRoot>,
+    items: Vec<ListItem>,
     /// Parser-certified structural rows. Markers belong to the view, not editable bytes.
     pub lines: Vec<StructuralLine>,
     row_mode: RowMode,
@@ -96,6 +100,88 @@ pub enum LineKind {
     Quote,
     Rule,
 }
+/// Ephemeral presentation context of one parser-certified list row. The
+/// group and parent refer to physical rows in this same projection, never
+/// reusable IDs or canonical source edit permissions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListContext {
+    pub row: usize,
+    pub group_row: usize,
+    pub parent_row: Option<usize>,
+}
+impl Projection {
+    pub fn list_contexts(&self) -> Option<Vec<ListContext>> {
+        let by_marker = |at| {
+            self.items
+                .binary_search_by_key(&at, |it| it.marker.start)
+                .ok()
+        };
+        self.items
+            .iter()
+            .map(|it| {
+                let group_row = self.items.get(by_marker(it.list)?)?.row;
+                let parent_row = match it.parent {
+                    Some(at) => Some(self.items.get(by_marker(at)?)?.row),
+                    None => None,
+                };
+                if group_row > it.row || parent_row.is_some_and(|row| row >= it.row) {
+                    return None;
+                }
+                Some(ListContext {
+                    row: it.row,
+                    group_row,
+                    parent_row,
+                })
+            })
+            .collect()
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootKind {
+    Paragraph,
+    List,
+    Other(RawKind),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BlockRoot {
+    source: Range<usize>,
+    kind: RootKind,
+    supported: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ListItem {
+    row: usize,
+    // Includes leading spaces and all hidden marker bytes (also a task state).
+    prefix: Range<usize>,
+    // Starts at the actual parser item delimiter; excludes leading spaces.
+    marker: Range<usize>,
+    // CommonMark content column, measured before an optional task checkbox.
+    content_width: usize,
+    // The first item marker of this parser list, and the owning parent item.
+    list: usize,
+    parent: Option<usize>,
+    extent: Range<usize>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructuralEdit {
+    Backspace,
+    Delete,
+    Cut,
+    Indent,
+    Outdent,
+}
+/// A completely validated source snapshot transaction. The source owner must
+/// still check editor/model/revision/epoch and match the exact preimage and
+/// selection immediately before committing it as one undo step.
+#[derive(Debug)]
+pub struct StructuralChange {
+    pub expected: String,
+    pub source_before: (usize, usize),
+    pub candidate: String,
+    pub source_after: (usize, usize),
+    pub next: Projection,
+}
+mod boundary;
 mod mapping;
 mod parse;
 mod structures;
@@ -105,3 +191,6 @@ mod transaction;
 
 #[cfg(test)]
 mod structure_tests;
+
+#[cfg(test)]
+mod boundary_tests;
