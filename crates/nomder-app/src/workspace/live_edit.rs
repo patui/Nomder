@@ -5,6 +5,8 @@ use nomder_core::live_edit::{
     Change, MAX_SOURCE_BYTES, Projection, Refusal, StructuralChange, StructuralEdit,
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
+mod tables;
+pub(crate) use tables::{CellHitTarget, CellTarget, cell_key, input_key};
 
 /// Identity of the *mounted* native input. A stale callback for an earlier
 /// surface on the same document must not gate or write its replacement.
@@ -60,6 +62,8 @@ pub(crate) struct Surface {
     conflict_ime: Option<ConflictIme>,
     pub(crate) rows: crate::ui::live_rows::RowState,
     pub(crate) field: TextEdit,
+    pub(crate) cell: Option<tables::CellSurface>,
+    pub(crate) pending_cell: Option<String>,
     pub(crate) view: Projection,
     pub(crate) pending: Option<String>,
     input_epoch: u64,
@@ -72,7 +76,8 @@ pub(crate) struct Surface {
 
 impl Surface {
     fn new(source: &TextEdit) -> Option<Self> {
-        let view = Projection::parse(&source.text).ok()?;
+        let view = Projection::parse_with_tables(&source.text, tables::resolve).ok()?;
+        let cell = tables::CellSurface::from_selection(&view, source, None);
         let mut field = TextEdit::new(&view.visible);
         let before = (
             view.to_display(source.anchor),
@@ -84,6 +89,8 @@ impl Surface {
             rows: Default::default(),
             field_revision: field.content_revision(),
             field,
+            cell,
+            pending_cell: None,
             view,
             pending: None,
             input_epoch: 0,
@@ -92,6 +99,9 @@ impl Surface {
             before,
             canonical_selection: (source.anchor, source.focus),
         })
+    }
+    pub(crate) fn guarded_for_ui(&self) -> bool {
+        self.guarded()
     }
     pub(crate) fn current(&self, source: &TextEdit) -> bool {
         (self.source_model, self.source_revision) == (source.model_id(), source.content_revision())
@@ -127,6 +137,8 @@ impl Surface {
             || (d.disk_changed && !pinned_local_commit)
             || self.field.has_extra_carets()
             || self.pending.is_some()
+            || self.cell.is_some()
+            || self.cell_guarded()
         {
             return None;
         }
@@ -146,6 +158,8 @@ impl Surface {
             || d.disk_changed
             || !self.current(source)
             || self.pending.is_some()
+            || self.cell.is_some()
+            || self.cell_guarded()
             || self.field.is_composing()
             || self.field.has_extra_carets()
             || self.field_revision != self.field.content_revision()
@@ -317,7 +331,7 @@ impl Surface {
         self.field.clear_history();
     }
     fn input(&mut self) -> Option<&mut TextEdit> {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.cell_guarded() {
             return None;
         }
         if self.field.content_revision() == self.field_revision {
@@ -331,6 +345,14 @@ impl Document {
     /// The canonical editor remains frozen at the local baseline during preedit.
     /// Capture the current target before publishing the disk-conflict notification.
     pub(super) fn pin_live_composition_before_disk_change(&mut self) {
+        let can_pin_cell = self
+            .live
+            .as_ref()
+            .is_some_and(|l| self.mode == Mode::Live && l.current(self.editor()));
+        let id = self.id;
+        if can_pin_cell && self.live.as_mut().is_some_and(|l| l.pin_cell(id)) {
+            return;
+        }
         let pin = self
             .live
             .as_ref()
@@ -352,16 +374,19 @@ impl Document {
     }
     #[cfg(test)]
     pub(crate) fn pending_live(&self) -> bool {
-        self.live.as_ref().is_some_and(|x| x.pending.is_some())
+        self.live
+            .as_ref()
+            .is_some_and(|x| x.pending.is_some() || x.pending_cell.is_some())
     }
     /// Input owned by the native composition or explicitly awaiting recovery must
     /// survive bulk-close, reload, watcher, restore, and workspace Trash paths.
     pub(crate) fn live_guarded(&self) -> bool {
-        self.live
-            .as_ref()
-            .is_some_and(|l| l.pending.is_some() || l.field.is_composing())
+        self.live.as_ref().is_some_and(|l| l.guarded())
     }
 
+    pub(crate) fn live_cell_guarded(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.cell_guarded())
+    }
     /// The Markdown formatting toolbar cannot use a code-body selection as
     /// permission to edit a fence or interpret literal code as a Markdown list.
     pub(crate) fn live_code_selection(&self) -> bool {
@@ -377,6 +402,7 @@ impl Document {
         }
         let Some(l) = &self.live else { return false };
         l.current(self.editor())
+            && l.cell.is_none()
             && !self.live_guarded()
             && l.field.content_revision() == l.field_revision
             && l.view
@@ -392,11 +418,18 @@ impl Document {
         };
         if self.live.as_ref().is_some_and(|x| x.current(source)) {
             let canonical = (source.anchor, source.focus);
+            let needs = self.live.as_ref().is_some_and(|l| {
+                l.canonical_selection != canonical
+                    && !l.guarded()
+                    && l.field.content_revision() == l.field_revision
+            });
+            if !needs {
+                return false;
+            }
+            let rebound = self.live.as_ref().and_then(|l| {
+                tables::CellSurface::from_selection(&l.view, source, l.cell_return_main())
+            });
             let l = self.live.as_mut().expect("current view");
-            if l.canonical_selection != canonical
-                && l.pending.is_none()
-                && !l.field.is_composing()
-                && l.field.content_revision() == l.field_revision
             {
                 let visible = (
                     l.view.to_display(canonical.0),
@@ -405,9 +438,10 @@ impl Document {
                 l.field.set_selection(visible.0, visible.1);
                 l.before = visible;
                 l.canonical_selection = canonical;
+                l.cell = rebound;
+                l.rows.invalidate();
                 return true;
             }
-            return false;
         }
         // Canonical commands such as list Enter/Undo can change the projection
         // while the same source model is still mounted. Reuse the native lens
@@ -415,8 +449,7 @@ impl Document {
         // Never overwrite composing, tentative or explicitly unapplied input.
         let reuse = self.live.as_ref().is_some_and(|l| {
             l.source_model == source.model_id()
-                && l.pending.is_none()
-                && !l.field.is_composing()
+                && !l.guarded()
                 && l.field.content_revision() == l.field_revision
         });
         if reuse
@@ -428,6 +461,8 @@ impl Document {
             let selection = (source.anchor, source.focus);
             let revision = source.content_revision();
             let visible = (view.to_display(selection.0), view.to_display(selection.1));
+            let return_main = self.live.as_ref().and_then(|l| l.cell_return_main());
+            let cell = tables::CellSurface::from_selection(&view, source, return_main);
             let l = self.live.as_mut().expect("reusable native surface");
             l.input_epoch = l.input_epoch.wrapping_add(1);
             if l.field.text != view.visible {
@@ -437,6 +472,8 @@ impl Document {
             l.canonical_selection = selection;
             l.source_revision = revision;
             l.view = view;
+            l.cell = cell;
+            l.rows.invalidate();
             l.finish_field();
             return true;
         }
@@ -447,13 +484,19 @@ impl Document {
             if old.pending.is_none() && old.field.is_composing() {
                 old.pending = Some(old.field.display().0);
             }
-            if old.pending.is_some() && next.is_none() {
+            if old.pending_cell.is_none()
+                && old.cell.as_ref().is_some_and(|c| c.field.is_composing())
+            {
+                old.pending_cell = old.cell.as_ref().map(|c| c.field.display().0);
+            }
+            if (old.pending.is_some() || old.pending_cell.is_some()) && next.is_none() {
                 // Keep the recovery controls mounted even if the replacement is above
                 // W1's size budget. Explicit discard will then reveal Source.
                 return false;
             }
             if let Some(new) = next.as_mut() {
                 new.pending = old.pending.take();
+                new.pending_cell = old.pending_cell.take();
             }
         }
         if next.is_none() {
@@ -474,8 +517,7 @@ impl State {
         };
         let Some(l) = d.live.as_ref() else { return };
         if !l.current(d.editor())
-            || l.pending.is_some()
-            || l.field.is_composing()
+            || l.guarded()
             || l.field.content_revision() != l.field_revision
             || l.view.lines.is_empty()
         {
@@ -491,6 +533,8 @@ impl State {
         l.field.replace_text(&view.visible);
         l.field.set_selection(visible.0, visible.1);
         l.view = view;
+        l.cell = None;
+        l.rows.invalidate();
         l.canonical_selection = canon;
         l.finish_field();
         self.status = "This layout displays structured blocks as original Markdown.".into();
@@ -505,8 +549,7 @@ impl State {
         if !d.editable()
             || d.disk_changed
             || !l.current(source)
-            || l.pending.is_some()
-            || l.field.is_composing()
+            || l.guarded()
             || l.field_revision != l.field.content_revision()
             || source.is_secure()
             || source.is_rich()
@@ -545,6 +588,8 @@ impl State {
         if !l.current(d.editor())
             || l.field_revision != l.field.content_revision()
             || l.field.is_composing()
+            || l.cell.is_some()
+            || l.cell_guarded()
         {
             return;
         }
@@ -566,14 +611,37 @@ impl State {
         cut: bool,
         tx: &mut Tx,
     ) -> Option<rune::ClipboardContent> {
+        // A native child currently owns composition/recovery. Do not retire
+        // its exact input epoch because the outer clipboard path was invoked;
+        // the outer accessor is unavailable and its anchor is collapsed.
+        if let Some(l) = self
+            .active_doc()
+            .filter(|d| target.matches(d))
+            .and_then(|d| d.live.as_ref())
+            .filter(|l| l.cell_guarded())
+        {
+            tx.focus(l.focus_key(), false);
+            return None;
+        }
         if !cut {
+            if let Some(l) = self
+                .active_doc_mut()
+                .filter(|d| target.matches(d))
+                .and_then(|d| d.live.as_mut())
+            {
+                if l.view.touches_table(l.field.anchor, l.field.focus) {
+                    l.input_epoch = l.input_epoch.wrapping_add(1);
+                    self.status="Copy a table cell separately or use Source to copy across tables. The clipboard is unchanged.".into();
+                }
+            }
             return None;
         }
         let d = self.active_doc_mut().filter(|d| target.matches(d))?;
         let mut l = d.live.take()?;
         // The normal copy path must not run after any cut decision.
         l.input_epoch += 1;
-        if !l.current(d.editor()) || l.pending.is_some() || !l.field.has_any_selection() {
+        if !l.current(d.editor()) || l.guarded() || l.cell.is_some() || !l.field.has_any_selection()
+        {
             d.live = Some(l);
             return None;
         }
@@ -629,7 +697,12 @@ impl State {
             return true;
         };
         let l = d.live.as_ref().expect("bound input");
-        if !l.current(d.editor()) || l.pending.is_some() {
+        if !l.current(d.editor()) || l.guarded() || l.cell.is_some() {
+            return true;
+        }
+        if l.view.touches_table(l.field.anchor, l.field.focus) {
+            self.status =
+                "Use a table cell or Source to paste here. Your Markdown is unchanged.".into();
             return true;
         }
         if c.text().is_empty() && (c.image().is_some() || !c.files().is_empty()) {
@@ -733,27 +806,7 @@ impl State {
         }) {
             l.finish_field();
             d.live = Some(l);
-            self.note_source_change(target.doc, tx);
-            if local_conflict_commit {
-                // Use journal persistence directly; this path has no source-file
-                // writer. The already-scheduled recovery retry remains on error.
-                if let Some(i) = self
-                    .active_index()
-                    .filter(|&i| self.docs[i].id == target.doc && self.docs[i].has_disk_conflict())
-                {
-                    match self.checkpoint(i) {
-                        Ok(()) => {
-                            self.docs[i].autosave_due = None;
-                            self.docs[i].autosave_note = Some("Local input kept in a recovery draft. The file on disk was not changed.".into());
-                        }
-                        Err(error) => {
-                            self.status = format!(
-                                "Your input is still open, but its recovery draft could not be stored: {error}. The file on disk was not changed."
-                            );
-                        }
-                    }
-                }
-            }
+            self.finish_live_source_commit(target.doc, local_conflict_commit, tx);
             return;
         }
         // Do not repair an unsafe mutation after changing the canonical source.
@@ -771,6 +824,29 @@ impl State {
         } else {
             "Live Edit kept the original Markdown. Review the unapplied edit."
         }.into();
+    }
+    fn finish_live_source_commit(&mut self, doc: u64, local_conflict_commit: bool, tx: &mut Tx) {
+        self.note_source_change(doc, tx);
+        if local_conflict_commit {
+            // Use journal persistence directly; this path has no source-file
+            // writer. The already-scheduled recovery retry remains on error.
+            if let Some(i) = self
+                .active_index()
+                .filter(|&i| self.docs[i].id == doc && self.docs[i].has_disk_conflict())
+            {
+                match self.checkpoint(i) {
+                    Ok(()) => {
+                        self.docs[i].autosave_due = None;
+                        self.docs[i].autosave_note = Some("Local input kept in a recovery draft. The file on disk was not changed.".into());
+                    }
+                    Err(error) => {
+                        self.status = format!(
+                            "Your input is still open, but its recovery draft could not be stored: {error}. The file on disk was not changed."
+                        );
+                    }
+                }
+            }
+        }
     }
     fn live_structural_key(
         &mut self,
@@ -848,6 +924,41 @@ impl State {
         ev: &KeyEvent,
         tx: &mut Tx,
     ) -> bool {
+        if let Some(l) = self
+            .active_doc()
+            .filter(|d| target.matches(d))
+            .and_then(|d| d.live.as_ref())
+        {
+            // A late main-field keyboard event cannot address the protected
+            // anchor during the child's active composition/recovery.
+            if l.cell_guarded() {
+                tx.focus(l.focus_key(), false);
+                return true;
+            }
+            if ev.edit_command() == Some('c') && l.view.touches_table(l.field.anchor, l.field.focus)
+            {
+                self.status =
+                    "Copy a table cell separately or open Source. Clipboard unchanged.".into();
+                return true;
+            }
+            if ev.key == Key::Enter
+                && !ev.mods.ctrl
+                && !ev.mods.cmd
+                && !ev.mods.alt
+                && !ev.mods.logo
+                && l.field.anchor == l.field.focus
+            {
+                if let Some(t) = l.view.tables.iter().find(|t| t.anchor == l.field.focus) {
+                    let a = nomder_core::live_edit::CellAddress {
+                        table_start: t.source.start,
+                        row: nomder_core::table_edit::Row::Header,
+                        column: 0,
+                    };
+                    self.activate_live_cell(target, a, tx);
+                    return true;
+                }
+            }
+        }
         if let Some(handled) = self.live_structural_key(target, ev, tx) {
             return handled;
         }
@@ -862,6 +973,12 @@ impl State {
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
             return false;
         };
+        if let Some(c) = d.live.as_mut().and_then(|l| l.cell.as_mut())
+            && c.field.is_composing()
+        {
+            c.field.cancel_composition();
+            return true;
+        }
         if let Some(l) = d.live.as_mut()
             && l.field.is_composing()
         {
@@ -869,11 +986,9 @@ impl State {
             l.field.cancel_composition();
             return true;
         }
-        if !d
-            .live
-            .as_ref()
-            .is_some_and(|l| l.current(d.editor()) && l.pending.is_none())
-        {
+        if !d.live.as_ref().is_some_and(|l| {
+            l.current(d.editor()) && l.pending.is_none() && l.pending_cell.is_none()
+        }) {
             return true;
         }
         let rev = d.editor().content_revision();
@@ -884,8 +999,13 @@ impl State {
         }
         if rev != d.editor().content_revision() {
             d.sync_live();
+            let key = d
+                .live
+                .as_ref()
+                .map(|l| l.focus_key())
+                .unwrap_or_else(|| "input".into());
             self.note_source_change(target.doc, tx);
-            tx.focus("input", false);
+            tx.focus(key, false);
         }
         true
     }

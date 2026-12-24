@@ -31,6 +31,7 @@ impl Projection {
             || self.raw_blocks != next.raw_blocks
             || self.items != next.items
             || self.code_blocks != next.code_blocks
+            || self.tables != next.tables
             || self.roots != next.roots
             || next.task_change(&candidate, row)?.0 != source
         {
@@ -131,11 +132,12 @@ impl Projection {
         if next.visible != new || !stable_tokens {
             return Err(Refusal::Structural);
         }
+        let edits = [super::boundary::Splice {
+            source: sa..sb,
+            insert: insert.to_owned(),
+        }];
+        self.verify_table_regions(raw, &candidate, &next, &edits, None)?;
         if !self.code_blocks.is_empty() || !next.code_blocks.is_empty() {
-            let edits = [super::boundary::Splice {
-                source: sa..sb,
-                insert: insert.to_owned(),
-            }];
             self.verify_code_regions(raw, &candidate, &next, &edits, code)?;
         }
         Ok(Change {

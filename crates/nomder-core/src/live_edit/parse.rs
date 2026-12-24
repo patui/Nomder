@@ -23,23 +23,32 @@ fn mark_gap(source: &str, range: std::ops::Range<usize>, raw: &mut Vec<RawBlock>
 
 impl Projection {
     pub fn parse(source: &str) -> Result<Self, Refusal> {
-        Self::parse_mode(source, super::RowMode::Native)
+        Self::parse_mode(source, super::RowMode::Native, None)
     }
     /// If final layout cannot locate the controls, render original Markdown for
     /// whole structural containers rather than letting an invisible checkbox edit.
     pub fn with_verbatim_rows(source: &str) -> Result<Self, Refusal> {
-        Self::parse_mode(source, super::RowMode::Verbatim)
+        Self::parse_mode(source, super::RowMode::Verbatim, None)
+    }
+    pub fn parse_with_tables(source: &str, resolve: super::TableResolver) -> Result<Self, Refusal> {
+        Self::parse_mode(source, super::RowMode::Native, Some(resolve))
     }
     pub fn reproject(&self, source: &str) -> Result<Self, Refusal> {
-        Self::parse_mode(source, self.row_mode)
+        Self::parse_mode(source, self.row_mode, self.table_resolver)
     }
-    fn parse_mode(source: &str, row_mode: super::RowMode) -> Result<Self, Refusal> {
+    fn parse_mode(
+        source: &str,
+        row_mode: super::RowMode,
+        table_resolver: Option<super::TableResolver>,
+    ) -> Result<Self, Refusal> {
         if source.len() > MAX_SOURCE_BYTES {
             return Err(Refusal::Limit);
         }
         let rows = SourceLines::new(source);
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
         let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
+        let mut tables = Vec::<super::TableObject>::new();
+        let mut table_cells = 0usize;
         let mut depth = 0usize;
         let mut prev_end = 0;
         let mut tokens: Vec<Token<'_>> = vec![];
@@ -62,38 +71,59 @@ impl Projection {
                     other => RootKind::Other(super::structures::classify(other)),
                 };
                 let mut supported = false;
-                match certified(source, &rows, &tokens) {
-                    Ok(block)
-                        if !block.lines.is_empty()
-                            && (matches!(row_mode, super::RowMode::Verbatim)
-                                || block.lines.len()
-                                    > super::MAX_STRUCTURAL_ROWS.saturating_sub(lines.len())) =>
-                    {
-                        raw_blocks.push(RawBlock {
+                let table = if matches!(row_mode, super::RowMode::Native)
+                    && tables.len() < super::MAX_TABLE_OBJECTS
+                {
+                    table_resolver
+                        .and_then(|resolve| super::table::certified(source, &tokens, resolve))
+                        .filter(|t| {
+                            t.cell_count()
+                                <= super::MAX_TABLE_NATIVE_CELLS.saturating_sub(table_cells)
+                        })
+                } else {
+                    None
+                };
+                if let Some(t) = table {
+                    supported = true;
+                    table_cells += t.cell_count();
+                    hidden.push((t.hidden.clone(), true));
+                    tables.push(t);
+                } else {
+                    match certified(source, &rows, &tokens) {
+                        Ok(block)
+                            if !block.lines.is_empty()
+                                && (matches!(row_mode, super::RowMode::Verbatim)
+                                    || block.lines.len()
+                                        > super::MAX_STRUCTURAL_ROWS
+                                            .saturating_sub(lines.len())) =>
+                        {
+                            raw_blocks.push(RawBlock {
+                                range: tokens[0].1.clone(),
+                                kind: super::structures::classify(&tokens[0].0),
+                            });
+                        }
+                        Ok(block)
+                            if !block.codes.is_empty()
+                                && codes.len() >= super::MAX_STRUCTURAL_ROWS =>
+                        {
+                            raw_blocks.push(RawBlock {
+                                range: tokens[0].1.clone(),
+                                kind: RawKind::Code,
+                            });
+                        }
+                        Ok(mut block) => {
+                            supported = true;
+                            items.append(&mut block.items);
+                            codes.append(&mut block.codes);
+                            hidden.append(&mut block.hidden);
+                            styles.append(&mut block.styles);
+                            lines.append(&mut block.lines);
+                        }
+                        Err(kind) => raw_blocks.push(RawBlock {
                             range: tokens[0].1.clone(),
-                            kind: super::structures::classify(&tokens[0].0),
-                        });
+                            kind,
+                        }),
                     }
-                    Ok(block)
-                        if !block.codes.is_empty() && codes.len() >= super::MAX_STRUCTURAL_ROWS =>
-                    {
-                        raw_blocks.push(RawBlock {
-                            range: tokens[0].1.clone(),
-                            kind: RawKind::Code,
-                        });
-                    }
-                    Ok(mut block) => {
-                        supported = true;
-                        items.append(&mut block.items);
-                        codes.append(&mut block.codes);
-                        hidden.append(&mut block.hidden);
-                        styles.append(&mut block.styles);
-                        lines.append(&mut block.lines);
-                    }
-                    Err(kind) => raw_blocks.push(RawBlock {
-                        range: tokens[0].1.clone(),
-                        kind,
-                    }),
                 }
                 roots.push(BlockRoot {
                     source: source_range,
@@ -106,6 +136,8 @@ impl Projection {
         mark_gap(source, prev_end..source.len(), &mut raw_blocks);
         let mut p = Self {
             row_mode,
+            table_resolver,
+            tables: vec![],
             roots,
             items,
             lines: vec![],
@@ -160,6 +192,24 @@ impl Projection {
                 return Err(Refusal::Structural);
             }
             p.code_blocks.push(code);
+        }
+        for mut t in tables {
+            t.anchor = p.to_display(t.hidden.start);
+            t.display_row = display_rows.row(t.anchor);
+            let b = display_rows.bounds(&p.visible, t.display_row);
+            if b.start != t.anchor
+                || b.end != t.anchor
+                || p.lines.iter().any(|l| l.display_row == t.display_row)
+                || p.code_blocks
+                    .iter()
+                    .any(|c| c.display_rows.contains(&t.display_row))
+                || p.tables
+                    .last()
+                    .is_some_and(|old| old.display_row >= t.display_row)
+            {
+                return Err(Refusal::Structural);
+            }
+            p.tables.push(t);
         }
         for block in raw_blocks {
             let a = p.to_display(block.range.start);

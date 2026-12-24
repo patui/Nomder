@@ -262,6 +262,7 @@ impl State {
     }
 
     pub(crate) fn save(&mut self, tx: &mut Tx, copy: bool) {
+        if self.active_doc().is_some_and(super::Document::live_cell_guarded){self.status="Resolve the current table cell before saving.".into();return;}
         self.menu = false;
         let Some(d) = self.active_doc() else { return };
         let id = d.id;
@@ -354,7 +355,8 @@ impl State {
         }
         self.search_index = None;
         if mode.editor() {
-            tx.focus("input", false);
+            let key=self.active_doc().and_then(|d|d.live.as_ref()).map(|l|l.focus_key()).unwrap_or_else(||"input".into());
+            tx.focus(key,false);
         }
     }
     pub(crate) fn request_close(&mut self, i: usize) {

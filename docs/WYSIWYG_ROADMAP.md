@@ -1,6 +1,6 @@
 # 原生 WYSIWYG / Live Edit 路线图
 
-状态：W0 原生输入验证已通过并在 PR #48 合入。W1 可选 Live Edit 与 W2a/W2b 受限结构编辑已合入。W3a 是顶层围栏的原生代码编辑阶段；表格、媒体、公式及 W4 完整验收仍为后续交付。参考 Typora 的直接编辑体验，不复制品牌或重新实现第二套编辑器。保持 Nomder 原生 GPU 渲染、英语 UI、现有 Preview / Source / Split；首版 Live Edit 为独立可选模式，不默认替换原有体验。
+状态：W0 原生输入验证已通过并在 PR #48 合入。W1 可选 Live Edit 与 W2a/W2b 受限结构编辑已合入。W3a 顶层围栏的原生代码编辑已合入。W3b1 是真实原生表格网格和普通文本单元格的编辑阶段；W3b2 行列/对齐结构命令与复杂行内单元格、媒体、公式及 W4 完整验收仍为后续交付。参考 Typora 的直接编辑体验，不复制品牌或重新实现第二套编辑器。保持 Nomder 原生 GPU 渲染、英语 UI、现有 Preview / Source / Split；首版 Live Edit 为独立可选模式，不默认替换原有体验。
 
 ## 1. 架构与上游复用
 
@@ -48,6 +48,12 @@ W0 初步隔离验证：固定 Rune `TextEdit::set_concealed` 将 `` **中文** 
 完整无缩进的顶层 backtick/tilde 围栏成为同一原生输入中的代码区：等宽、暗浅主题原生背景、已知语言/显式 auto 的原生语法颜色（未知/plain 原色）、软折行、明确的语言及 Source 入口。正文可以直接编辑、Enter/Tab/Shift+Tab、剪切/粘贴、一事务撤销。Markdown 源围栏长度、信息行、关闭拼写、既有换行和周围任务状态不从显示内容重建。未闭合、缩进/嵌套、无实际正文行等未认证对象保留源码；编辑围栏信息、跨代码边界改写仍须 Source。Find/Replace 的字面源码替换只在 Source/Split 执行。
 
 实际 Native 窗口验收入口 tests/verify-live-code.py；映射及事务详见 LIVE_EDIT_ARCHITECTURE.md。仍限 256 KiB，不代表 W3b/W3c、W4 已完成。
+
+### W3b1 的范围与限制
+
+实际顶层矩形表格成为随正文滚动的原生网格；同一时刻只挂载正在编辑的一个单元格输入。普通文本和空单元格、不同列宽/对齐、Tab / Shift+Tab、真实选区与 IME、单元格剪切/粘贴、一事务撤销重做均使用同一 Markdown 源编辑器。未认证的复杂语法、形状及跨表格对象的正文改写/复制不能猜测；提供明确的 Source 入口。保护原始管道、分隔行、换行和其他单元格；源上限仍为 256 KiB，每表受行列资源上限。
+
+后续 W3b2 才推进表格结构命令（行列、对齐及更复杂单元格映射）；W3c 和 W4 未完成。独立原生验收入口 tests/verify-live-table.py，架构详见 LIVE_EDIT_ARCHITECTURE.md。
 
 ## 3. 不可妥协的验收不变量
 

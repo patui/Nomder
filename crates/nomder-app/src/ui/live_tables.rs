@@ -1,0 +1,254 @@
+//! Bounded in-flow native grid for parser-certified table objects. The
+//! existing outer input owns normal text; exactly one temporary cell input
+//! is mounted inside the actual cell's native geometry.
+use crate::workspace::{
+    State,
+    live_edit::{CellHitTarget, CellTarget, InputTarget, cell_key, input_key},
+};
+use nomder_core::{
+    live_edit::{CellAddress, TableObject},
+    table_edit::{Alignment, Row},
+};
+use rune::{
+    Align, Autocapitalize, Cursor, El, TextStyle, TextSubstitutions, col, row, text, text_input,
+};
+use rune_kit::{Kit, Markdown, MarkdownStyle};
+
+fn alignment(a: Alignment) -> Align {
+    match a {
+        Alignment::Default | Alignment::Left => Align::Start,
+        Alignment::Center => Align::Center,
+        Alignment::Right => Align::End,
+    }
+}
+fn source_fallback(
+    s: &State,
+    k: &Kit,
+    t: &TableObject,
+    raw: &str,
+    base: TextStyle,
+    stale: bool,
+) -> El {
+    // Fail visible, not invisible: exact original table spelling and the
+    // explicit Source route when native plan geometry cannot be certified.
+    col()
+        .key(format!("live-table-fallback-{}", t.source.start))
+        .w_full()
+        .gap(4.)
+        .child(
+            text(if stale {
+                "Table source changed — original Markdown (read-only)"
+            } else {
+                "Table layout unavailable — original Markdown"
+            })
+            .font(k.ty.small)
+            .color(k.c.text_muted),
+        )
+        .child(
+            text(raw.to_owned())
+                .font(base.family(rune::tok::Family::Mono))
+                .color(k.c.text_base)
+                .wrap_anywhere(),
+        )
+        .child(super::controls::button(
+            format!("live-table-source-{}", t.source.start),
+            "Open in Source",
+            s.dark,
+            |s, tx| s.open_in_source(tx),
+        ))
+}
+fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyle) -> El {
+    let d = s.active_doc().expect("bound table grid");
+    let l = d.live.as_ref().expect("bound table grid");
+    // The watcher can install a new canonical source before the next
+    // projection, or retain an old pending recovery view above the Live
+    // size limit. Never read its old table offsets against the new source.
+    if !l.current(d.editor()) {
+        return source_fallback(s, k, t, t.source_snapshot(), base, true);
+    }
+    let Some(source) = d.editor().text.get(t.source.clone()) else {
+        return source_fallback(s, k, t, t.source_snapshot(), base, true);
+    };
+    if source != t.source_snapshot() {
+        return source_fallback(s, k, t, t.source_snapshot(), base, true);
+    }
+    let available = l.rows.content_width();
+    let mut style = MarkdownStyle::neutral(s.dark)
+        .table_font(base)
+        .table_cell_padding(8., 5.)
+        .table_full_width(true)
+        .table_header_weight(600.)
+        .table_wrap_long_text(true)
+        .table_min_column(26.);
+    if let Some(w) = available {
+        style = style.text_width(w);
+    }
+    let Some(plan) = Markdown::new(source)
+        .dialect(super::preview::dialect())
+        .scroll_wide(true)
+        .table_plan(0, &style)
+    else {
+        return source_fallback(s, k, t, source, base, false);
+    };
+    let widths = plan.column_widths();
+    let total: f32 = widths.iter().sum();
+    if widths.len() != t.raw.alignment.len()
+        || widths.iter().any(|x| !x.is_finite() || *x <= 0.)
+        || !total.is_finite()
+        || total <= 0.
+    {
+        return source_fallback(s, k, t, source, base, false);
+    }
+    let cells = t.raw.alignment.len();
+    let mut table = col()
+        .key(format!("live-table-{}", t.source.start))
+        .w_full()
+        .role("table")
+        .row_count(t.raw.rows.len() + 1)
+        .column_count(cells)
+        .border(0.5, k.c.border_base);
+    let known = available.is_some();
+    let overflow = available.is_some_and(|w| total > w + 1.);
+    if overflow {
+        table = table.w(total);
+    }
+    for (ordinal, (r, physical)) in t.rows().enumerate() {
+        let header = r == Row::Header;
+        let mut band = row()
+            .key(format!("live-table-row-{}-{}", t.source.start, ordinal))
+            .role("row")
+            .row_index(ordinal + 1)
+            .w_full()
+            .items_stretch();
+        if header {
+            band = band.fill(k.c.layer_01);
+        }
+        for (column, cell) in physical.cells.iter().enumerate() {
+            let a = CellAddress {
+                table_start: t.source.start,
+                row: r,
+                column,
+            };
+            let Some(value) = d.editor().text.get(cell.trimmed.clone()) else {
+                return source_fallback(s, k, t, source, base, false);
+            };
+            let mark = if header {
+                TextStyle {
+                    weight: 600.,
+                    ..base
+                }
+            } else {
+                base
+            };
+            let align = alignment(t.raw.alignment[column]);
+            let mut box_ = col()
+                .key(cell_key(a))
+                .role(if header { "columnheader" } else { "cell" })
+                .column_index(column + 1)
+                .min_w(0.)
+                .min_h(base.line_px() + 10.)
+                .px(8.)
+                .py(5.)
+                .border(0.5, k.c.border_base);
+            if known {
+                box_ = box_.w(widths[column]);
+            } else {
+                box_ = box_.w_frac(widths[column] / total).shrink();
+            }
+            let label = format!(
+                "Table row {}, column {}: {}",
+                ordinal + 1,
+                column + 1,
+                value
+            );
+            if let Some(c) = l.cell.as_ref().filter(|c| c.lens.address == a) {
+                let ct = CellTarget::bind(d).expect("bound active table cell");
+                let editor = text_input(&c.field, mark)
+                    .key(input_key(a))
+                    .label(format!(
+                        "Edit table row {}, column {}",
+                        ordinal + 1,
+                        column + 1
+                    ))
+                    .w_full()
+                    .min_w(0.)
+                    .min_h(base.line_px())
+                    .align(align)
+                    .color(k.c.text_base)
+                    .caret(k.c.text_base, k.selection())
+                    .wrap_anywhere()
+                    .text_substitutions(TextSubstitutions::NONE)
+                    .autocapitalize(Autocapitalize::None)
+                    .autocorrect(false)
+                    .multi_caret_click(rune::MultiCaretClick::Off)
+                    .without_field_menu()
+                    .read_only(
+                        l.pending_cell.is_some() || (d.disk_changed && !c.field.is_composing()),
+                    )
+                    .on_edit_opt(move |s: &mut State| s.live_cell_input(ct))
+                    .on_input_selection(move |s: &mut State, _| s.live_cell_selection(ct))
+                    .on_input_change(move |s: &mut State, tx| s.live_cell_changed(ct, tx))
+                    .on_input_copy(move |s: &mut State, cut, tx| s.live_cell_copy(ct, cut, tx))
+                    .on_input_paste(move |s: &mut State, c, tx| s.live_cell_paste(ct, c, tx))
+                    .on_input_key(move |s: &mut State, e, tx| s.live_cell_key(ct, e, tx));
+                box_ = box_
+                    .label(label)
+                    .border(1., k.c.border_strong)
+                    .child(editor);
+            } else {
+                let Some(hit) = CellHitTarget::bind(d, target, a) else {
+                    return source_fallback(s, k, t, t.source_snapshot(), base, true);
+                };
+                box_ = box_
+                    .label(label)
+                    .cursor(Cursor::Pointer)
+                    .focusable(!l.guarded_for_ui() && !d.disk_changed)
+                    .hover(k.c.layer_01)
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.activate_live_cell_hit(hit, tx)
+                    })
+                    .on_key(move |s: &mut State, e, tx| {
+                        if matches!(e.key, rune::Key::Enter)
+                            || matches!(&e.key,rune::Key::Text(x) if x==" ")
+                        {
+                            s.activate_live_cell_hit(hit, tx);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .child(
+                        text(value.to_owned())
+                            .w_full()
+                            .font(mark)
+                            .color(k.c.text_base)
+                            .align(align)
+                            .wrap_anywhere(),
+                    );
+            }
+            band = band.child(box_);
+        }
+        table = table.child(band);
+    }
+    if overflow {
+        row().w_full().min_w(0.).scroll_x().child(table)
+    } else {
+        table
+    }
+}
+
+pub(super) fn attach(
+    s: &State,
+    k: &Kit,
+    target: InputTarget,
+    base: TextStyle,
+    mut field: El,
+) -> El {
+    let Some(l) = s.active_doc().and_then(|d| d.live.as_ref()) else {
+        return field;
+    };
+    for t in &l.view.tables {
+        field = field.line_widget_auto(t.anchor, grid(s, k, target, t, base));
+    }
+    field
+}
