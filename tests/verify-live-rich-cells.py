@@ -194,9 +194,10 @@ def caret_format(binary,run,empty):
 def clipboard(binary,run):
     run.mkdir();sink=run/"Clipboard.md";sink.write_bytes(BOM+b"target:\r\n")
     seed=run/"Seed.md";seed.write_bytes(BOM+b"KEEP")
+    whole_sink=run/"WholeClipboard.md";whole_sink.write_bytes(BOM+b"target:\r\n")
     authored='**甲中文乙** [Label](https://example.invalid "title")';value="甲中文乙 Label"
     raw,shown,start=fixture(authored)
-    with c("host",binary,run/"native",raw,shown,extra=[sink,seed],duration=300)as(ui,p,st):
+    with c("host",binary,run/"native",raw,shown,extra=[sink,seed,whole_sink],duration=300)as(ui,p,st):
         focus(ui,start,value);sel=select(ui,start,value,3,1);key(ui,"c",cmd=True);t("selected",ui,start,1,0,sel);c("no_write",p,raw,st)
         copied=c("clipboard_sink",ui,sink,"中文")
         c("tap_tab",ui,"Actual.md");c("mode",ui,"live",shown);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,sel)
@@ -204,14 +205,30 @@ def clipboard(binary,run):
         key(ui,"z",cmd=True);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,sel);save(ui,p,raw)
         key(ui,"v",cmd=True);t("cell",ui,start,1,0,value);save(ui,p,raw)
         c("seed",ui,seed);c("tap_tab",ui,"Actual.md");c("mode",ui,"live",shown);focus(ui,start,value)
-        cross=select(ui,start,value,len(value),0);fresh=c("stamp",p)
+        # W3b2c explicitly authorizes complete selected direct runs. The
+        # former whole-cell refusal now has a strict positive contract: all
+        # visible text and both proved marker pairs are removed, clipboard
+        # gets only the original visible selection, single canonical Undo/Redo.
+        whole=select(ui,start,value,len(value),0)
+        empty=expect(raw,authored,"")
+        key(ui,"x",cmd=True);t("cell",ui,start,1,0,"");t("selected",ui,start,1,0,[0,0]);save(ui,p,empty)
+        complete_copy=c("clipboard_sink",ui,whole_sink,value)
+        assert complete_copy=="target:"+value+EOL
+        c("tap_tab",ui,"Actual.md");c("mode",ui,"live",shown);t("cell",ui,start,1,0,"")
+        key(ui,"z",cmd=True);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,whole);save(ui,p,raw)
+        key(ui,"z",cmd=True,shift=True);t("cell",ui,start,1,0,"");save(ui,p,empty)
+        key(ui,"z",cmd=True);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,whole);save(ui,p,raw)
+        # Preserve genuine protected-crossing refusal: only tails/heads of
+        # the bold and link are selected, no whole marker pair is authorized.
+        c("seed",ui,seed);c("tap_tab",ui,"Actual.md");c("mode",ui,"live",shown);focus(ui,start,value)
+        cross=select(ui,start,value,6,2);fresh=c("stamp",p)
         key(ui,"x",cmd=True);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,cross);c("no_write",p,raw,fresh)
         c("consume_seed",ui,seed);c("exact",seed,"KEEP")
         c("tap_tab",ui,"Actual.md");c("mode",ui,"live",shown);focus(ui,start,value)
         sel=select(ui,start,value,3,1);evt(ui,type="paste",text="unsafe|pipe")
         actual(ui,"live-pending-cell");c("no_write",p,raw,fresh);screen(ui,run,"actual-paste-refusal")
         ui.tap("live-cell-discard");t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,sel);clean(ui);c("no_write",p,raw,fresh)
-        return dict(visible_clipboard=copied,exact_partial_style_cut=True,protected_cut_clipboard_preserved=True,unsafe_paste_recovery_discard=True)
+        return dict(visible_clipboard=copied,exact_partial_style_cut=True,whole_rich_cell_cut_and_undo_redo=True,whole_visible_only_clipboard=complete_copy,protected_cut_clipboard_preserved=True,unsafe_paste_recovery_discard=True)
 def ime(binary,run,external=None):
     authored="**前缀中文**";value="前缀中文";raw,shown,start=fixture(authored);newer=expect(raw,"前缀中文","新版磁盘")
     with c("host",binary,run,raw,shown,watching=bool(external),autosave=bool(external),duration=240)as(ui,p,st):

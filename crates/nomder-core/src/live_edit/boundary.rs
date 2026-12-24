@@ -10,6 +10,7 @@ mod indentation;
 mod joins;
 mod proof;
 mod table_commands;
+mod table_delete;
 mod table_structure;
 pub use table_commands::CellChange;
 pub use table_structure::TableActionChange;

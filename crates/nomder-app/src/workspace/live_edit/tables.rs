@@ -202,6 +202,31 @@ impl CellSurface {
         &mut self.field
     }
 }
+/// A native selected Delete is more specific than any resulting shorter
+/// string. Verify the actual prior directed selection, every unchanged
+/// visible prefix/suffix byte, and the precise collapsed resulting caret.
+/// Paste, typing, IME and programmatic replacement never call the explicit
+/// rich deletion planner; ordinary collapsed deletion keeps its old policy.
+fn exact_selected_delete(
+    original: &str,
+    prior: (usize, usize),
+    proposed: &str,
+    after: (usize, usize),
+) -> bool {
+    let (a, b) = (prior.0.min(prior.1), prior.0.max(prior.1));
+    if a == b || after != (a, a) {
+        return false;
+    }
+    match (original.get(..a), original.get(b..)) {
+        (Some(prefix), Some(suffix)) => {
+            proposed.len() == prefix.len() + suffix.len()
+                && proposed.get(..a) == Some(prefix)
+                && proposed.get(a..) == Some(suffix)
+        }
+        _ => false,
+    }
+}
+
 fn outside(view: &Projection, t: &TableObject, after: bool) -> (usize, usize) {
     let a = t.anchor;
     let next = if view.visible[a..].starts_with("\r\n") {
@@ -586,7 +611,10 @@ impl State {
         let Some(mut c)=l.cell.take()else{d.live=Some(l);return;};
         let started=std::time::Instant::now();
         let mut before=c.stamp(&l,d.editor());before.local=c.before;
+        let selected_delete = tx.input_cause() == Some(rune::InputCause::Delete)
+            && c.before.0 != c.before.1;
         let operation=match tx.input_cause(){
+            Some(rune::InputCause::Delete) if selected_delete => Operation::Delete,
             Some(rune::InputCause::ImeCommit)=>Operation::ImeCommit,
             Some(rune::InputCause::Paste)=>Operation::Paste,
             _=>Operation::Input,
@@ -600,7 +628,19 @@ impl State {
             else if d.disk_changed&&!local_conflict{Outcome::ExternalConflict}else{Outcome::Guarded};
         if l.current(d.editor())&&!c.lens.is_verbatim()&&!c.field.is_composing()
             &&!c.field.has_extra_carets()&&l.pending_cell.is_none()&&(!d.disk_changed||local_conflict){
-            match l.view.plan_cell(&d.editor().text,&c.lens,c.before,&c.field.text,(c.field.anchor,c.field.focus)){
+            let local_after = (c.field.anchor, c.field.focus);
+            let plan = if selected_delete {
+                if exact_selected_delete(c.lens.visible(), c.before, &c.field.text, local_after) {
+                    l.view.plan_cell_delete(&d.editor().text, &c.lens, c.before)
+                } else {
+                    // An unproved native delete event is not authority to
+                    // remove markers or to reinterpret this as replacement.
+                    Err(Refusal::Structural)
+                }
+            } else {
+                l.view.plan_cell(&d.editor().text, &c.lens, c.before, &c.field.text, local_after)
+            };
+            match plan {
                 Ok(Some(ch))=>{applied=l.apply_cell_source(d.editor_mut(),&mut c,ch);outcome=if applied{Outcome::Accepted}else{Outcome::Stale};}
                 Ok(None)=>{
                     c.finish();
@@ -619,6 +659,11 @@ impl State {
             else{c.diag_rate.flush();diag::transaction(operation,outcome,before,after,started,1,d.disk_changed);}
             l.cell=Some(c);d.live=Some(l);self.status.clear();
             self.finish_live_source_commit(target.outer.doc,local_conflict,tx);
+            if operation == Operation::Delete {
+                // A complete selected deletion may remove all wrapped text;
+                // expose the new row and neighboring hit geometry together.
+                tx.instant();
+            }
         }else{
             let attempted=c.field.text.clone();
             Self::cell_refuse(&mut l,&mut c,attempted);
@@ -705,8 +750,11 @@ impl State {
         let sel = (c.field.anchor, c.field.focus);
         let (a, b) = c.field.range();
         if c.lens.is_verbatim() || !l.current(d.editor())
-            || l.pending_cell.is_some()
-            || c.field.is_composing()
+            || l.pending_cell.is_some() || l.pending.is_some()
+            || c.field.is_composing() || c.field.has_extra_carets()
+            || c.field_revision != c.field.content_revision()
+            || c.field.text != c.lens.visible()
+            || l.canonical_selection != (d.editor().anchor, d.editor().focus)
             || d.disk_changed
             || a == b
         {
@@ -716,9 +764,9 @@ impl State {
             return None;
         }
         let copied = c.field.selected().to_owned();
-        let mut want = c.field.text.clone();
-        want.replace_range(a..b, "");
-        let (accepted,outcome)=match l.view.plan_cell(&d.editor().text,&c.lens,sel,&want,(a,a)){
+        // Explicit Cut has the same source proof as selected Delete. The
+        // clipboard changes only after the one canonical source transaction.
+        let (accepted,outcome)=match l.view.plan_cell_delete(&d.editor().text, &c.lens, sel) {
             Ok(Some(ch))=>{let ok=l.apply_cell_source(d.editor_mut(),&mut c,ch);(ok,if ok{Outcome::Accepted}else{Outcome::Stale})},
             Ok(None)=>(false,Outcome::Noop),Err(reason)=>(false,reason.into()),
         };
@@ -728,6 +776,7 @@ impl State {
         if accepted {
             self.status.clear();
             self.note_source_change(target.outer.doc, tx);
+            tx.instant();
             tx.copy(copied);
         } else {
             self.status =
@@ -908,3 +957,6 @@ mod structure_proof_tests;
 
 #[cfg(all(test,feature="table-structure-edit"))]
 mod rich_proof_tests;
+
+#[cfg(all(test, feature = "table-structure-edit"))]
+mod delete_proof_tests;

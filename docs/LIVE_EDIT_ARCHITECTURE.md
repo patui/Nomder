@@ -203,3 +203,49 @@ IME/clipboard/structure/history and save guards use only closed codes,
 booleans and numeric metadata. Frequent accepted typing is aggregated and
 flushed when its active owner retires. No document content, path, URL,
 clipboard/IME text or network upload is recorded by these events.
+
+### W3b2c: explicit selected rich-run Delete/Cut
+
+Deletion of a completely selected certified rich run is a distinct source
+transaction, not a side effect of a shorter proposed native field string.
+The Rune Delete input cause must correspond to an exact noncollapsed prior
+directed selection, actual prefix/suffix deletion, and the resulting caret;
+Cut uses the same explicit planner. Ordinary replacement, typing, paste,
+composition and collapsed deletion never receive this additional authority.
+
+Every removed source byte must be either a directly selected visible byte or
+part of the exact certified opener/closer pair of a fully selected, nonempty
+mark. A full link label permits removal of the exact hidden destination/title
+because the entire link is selected; partial label selection preserves those
+bytes. Nested complete pairs may be deleted together, or an inner complete
+pair alone may disappear while the enclosing style survives. Multiple complete
+runs and selected plain text may be removed by one operation. Any partially
+selected surviving marker must retain its exact spelling, translated source
+ranges, and parser identity. No other marker, source trivia, pipe, line ending,
+cell, row, table, code block or adjacent structural object may change. A
+candidate that changes parsing when separated tokens become adjacent is
+refused, not normalized or reserialized. Unsupported transformed syntax
+(entities, escaped pipe, padded code, references, media and unproved tokens)
+still falls back to exact source; typed/paste/IME replacement remains subject
+to the previous ordinary protection, and collapsed deletion is not implicitly
+promoted to complete rich-run removal.
+
+The ordered empty splices produce one full-document reparse and existing
+CellChange transaction; all unchanged certificates and displayed prefix/suffix
+are independently verified. The canonical source Undo selection is the
+original directed visible selection, not an expanded hidden syntax range.
+The resulting native caret must roundtrip through the new exact cell lens,
+including empty-cell trivia. Only after the same canonical transaction is
+accepted does Cut place the original selected visible plaintext into the
+clipboard. Refused Cut leaves its previous contents intact; refused native
+input uses existing protected attempted-text recovery. Source/IME revision,
+conflict, pending, history, and save rules remain unchanged. Typed selected
+Delete diagnostic events use bounded closed metadata, never document content.
+
+Real acceptance: tests/verify-live-rich-delete.py against the unchanged prior
+master and new exact release (actual native Delete/Backspace/Cut, directed
+selection, source and clipboard bytes, one Undo/Redo, true dark/wrapped
+layout and physical object identity). Retain W3b2b rich/first-click and prior
+regular/structure regression gates, including the newly authorized full-cell
+rich Cut while still requiring refusal of partial unsafe selection. Linux
+software Vulkan evidence is not Windows/system IME or physical GPU acceptance.
