@@ -1,0 +1,170 @@
+{
+  "status": "design_only_not_executed",
+  "cases": [
+    {
+      "id": "A01",
+      "stage": "W2a",
+      "title": "Unordered item: CJK directional selection",
+      "bom": true,
+      "source": "+ Before\r\n+ 中文样例\r\n\r\nAfter\r\n",
+      "expected_source": "+ Before\r\n+ 测试样例\r\n\r\nAfter\r\n",
+      "steps": "Open Live; click after 文, Shift+Left twice to before 中 (body UTF-8 anchor 6, focus 0). Paste 测试, save.",
+      "additional_assertions": "Repeat forward 0→6; same bytes. Caret after 试 = body byte 6. One Undo restores original reverse selection and exact bytes; redo restores edit. Markers/EOL untouched.",
+      "sha256": {
+        "before.md": "7b7ce319e0bc70d7dfff78064963667ad82d70ad8c98a58df1981c0dc6b17cc0",
+        "expected.md": "3535f1fa9dc6623399898e427cb84ee8a4408c2c2eed26c1dda8564b9fca14d7"
+      },
+      "executed": false
+    },
+    {
+      "id": "A02",
+      "stage": "W2a",
+      "title": "Unordered Enter split",
+      "bom": true,
+      "source": "* Alpha中文Beta\r\n* Tail\r\n",
+      "expected_source": "* Alpha中文\r\n* Beta\r\n* Tail\r\n",
+      "steps": "Place caret after Alpha中文 (body byte 11), Enter once; save.",
+      "additional_assertions": "New item caret before Beta, body byte 0. Existing source list_enter planner matching policy; not native W2 proof.",
+      "sha256": {
+        "before.md": "ef7824a91bdfad7cd261e0ecf6170335487ddc3a704dfb7d1910c8748c4780d8",
+        "expected.md": "a8674fbcfd8b7467ce95363e653e76230ac4066ddca1580be4730510dcc9171a"
+      },
+      "executed": false
+    },
+    {
+      "id": "A03",
+      "stage": "W2a",
+      "title": "Ordered marker width and delimiter",
+      "bom": true,
+      "source": "009) First\r\n010) 中文",
+      "expected_source": "009) First\r\n010) 中文\r\n011) ",
+      "steps": "Caret after 中文 (body byte 6), Enter once; save.",
+      "additional_assertions": "Next ordinal increments with width and closing parenthesis preserved, earlier numbering untouched. New editable empty body; Undo removes inserted EOL/marker.",
+      "sha256": {
+        "before.md": "d04261dfc3aa9bcbc8dc31babbe315242812359a2b82a623283dc052a50b2399",
+        "expected.md": "3f2e1da1f149aef7e12cfa27a4fc5d8a32702cba4e154f8e6c5f1253e7748bfd"
+      },
+      "executed": false
+    },
+    {
+      "id": "A04",
+      "stage": "W2a",
+      "title": "Real task checkbox toggling",
+      "bom": false,
+      "source": "- [X] 已完成\n+ [ ] 待处理\n\nTail\n",
+      "expected_source": "- [X] 已完成\n+ [x] 待处理\n\nTail\n",
+      "steps": "Tap rendered checkbox for second item (not body); save.",
+      "additional_assertions": "One state byte changes. First uppercase X untouched. Click body does not toggle. Verify actual checkbox hit target and keyboard activation if supported. Undo restores unchecked.",
+      "sha256": {
+        "before.md": "0ef0bee0df8cc2f9eaa0d24dba5302611adb4609b894b41ff63cc87bc42fc6a5",
+        "expected.md": "84eb51d6479b6063e093ab178d25ed1ec1789cddb93bb28b06f573f3386607b3"
+      },
+      "executed": false
+    },
+    {
+      "id": "A05",
+      "stage": "W2a",
+      "title": "Nested checked task continuation",
+      "bom": true,
+      "source": "- Parent\r\n  - [X] Child",
+      "expected_source": "- Parent\r\n  - [X] Child\r\n  - [ ] ",
+      "steps": "Caret after Child, Enter; save.",
+      "additional_assertions": "Indent preserved and new task unchecked; parent untouched. Empty-item follow-up A06 uses existing source policy, not silent outdent.",
+      "sha256": {
+        "before.md": "307816419ff4c8264adc9e26a4c558e22854cf933a4e162244a9249ebbe24ebb",
+        "expected.md": "057c9a0822bc087cf9eb356703c519529774e2cf4376b88e80515e513fcbd4fb"
+      },
+      "executed": false
+    },
+    {
+      "id": "A06",
+      "stage": "W2a",
+      "title": "Existing empty nested item exit",
+      "bom": true,
+      "source": "- Parent\r\n  - Leaf\r\n  - ",
+      "expected_source": "- Parent\r\n  - Leaf\r\n",
+      "steps": "Caret on empty third body, Enter; save.",
+      "additional_assertions": "Existing planner removes empty item marker/indent, preserves preceding CRLF. Undo restores exact empty original.",
+      "sha256": {
+        "before.md": "06244b1851d3eb789452856281abfce1d1946421ef440584089f654610138b5b",
+        "expected.md": "e73d888a349e25d33828da38663e3ad7adecb103d4186a339f1a4dc864215dbe"
+      },
+      "executed": false
+    },
+    {
+      "id": "A07",
+      "stage": "W2a",
+      "title": "Quote body plain text edit",
+      "bom": true,
+      "source": "> Before\r\n> 中文\r\n\r\nTail\r\n",
+      "expected_source": "> Before\r\n> 中好文\r\n\r\nTail\r\n",
+      "steps": "Click between 中 and 文, second-body byte 3; IME commit 好, save.",
+      "additional_assertions": "Quote adornment present; both prefixes unchanged, Copy of body excludes prefix. Undo/redo exact.",
+      "sha256": {
+        "before.md": "7a4d6afa765005198a005c68ac4cf398ce1e124251344537cae206fd5510c877",
+        "expected.md": "471e9675c3282fb32cc948aecf35cec5ec87e82877486acead444f1c50eddf74"
+      },
+      "executed": false
+    },
+    {
+      "id": "A08",
+      "stage": "W2a",
+      "title": "Inline link label edit",
+      "bom": true,
+      "source": "Before [中文](./docs/a.md \"Title\") after\r\n\r\nTail",
+      "expected_source": "Before [中字文](./docs/a.md \"Title\") after\r\n\r\nTail",
+      "steps": "Click between 中 and 文 in displayed label; preedit 字, cancel; repeat and commit 字; save.",
+      "additional_assertions": "Only label increases; destination/title/brackets unchanged. No link navigation/network from editing click. Cancel leaves bytes/mtime/history unchanged; Undo/redo exact.",
+      "sha256": {
+        "before.md": "f3c16a3855b394b46da0e4c4535dcebadde7f10b2857c5cfec330845c8a34cc3",
+        "expected.md": "9dcce3fc27df9b8968047642bf36a861aafdffcf6c1bfe164360428c4d7e6a9b"
+      },
+      "executed": false
+    },
+    {
+      "id": "A09",
+      "stage": "W2a",
+      "title": "Mixed supported and explicit raw blocks",
+      "bom": true,
+      "source": "- 原文\r\n\r\n```md\r\n- [x] literal\r\n> [link](./a.md)\r\n```\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
+      "expected_source": "- 原生文\r\n\r\n```md\r\n- [x] literal\r\n> [link](./a.md)\r\n```\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
+      "steps": "In first rendered item between 原 and 文 type 生, save.",
+      "additional_assertions": "Every byte after first body unchanged. Fence/HTML/escaped text visible as raw; no fake checkbox/link action in fenced literal. No parser context leak.",
+      "sha256": {
+        "before.md": "1bb637fc191a4f18ce0c98659eaf45a0e97e331a3c22da328379f9b7cef25dbf",
+        "expected.md": "d14af6ff6c1c1b8bc3eb6608807a685eac42eff508fd00844c596ba92f2eabd3"
+      },
+      "executed": false
+    },
+    {
+      "id": "A10",
+      "stage": "W2a",
+      "title": "Thematic rule existing toolbar command",
+      "bom": true,
+      "source": "First\r\n\r\nLast\r\n",
+      "expected_source": "First\r\n\r\n---\r\n\r\nLast\r\n",
+      "steps": "Caret on intervening blank line; click horizontal rule action; save.",
+      "additional_assertions": "Actual rendered rule, not editable hyphen glyphs. Undo exact; invalid rule insertion in fence remains blocked.",
+      "sha256": {
+        "before.md": "41b541a29d7834edbb8a78cd7563cad462673439572c2ce7f077106abb4b6233",
+        "expected.md": "e31c6707ac046706d699db0463182c55fcd71c7dd235b9a57ce9bb65afde5b83"
+      },
+      "executed": false
+    },
+    {
+      "id": "A11",
+      "stage": "W2a",
+      "title": "IME at task body start",
+      "bom": true,
+      "source": "- [x] 中文\r\n",
+      "expected_source": "- [x] 新中文\r\n",
+      "steps": "Click body start before 中; preedit 新 then cancel; then preedit 新 and commit; save.",
+      "additional_assertions": "Preedit and cancellation never write or history. Prefix and x unchanged. Undo once removes 新. Repeat independently at body end, expecting - [x] 中文新 plus CRLF.",
+      "sha256": {
+        "before.md": "e083951335a96f1d43bf7700d5ef8ed8b6c634cd429d820ce1618e9438931405",
+        "expected.md": "2a318f6bea6b6004fa1c43a4627a702eab18df8b93e681c18e56cce4406a9f74"
+      },
+      "executed": false
+    }
+  ]
+}

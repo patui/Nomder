@@ -236,3 +236,63 @@ fn cut_copies_visible_bytes_only_after_the_source_edit_has_succeeded() {
     assert_eq!(d.live.as_ref().unwrap().field.selected(), "one and two");
     assert_eq!(board.content().unwrap().text(), "unchanged sentinel");
 }
+#[test]
+fn structural_checkbox_changes_one_byte_without_moving_the_canonical_selection() {
+    let f = Fixture::new();
+    let raw = "Plain\n\n- [X] First\n- [ ] Second\n";
+    let p = f.file("Tasks.md", raw);
+    let mut rt = runtime(std::slice::from_ref(&p));
+    rt.click("mode-live");
+    settle(&mut rt);
+    let id =
+        crate::workspace::live_edit::InputTarget::bind(rt.state.active_doc().unwrap()).unwrap();
+    rt.update(|s, tx| {
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().set_selection(5, 1);
+        d.sync_live();
+        s.apply_live_task(id, 0, tx); // ordinary row; don't address item index 0.
+        assert_eq!(s.active_doc().unwrap().editor().text, raw);
+        s.apply_live_task(id, 3, tx);
+    });
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "Plain\n\n- [X] First\n- [x] Second\n");
+    assert_eq!((d.editor().anchor, d.editor().focus), (5, 1));
+    assert_eq!(
+        d.live.as_ref().unwrap().field.text,
+        "Plain\n\nFirst\nSecond\n"
+    );
+    assert!(!d.live.as_ref().unwrap().field.has_history());
+    rt.update(|s, _| {
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().undo();
+        d.sync_live();
+    });
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, raw);
+    assert_eq!(std::fs::read(&p).unwrap(), raw.as_bytes());
+}
+#[test]
+fn list_enter_reuses_native_field_but_retires_old_input_callbacks() {
+    let f = Fixture::new();
+    let p = f.file("List.md", "+ Alpha\n+ Tail");
+    let mut rt = runtime(std::slice::from_ref(&p));
+    rt.click("mode-live");
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    let target = crate::workspace::live_edit::InputTarget::bind(d).unwrap();
+    let model = d.live.as_ref().unwrap().field.model_id();
+    rt.update(|s, _| {
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().set_selection(4, 4);
+        d.sync_live();
+    });
+    key(&mut rt, Key::Enter);
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "+ Al\n+ pha\n+ Tail");
+    assert_eq!(d.live.as_ref().unwrap().field.text, "Al\npha\nTail");
+    assert_eq!(model, d.live.as_ref().unwrap().field.model_id());
+    rt.update(|s, _| {
+        assert!(s.live_input(target).is_none());
+    });
+    assert_eq!(std::fs::read(&p).unwrap(), b"+ Alpha\n+ Tail");
+}

@@ -13,6 +13,10 @@ pub(crate) struct InputTarget {
     epoch: u64,
 }
 impl InputTarget {
+    pub(crate) fn epoch(self) -> u64 {
+        self.epoch
+    }
+
     pub(crate) fn bind(d: &Document) -> Option<Self> {
         Some(Self {
             doc: d.id,
@@ -29,7 +33,30 @@ impl InputTarget {
     }
 }
 
+/// Structural controls preserve the real source selection; normal text edits move it
+/// to the mapped visible caret. Both share the exact same canonical undo transaction.
+enum SelectionAfter {
+    Caret(usize),
+    Preserve,
+}
+
+/// Captured by the watcher only when a different disk snapshot arrives while this
+/// native field is already composing. It is never a capability to write the file.
+/// The eventual Rune IME-commit event must still refer to this exact retained lens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ConflictIme {
+    doc: u64,
+    source_model: u64,
+    source_revision: u64,
+    field_model: u64,
+    field_revision: u64,
+    epoch: u64,
+    selection: (usize, usize),
+}
+
 pub(crate) struct Surface {
+    conflict_ime: Option<ConflictIme>,
+    pub(crate) rows: crate::ui::live_rows::RowState,
     pub(crate) field: TextEdit,
     pub(crate) view: Projection,
     pub(crate) pending: Option<String>,
@@ -51,6 +78,8 @@ impl Surface {
         );
         field.set_selection(before.0, before.1);
         Some(Self {
+            conflict_ime: None,
+            rows: Default::default(),
             field_revision: field.content_revision(),
             field,
             view,
@@ -65,12 +94,25 @@ impl Surface {
     pub(crate) fn current(&self, source: &TextEdit) -> bool {
         (self.source_model, self.source_revision) == (source.model_id(), source.content_revision())
     }
+    fn ime_origin(&self, doc: u64) -> ConflictIme {
+        ConflictIme {
+            doc,
+            source_model: self.source_model,
+            source_revision: self.source_revision,
+            field_model: self.field.model_id(),
+            field_revision: self.field_revision,
+            epoch: self.input_epoch,
+            selection: self.before,
+        }
+    }
+
     fn plan_input(
         &self,
         d: &Document,
         before: (usize, usize),
         proposed: &str,
         focus: usize,
+        pinned_local_commit: bool,
     ) -> Option<Change> {
         let source = d.editor();
         if !self.current(source)
@@ -80,7 +122,7 @@ impl Surface {
             || source.has_display_transforms()
             || source.is_composing()
             || source.has_extra_carets()
-            || d.disk_changed
+            || (d.disk_changed && !pinned_local_commit)
             || self.field.has_extra_carets()
             || self.pending.is_some()
         {
@@ -94,7 +136,7 @@ impl Surface {
         &mut self,
         source: &mut TextEdit,
         change: Change,
-        visible_focus: usize,
+        after: SelectionAfter,
     ) -> bool {
         let range = change.source;
         let replacement = change.replacement;
@@ -106,11 +148,17 @@ impl Surface {
         {
             return false;
         }
-        let new_caret = change
-            .next
-            .caret(visible_focus)
-            .unwrap_or(range.start + replacement.len());
         let prior = (source.anchor, source.focus);
+        let next_selection = match after {
+            SelectionAfter::Caret(visible_focus) => {
+                let caret = change
+                    .next
+                    .caret(visible_focus)
+                    .unwrap_or(range.start + replacement.len());
+                (caret, caret)
+            }
+            SelectionAfter::Preserve => prior,
+        };
         let applied = source.undo_group(|s| {
             s.set_selection(range.start, range.end);
             if s.range() != (range.start, range.end) {
@@ -118,7 +166,7 @@ impl Surface {
                 return false;
             }
             s.insert(&replacement);
-            s.set_selection(new_caret, new_caret);
+            s.set_selection(next_selection.0, next_selection.1);
             true
         });
         if applied {
@@ -129,6 +177,7 @@ impl Surface {
         applied
     }
     fn finish_field(&mut self) {
+        self.conflict_ime = None;
         self.before = (self.field.anchor, self.field.focus);
         self.field_revision = self.field.content_revision();
         self.field.clear_history();
@@ -145,6 +194,25 @@ impl Surface {
 }
 
 impl Document {
+    /// The canonical editor remains frozen at the local baseline during preedit.
+    /// Capture the current target before publishing the disk-conflict notification.
+    pub(super) fn pin_live_composition_before_disk_change(&mut self) {
+        let pin = self
+            .live
+            .as_ref()
+            .filter(|l| {
+                self.mode == Mode::Live
+                    && l.current(self.editor())
+                    && l.pending.is_none()
+                    && l.field.is_composing()
+                    && l.field.content_revision() == l.field_revision
+            })
+            .map(|l| l.ime_origin(self.id));
+        if let Some(l) = self.live.as_mut() {
+            l.conflict_ime = pin;
+        }
+    }
+
     pub(crate) fn supports_live(&self) -> bool {
         self.large.is_none() && self.resident() && self.editor().text.len() <= MAX_SOURCE_BYTES
     }
@@ -198,6 +266,37 @@ impl Document {
             }
             return false;
         }
+        // Canonical commands such as list Enter/Undo can change the projection
+        // while the same source model is still mounted. Reuse the native lens
+        // (scroll/focus) but retire every callback ticket for the old revision.
+        // Never overwrite composing, tentative or explicitly unapplied input.
+        let reuse = self.live.as_ref().is_some_and(|l| {
+            l.source_model == source.model_id()
+                && l.pending.is_none()
+                && !l.field.is_composing()
+                && l.field.content_revision() == l.field_revision
+        });
+        if reuse
+            && let Some(view) = self
+                .live
+                .as_ref()
+                .and_then(|l| l.view.reproject(&source.text).ok())
+        {
+            let selection = (source.anchor, source.focus);
+            let revision = source.content_revision();
+            let visible = (view.to_display(selection.0), view.to_display(selection.1));
+            let l = self.live.as_mut().expect("reusable native surface");
+            l.input_epoch = l.input_epoch.wrapping_add(1);
+            if l.field.text != view.visible {
+                l.field.replace_text(&view.visible);
+            }
+            l.field.set_selection(visible.0, visible.1);
+            l.canonical_selection = selection;
+            l.source_revision = revision;
+            l.view = view;
+            l.finish_field();
+            return true;
+        }
         let mut next = Surface::new(source);
         // No stale IME composition may be synthesized into a newly loaded
         // document. Preserve the visible attempt for explicit recovery instead.
@@ -223,6 +322,70 @@ impl Document {
 }
 
 impl State {
+    /// Lossless presentation fallback: no source transaction, save, or history
+    /// step. The selection stays at the original canonical byte endpoints.
+    pub(crate) fn fallback_live_rows(&mut self, target: InputTarget) {
+        let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
+            return;
+        };
+        let Some(l) = d.live.as_ref() else { return };
+        if !l.current(d.editor())
+            || l.pending.is_some()
+            || l.field.is_composing()
+            || l.field.content_revision() != l.field_revision
+            || l.view.lines.is_empty()
+        {
+            return;
+        }
+        let Ok(view) = Projection::with_verbatim_rows(&d.editor().text) else {
+            return;
+        };
+        let canon = (d.editor().anchor, d.editor().focus);
+        let visible = (view.to_display(canon.0), view.to_display(canon.1));
+        let l = d.live.as_mut().expect("validated native field");
+        l.input_epoch = l.input_epoch.wrapping_add(1);
+        l.field.replace_text(&view.visible);
+        l.field.set_selection(visible.0, visible.1);
+        l.view = view;
+        l.canonical_selection = canon;
+        l.finish_field();
+        self.status = "This layout displays structured blocks as original Markdown.".into();
+    }
+    /// Called only by a geometry-certified semantic checkbox, not by body clicks.
+    pub(crate) fn apply_live_task(&mut self, target: InputTarget, row: usize, tx: &mut Tx) {
+        let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
+            return;
+        };
+        let Some(l) = d.live.as_ref() else { return };
+        let source = d.editor();
+        if !d.editable()
+            || d.disk_changed
+            || !l.current(source)
+            || l.pending.is_some()
+            || l.field.is_composing()
+            || l.field_revision != l.field.content_revision()
+            || source.is_secure()
+            || source.is_rich()
+            || source.is_single_line()
+            || source.is_composing()
+            || source.has_extra_carets()
+            || source.has_display_transforms()
+        {
+            return;
+        }
+        let Ok(change) = l.view.toggle_task(&source.text, row) else {
+            return;
+        };
+        let mut l = d.live.take().expect("validated task surface");
+        let accepted = l.apply_source(d.editor_mut(), change, SelectionAfter::Preserve);
+        if accepted {
+            l.finish_field();
+        }
+        d.live = Some(l);
+        if accepted {
+            self.note_source_change(target.doc, tx);
+        }
+    }
     pub(crate) fn live_input(&mut self, target: InputTarget) -> Option<&mut TextEdit> {
         let d = self.active_doc_mut().filter(|d| target.matches(d))?;
         if !d.live.as_ref().is_some_and(|s| s.current(d.editor())) {
@@ -281,8 +444,8 @@ impl State {
         let mut proposed = l.field.text.clone();
         proposed.replace_range(a..b, "");
         let accepted = l
-            .plan_input(d, sel, &proposed, a)
-            .is_some_and(|change| l.apply_source(d.editor_mut(), change, a));
+            .plan_input(d, sel, &proposed, a, false)
+            .is_some_and(|change| l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(a)));
         if accepted {
             l.field.insert("");
             l.finish_field();
@@ -329,21 +492,56 @@ impl State {
         false
     }
     pub(crate) fn live_changed(&mut self, target: InputTarget, tx: &mut Tx) {
+        let can_recover = self.autosave && self.drafts.is_some();
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
             return;
         };
         let Some(mut l) = d.live.take() else { return };
         if l.field.text == l.view.visible {
+            l.conflict_ime = None;
             l.field_revision = l.field.content_revision();
             l.field.clear_history();
             d.live = Some(l);
             return;
         }
-        let change = l.plan_input(d, l.before, &l.field.text, l.field.focus);
-        if change.is_some_and(|change| l.apply_source(d.editor_mut(), change, l.field.focus)) {
+        let pin = l.conflict_ime.take();
+        let same_origin_ime = d.disk_changed
+            && tx.input_cause() == Some(rune::InputCause::ImeCommit)
+            && pin == Some(l.ime_origin(d.id));
+        let local_conflict_commit = same_origin_ime && can_recover;
+        let change = l.plan_input(
+            d,
+            l.before,
+            &l.field.text,
+            l.field.focus,
+            local_conflict_commit,
+        );
+        if change.is_some_and(|change| {
+            l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(l.field.focus))
+        }) {
             l.finish_field();
             d.live = Some(l);
             self.note_source_change(target.doc, tx);
+            if local_conflict_commit {
+                // Use journal persistence directly; this path has no source-file
+                // writer. The already-scheduled recovery retry remains on error.
+                if let Some(i) = self
+                    .active_index()
+                    .filter(|&i| self.docs[i].id == target.doc && self.docs[i].has_disk_conflict())
+                {
+                    match self.checkpoint(i) {
+                        Ok(()) => {
+                            self.docs[i].autosave_due = None;
+                            self.docs[i].autosave_note = Some("Local input kept in a recovery draft. The file on disk was not changed.".into());
+                        }
+                        Err(error) => {
+                            self.status = format!(
+                                "Your input is still open, but its recovery draft could not be stored: {error}. The file on disk was not changed."
+                            );
+                        }
+                    }
+                }
+            }
             return;
         }
         // Do not repair an unsafe mutation after changing the canonical source.
@@ -356,7 +554,11 @@ impl State {
             l.pending = Some(proposed);
             d.live = Some(l);
         }
-        self.status = "Live Edit kept the original Markdown. Review the unapplied edit.".into();
+        self.status = if same_origin_ime && !can_recover {
+            "Local recovery is unavailable. Your input was not applied. Copy the attempted version before discarding it."
+        } else {
+            "Live Edit kept the original Markdown. Review the unapplied edit."
+        }.into();
     }
     pub(crate) fn live_key(&mut self, target: InputTarget, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let redo = match ev.edit_command() {

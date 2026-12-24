@@ -1,0 +1,244 @@
+//! Decorative native elements never become editor, clipboard, or persistence bytes.
+use super::activation::try_task;
+use super::geometry::{on_layout, queue_read};
+use super::*;
+fn unavailable(s: &State, k: &Kit) -> El {
+    row()
+        .w_full()
+        .min_h(24.)
+        .px(PAD)
+        .gap(8.)
+        .items_center()
+        .child(
+            text("Native structure layout unavailable; use Source for exact editing.")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        )
+        .child(crate::ui::controls::button(
+            "live-rows-source",
+            "Open in Source",
+            s.dark,
+            |s, tx| {
+                s.set_mode(crate::workspace::Mode::Editor, tx);
+            },
+        ))
+}
+
+/// Adds layout-only structural row chrome around the already-configured lone native display input.
+/// The caller keeps all input, selection, IME, copy and source transaction callbacks.
+pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: El) -> El {
+    let Some(d) = active(s, target) else {
+        return field;
+    };
+    let Some(l) = d.live.as_ref() else {
+        return field;
+    };
+    let lines = &l.view.lines;
+    let ticket = Ticket::read(s, target, size);
+    let can_layout = eligible(lines, &l.view.visible, size, l.rows.width);
+    // The body remains the coordinate origin for certified pinned controls.
+    // A padded field wrapper supplies the document margins, including the
+    // native quote rail; per-row layout supplies *only* structural indentation.
+    let n = l.view.visible.bytes().filter(|&b| b == b'\n').count() + 1;
+    let mut layouts = vec![
+        LineLayout {
+            first_line_x: 0.,
+            wrap_x: 0.,
+            nowrap: false
+        };
+        n
+    ];
+    if can_layout {
+        for line in lines {
+            let x = indent(line, size) - PAD;
+            layouts[line.row] = LineLayout {
+                first_line_x: x,
+                wrap_x: x,
+                nowrap: false,
+            };
+        }
+    }
+    let marks = match ticket.as_ref().filter(|_| can_layout) {
+        Some(t) => lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                TextHighlight::caret(line.body_start, Color::TRANSPARENT)
+                    .caret_width(1.)
+                    .downstream()
+                    .key(t.key(i))
+            })
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
+    // Native full-visual-line rail. Quoted text is independently indented by
+    // LineLayout; contiguous physical quote spans are combined, no fake glyphs.
+    let mut quote_fills = Vec::<std::ops::Range<usize>>::new();
+    if can_layout {
+        for line in lines
+            .iter()
+            .filter(|line| matches!(line.kind, LineKind::Quote))
+        {
+            if line.body_end <= line.body_start {
+                continue;
+            }
+            if let Some(last) = quote_fills.last_mut() {
+                let gap = l.view.visible.get(last.end..line.body_start).unwrap_or("");
+                if matches!(gap, "\n" | "\r\n") {
+                    last.end = line.body_end;
+                    continue;
+                }
+            }
+            quote_fills.push(line.body_start..line.body_end);
+        }
+    }
+    let fills = quote_fills
+        .into_iter()
+        .map(|r| LineFill::new(r.start, r.end).left_bar(2., k.c.text_muted.alpha(0.7)))
+        .collect::<Vec<_>>();
+    let field = field
+        .w_full()
+        .line_layouts(layouts)
+        .text_highlights(marks)
+        .line_fills(fills);
+    let mut body = col()
+        .key(format!("live-{}-{}", d.id, l.field.model_id()))
+        .w_full()
+        .child(col().w_full().px(PAD).py(12.).child(field));
+    if let Some(t) = ticket.as_ref().filter(|_| can_layout && !lines.is_empty()) {
+        let captured = t.clone();
+        body = body.child(
+            el().key(format!("live-row-layout-probe-{:x}", t.digest()))
+                .size(0., 0.)
+                .on_mount(move |s: &mut State, tx| {
+                    queue_read(s, target, size, captured.clone(), tx);
+                }),
+        );
+    }
+    let ready = ticket.as_ref().filter(|_| can_layout).and_then(|t| {
+        l.rows
+            .ready
+            .as_ref()
+            .filter(|r| r.ticket == *t && r.target.matches(d) && r.rows.len() == lines.len())
+    });
+    if let Some(ready) = ready {
+        // A task indicator is an interactive selection target, not decorative
+        // workspace chrome. The generic weak border nearly vanishes on paper.
+        // Keep Kit's accessibility + hit/focus behavior, with document ink.
+        let mut task_kit = k.clone();
+        let original = k
+            .metrics
+            .checkbox
+            .unwrap_or_else(|| rune_kit::CheckboxColors::kit(k));
+        task_kit.metrics.checkbox = Some(rune_kit::CheckboxColors {
+            unchecked_border: Some(k.c.text_muted),
+            border: k.c.text_muted,
+            fill: k.c.text_muted,
+            mark: k.c.layer_01,
+            ..original
+        });
+        for (index, (line, placed)) in lines.iter().zip(&ready.rows).enumerate() {
+            let a = placed.anchor;
+            let cx = a[0] + a[2] * 0.5;
+            let cy = a[1] + a[3] * 0.5;
+            let slot = slot_width(line, size);
+            let x = cx - slot - GAP;
+            let h = (size * 1.35).max(20.);
+            let top = cy - h * 0.5;
+            let placed = *placed;
+            let marker = match &line.kind {
+                LineKind::Task { checked, .. } => {
+                    let label: String = l
+                        .view
+                        .visible
+                        .get(line.body_start..line.body_end)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect();
+                    let t = ready.ticket.clone();
+                    // The activation latch rejects duplicate events without disabling
+                    // and defocusing the mounted semantic control for a frame.
+                    let disabled = d.has_disk_conflict();
+                    let cb = Checkbox::new(*checked)
+                        .label(format!("Task: {label}"))
+                        .hide_label()
+                        .on_toggle_tx(move |s, tx| {
+                            try_task(s, target, size, t.clone(), index, placed, tx)
+                        })
+                        .build(&task_kit)
+                        .key(format!("live-task-{}", line.row))
+                        .preserve_focus_on_press(true)
+                        .disabled(disabled);
+                    el().key(format!("live-slot-task-{}", line.row))
+                        .pin(Some(x), Some(top), None, None)
+                        .size(slot, h)
+                        .center()
+                        .on_key(move |s: &mut State, ev, tx| s.live_key(target, ev, tx))
+                        .child(cb)
+                }
+                LineKind::Bullet => el()
+                    .pin(Some(x), Some(top), None, None)
+                    .size(slot, h)
+                    .center()
+                    .child(
+                        text("•")
+                            .key(format!("live-list-marker-{}", line.row))
+                            .font(TextStyle::new(size, 400.))
+                            .color(k.c.text_muted)
+                            .a11y_hidden(),
+                    ),
+                LineKind::Numbered { spelling } => el()
+                    .pin(Some(x), Some(top), None, None)
+                    .size(slot, h)
+                    .center()
+                    .child(
+                        text(spelling.clone())
+                            .key(format!("live-list-marker-{}", line.row))
+                            .font(TextStyle::new(size, 400.))
+                            .color(k.c.text_muted)
+                            .label(format!("Ordered item {spelling}")),
+                    ),
+                LineKind::Rule => {
+                    let x = cx.max(PAD);
+                    el().key(format!("live-rule-{}", line.row))
+                        .pin(Some(x), Some(cy - 0.5), None, None)
+                        .size((l.rows.width - x - PAD).max(0.), 1.)
+                        .fill(k.c.text_muted.alpha(0.6))
+                        .role("separator")
+                        .label("Horizontal rule")
+                }
+                LineKind::Quote if line.body_start == line.body_end => el()
+                    .key(format!("live-quote-{}", line.row))
+                    .pin(Some(PAD), Some(a[1]), None, None)
+                    .size(2., a[3])
+                    .fill(k.c.text_muted.alpha(0.7))
+                    .a11y_hidden(),
+                LineKind::Quote => continue,
+            };
+            body = body.child(marker);
+        }
+    }
+    let scroll = col()
+        .key(viewport_key(d.id, l.field.model_id()))
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .on_layout_tx(move |s, rect, tx| on_layout(s, target, rect, tx))
+        .child(body);
+    // Keep scroll/field identity stable even when a layout fails. A committed
+    // certificate failure falls back to literal raw source without writing it.
+    let staged = !lines.is_empty() && l.rows.width > 0. && !can_layout && ticket.is_some();
+    let mut shell = col().w_full().grow(1.).min_h(0.).child(scroll);
+    if staged {
+        shell = shell.child(unavailable(s, k)).child(
+            el().key("live-verbatim-row-fallback")
+                .size(0., 0.)
+                .on_mount(move |s: &mut State, _| s.fallback_live_rows(target)),
+        );
+    }
+    shell
+}

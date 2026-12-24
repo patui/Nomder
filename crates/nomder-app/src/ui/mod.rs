@@ -6,6 +6,7 @@ mod conflict;
 mod continuous;
 mod editor;
 mod live_edit;
+pub(crate) mod live_rows;
 mod files;
 mod formatting_toolbar;
 #[cfg(test)]
@@ -285,7 +286,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(s.status.as_str())
     } else if let Some(note) = d.and_then(|d| d.autosave_note.as_deref()) {
         Some(note)
-    } else if d.is_some_and(|d| d.disk_changed && !d.dirty()) {
+    } else if d.is_some_and(|d| d.disk_changed && !d.dirty() && !d.live_guarded()) {
         Some("Could not reload this file. The last loaded copy is still shown.")
     } else {
         None

@@ -1,12 +1,12 @@
-//! Native W1 viewport. This is the only editable view of projected bytes;
+//! Native Live Edit viewport. This is the only editable view of projected bytes;
 //! its handlers cannot save them as Markdown.
 use crate::workspace::{State, live_edit::InputTarget};
 use nomder_core::live_edit::{RawKind, Style};
 use rune::{
-    Color, DecorationLine, El, ScrollSpec, Span, TextDecoration, TextStyle, col, row, text,
-    tok::Family,
+    Autocapitalize, Color, DecorationLine, El, Span, TextDecoration, TextStyle, TextSubstitutions,
+    col, row, text, text_input, tok::Family,
 };
-use rune_kit::{CodeEditor, Kit};
+use rune_kit::Kit;
 
 fn source_label(kind: RawKind) -> &'static str {
     match kind {
@@ -54,6 +54,13 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
             Style::Strong => spans.push(span.bold()),
             Style::Emphasis => spans.push(span.italic()),
             Style::Code => spans.push(span.mono().bg(k.c.layer_01, 1.)),
+            Style::Link => {
+                spans.push(span.color(k.role_color(rune_kit::TextRole::Link)));
+                decorations.push(TextDecoration::new(
+                    run.range.clone(),
+                    DecorationLine::Underline,
+                ));
+            }
             Style::Strike => decorations.push(TextDecoration::new(
                 run.range.clone(),
                 DecorationLine::Strikethrough,
@@ -64,27 +71,34 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
     for raw in &l.view.raw_blocks {
         spans.push(Span::new(raw.range.start, raw.range.end).mono());
     }
-    let field = CodeEditor::new(&l.field)
-        .key(format!("live-{id}-{}", l.field.model_id()))
+    // A single native Rune input still owns IME, glyph hit testing, caret and
+    // selection. Paint/hit metadata belongs to its native layout, not a second
+    // code-editor gutter whose separately measured rows drift on wrapped headings.
+    let field = text_input(&l.field, base)
+        .key("input")
         .label("Live Markdown editor")
-        .plain()
+        .w_full()
+        .min_h(base.line_px() + 8.)
+        .color(k.c.text_base)
+        .caret(k.c.text_base, k.selection())
+        .dir(rune::Direction::Ltr)
+        .wrap_greedy()
+        .line_home_end(true)
+        .indent_with_tab(false)
+        .text_substitutions(TextSubstitutions::NONE)
+        .autocapitalize(Autocapitalize::None)
+        .autocorrect(false)
         .multi_caret_click(rune::MultiCaretClick::Off)
-        .style(base)
         .spans(spans)
         .text_decorations(decorations)
-        .wrap(true)
-        .gutter_line_selection(false)
-        .line_numbers(false)
-        .highlight_active_line(false)
-        .internal_scroll(false)
         .without_field_menu()
         .read_only(l.pending.is_some())
         .on_edit_opt(move |s: &mut State| s.live_input(target))
-        .on_change(move |s: &mut State, tx| s.live_changed(target, tx))
+        .on_input_change(move |s: &mut State, tx| s.live_changed(target, tx))
         .on_input_copy(move |s: &mut State, cut, tx| s.live_copy(target, cut, tx))
         .on_input_paste(move |s: &mut State, content, _| s.live_paste_guard(target, content))
         .on_input_selection(move |s: &mut State, _| s.live_selection(target))
-        .on_key(move |s: &mut State, ev, tx| {
+        .on_input_key(move |s: &mut State, ev, tx| {
             if !s.active_doc().is_some_and(|d| target.matches(d)) {
                 return true;
             }
@@ -99,8 +113,7 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
                 return super::formatting_toolbar::source_key(s, id, ev, tx);
             }
             false
-        })
-        .build(k);
+        });
     let mut pane = col()
         .key("live-viewport")
         .grow(1.)
@@ -183,17 +196,7 @@ pub(super) fn pane(s: &State, k: &Kit, paper: Color) -> El {
                 )),
         );
     }
-    let pane = pane.child(
-        col()
-            .grow(1.)
-            .min_h(0.)
-            .w_full()
-            .padding(18.)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(field),
-    );
+    let pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
     if let Some(hint) = source_hint {
         pane.child(hint)
     } else {

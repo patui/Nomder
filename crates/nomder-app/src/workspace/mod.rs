@@ -615,6 +615,7 @@ impl State {
                         if conflicted && !d.disk_changed && self.autosave && d.dirty() {
                             d.autosave_due = Some(Instant::now());
                         }
+                        if conflicted && !d.disk_changed { d.pin_live_composition_before_disk_change(); }
                         d.disk_changed = conflicted;
                         continue;
                     }
