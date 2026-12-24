@@ -13,6 +13,18 @@ use std::path::Path;
 // Keep the lean existing path for short notes; Rune also requires enough
 // top-level blocks to create a window. Use the same parsed document and styling,
 // never replace the rich preview with text chunks or page the editable file.
+/// Top margin, in points, between the preview viewport's top edge and a heading
+/// reached from the Outline or a `#heading` anchor. Small enough to keep the
+/// heading inside the Outline's active-heading band (56 pt below the top).
+pub(crate) const HEADING_TOP_MARGIN: f32 = 16.;
+
+/// Place heading `index` of document `id` at [`HEADING_TOP_MARGIN`] below the
+/// preview viewport's top, regardless of the current scroll position. The jump
+/// is programmatic and clamps at the document's ends.
+pub(crate) fn scroll_heading_to_top(tx: &mut rune::Tx, id: u64, index: usize) {
+    tx.scroll_key_to(format!("heading-{id}-{index}"), HEADING_TOP_MARGIN);
+}
+
 pub(super) fn windowed(d: &Document) -> bool {
     d.preview_key().is_some()
 }

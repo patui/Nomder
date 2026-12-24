@@ -419,3 +419,56 @@ fn paged_large_document_anchor_switches_to_the_heading_page_and_back_restores_pa
         "Back returns to the first page"
     );
 }
+
+#[test]
+fn anchor_links_place_the_heading_near_the_preview_top() {
+    let f = Fixture::new();
+    let body = format!(
+        "# Top
+
+[Go dup](#section-1) · [Go CJK](#%E6%A0%87%E9%A2%98-%E4%B8%80)
+
+{}## Section
+
+{}## Section
+
+{}# 标题 一
+
+{}",
+        filler(),
+        filler(),
+        filler(),
+        filler()
+    );
+    let a = f.file("anchor-top.md", &body);
+    let mut rt = runtime(&[a]);
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    let rel = |rt: &rune::Runtime<crate::workspace::State>, index: usize| {
+        let nodes = rt.elements();
+        let rect = |key: String| {
+            nodes
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key.as_str()))
+                .map(|e| e.rect)
+        };
+        let [_, top, _, _] = rect(format!("scroll-{id}")).expect("preview viewport");
+        rect(format!("heading-{id}-{index}")).map(|[_, y, _, _]| y - top)
+    };
+    let margin = crate::ui::preview::HEADING_TOP_MARGIN;
+    click_text(&mut rt, "Go dup");
+    let got = rel(&rt, 2).expect("duplicate heading mounted");
+    assert!((got - margin).abs() < 2., "anchor heading is {got} pt below the top, expected {margin}");
+    rt.click("link-back");
+    settle(&mut rt);
+    rt.frame(1.25);
+    settle(&mut rt);
+    click_text(&mut rt, "Go CJK");
+    let got = rel(&rt, 3).expect("CJK heading mounted");
+    assert!((got - margin).abs() < 2., "CJK anchor heading is {got} pt below the top, expected {margin}");
+    rt.click("link-back");
+    settle(&mut rt);
+    rt.frame(1.25);
+    settle(&mut rt);
+    assert!(offset(&rt) < 1., "Back restores the top: {}", offset(&rt));
+}

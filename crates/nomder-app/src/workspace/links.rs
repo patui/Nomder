@@ -329,7 +329,7 @@ impl State {
         let local = byte.saturating_sub(page_start) as usize;
         let d = self.docs.iter().find(|d| d.id == id).unwrap();
         if let Some(index) = d.outline.iter().position(|h| h.offset == local) {
-            tx.scroll_into_view_in(format!("scroll-{id}"), format!("heading-{id}-{index}"));
+            crate::ui::preview::scroll_heading_to_top(tx, id, index);
         } else if d.large.is_some() {
             self.status = "This heading is not shown in the paged preview.".into();
             self.pending_anchor = None;
