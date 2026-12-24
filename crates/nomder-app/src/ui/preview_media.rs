@@ -230,7 +230,18 @@ pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<
                     1,
                 ));
         }
-        overlays.push(preview.build(&s.image_zoom, k, window, false));
+        // Rune's preview root and backdrop are unfilled, so without an opaque layer the
+        // Markdown preview stays visible underneath. For animated images the preview copy and
+        // the viewer copy run on independent clocks, which looked like continuous flicker.
+        overlays.push(
+            el()
+                .key("image-viewer-backdrop")
+                .absolute(0., 0.)
+                .w(window[0])
+                .h(window[1])
+                .fill(super::theme::Palette::new(s.dark).reading)
+                .child(preview.build(&s.image_zoom, k, window, false)),
+        );
     }
     if let Some(source) = &s.viewing_diagram {
         overlays.push(diagram_overlay(s, k, source, window));
