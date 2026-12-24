@@ -301,6 +301,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 {
                     menu = menu.save_path(path);
                 }
+                let el = crate::animated_images::preview_frame(el, &image, src.clone());
                 el.image_menu(menu).on_press(move |s: &mut State, _tx: &mut Tx| {
                     super::preview_media::open(s, image.clone(), size, alt.clone(), src.clone());
                 })
