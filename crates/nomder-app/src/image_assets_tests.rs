@@ -828,3 +828,139 @@ fn pasted_clipboard_image_keeps_empty_alt_text() {
     image_paste(&mut rt);
     assert_eq!(source(&rt), format!("![](assets/{})", hashed("pasted", PNG, "png")));
 }
+
+// ---- #40: non-portable local path characters (# and %) ----
+
+fn set_destination(rt: &mut Runtime<State>, text: &str) {
+    let text = text.to_owned();
+    rt.update(move |s, _| s.formatting.insert.destination = rune::TextEdit::new(text));
+    settle(rt);
+}
+
+const PORTABLE: &str = "Choose a file with a portable, document-relative path.";
+const TYPED: &str = "Use an explicit HTTPS address or a file path relative to this document.";
+
+#[test]
+fn insert_link_dialog_rejects_local_files_with_fragment_or_percent_characters() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let hash = f.file("note#1.md", "x");
+    let pct = f.file("100%done.md", "x");
+    let ok = f.file("Photo One (1).md", "x");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-link");
+    for bad in [&hash, &pct] {
+        choose(&mut rt, bad);
+        assert_eq!(rt.state.formatting.insert.destination.text, "");
+        assert_eq!(rt.state.formatting.insert.error.as_deref(), Some(PORTABLE), "{bad:?}");
+    }
+    // Typed local paths are refused too, and the document is unchanged.
+    for typed in ["note#1.md", "100%done.md"] {
+        set_destination(&mut rt, typed);
+        set_label(&mut rt, "link");
+        rt.click("format-insert-submit");
+        settle(&mut rt);
+        assert!(rt.state.insertion_dialog().is_some(), "{typed}");
+        assert_eq!(rt.state.formatting.insert.error.as_deref(), Some(TYPED), "{typed}");
+        assert_eq!(source(&rt), "Hello");
+    }
+    // HTTPS URLs keep fragments and percent escapes.
+    set_destination(&mut rt, "https://example.test/a%20b#frag");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none(), "{:?}", rt.state.formatting.insert.error);
+    assert_eq!(source(&rt), "[link](<https://example.test/a%20b#frag>)Hello");
+
+    // Portable local names with spaces and parentheses still insert.
+    rt.update(|s, _| {
+        let end = s.active_doc().unwrap().editor().text.len();
+        s.active_doc_mut().unwrap().editor_mut().set_caret(end);
+    });
+    insert_menu(&mut rt, "format-menu-insert-link");
+    choose(&mut rt, &ok);
+    assert_eq!(rt.state.formatting.insert.destination.text, "Photo One (1).md");
+    set_label(&mut rt, "ok");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(source(&rt).ends_with("[ok](<Photo One (1).md>)"), "{}", source(&rt));
+}
+
+#[test]
+fn insert_image_dialog_external_hash_or_percent_names_are_copied_sanitized() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let pics = Fixture::new();
+    let ext = external_png(&pics, "shot#1 100%.png", 21);
+    let bytes = fs::read(&ext).unwrap();
+    let name = hashed("shot-1 100", &bytes, "png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &ext);
+    assert_eq!(rt.state.formatting.insert.destination.text, format!("assets/{name}"));
+    assert_eq!(label(&rt), "shot#1 100%");
+    assert!(!assets(&doc).exists(), "choosing writes nothing");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none(), "{:?}", rt.state.formatting.insert.error);
+    assert_eq!(source(&rt), format!("![shot\\#1 100\\%](<assets/{name}>)Hello"));
+    assert_eq!(names(&assets(&doc)), [name]);
+}
+
+#[test]
+fn insert_image_dialog_rejects_in_folder_images_with_hash_or_percent_without_copying() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    fs::create_dir(assets(&doc)).unwrap();
+    let in_assets = assets(&doc).join("logo#1.png");
+    fs::write(&in_assets, PNG).unwrap();
+    let sibling = f.file("100%.png", "");
+    fs::write(&sibling, PNG).unwrap();
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    for bad in [&in_assets, &sibling] {
+        choose(&mut rt, bad);
+        assert_eq!(rt.state.formatting.insert.destination.text, "", "{bad:?}");
+        assert_eq!(rt.state.formatting.insert.error.as_deref(), Some(PORTABLE), "{bad:?}");
+    }
+    for typed in ["assets/logo#1.png", "100%.png"] {
+        set_destination(&mut rt, typed);
+        rt.click("format-insert-submit");
+        settle(&mut rt);
+        assert!(rt.state.insertion_dialog().is_some(), "{typed}");
+        assert_eq!(rt.state.formatting.insert.error.as_deref(), Some(TYPED), "{typed}");
+    }
+    assert_eq!(source(&rt), "Hello");
+    assert_eq!(names(&assets(&doc)), ["logo#1.png"], "nothing copied");
+}
+
+#[test]
+fn dropped_assets_with_hash_or_percent_names_are_copied_to_sanitized_names() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "");
+    fs::create_dir(assets(&doc)).unwrap();
+    let hash = assets(&doc).join("logo#1.png");
+    fs::write(&hash, PNG).unwrap();
+    let pct = assets(&doc).join("100%.png");
+    fs::write(&pct, b"png-percent").unwrap();
+    let amp = assets(&doc).join("a&copy;b.png");
+    fs::write(&amp, b"png-amp").unwrap();
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.drop_files(vec![hash.clone(), pct.clone(), amp.clone()], Some((500., 300.)));
+    settle(&mut rt);
+    let hn = hashed("logo-1", PNG, "png");
+    let pn = hashed("100", b"png-percent", "png");
+    assert_eq!(
+        source(&rt),
+        format!("![logo\\#1](assets/{hn})\n![100\\%](assets/{pn})\n![a\\&copy\\;b](assets/a\\&copy;b.png)")
+    );
+    let mut expected = vec!["logo#1.png".to_owned(), "100%.png".to_owned(), "a&copy;b.png".to_owned(), hn, pn];
+    expected.sort();
+    assert_eq!(names(&assets(&doc)), expected);
+}

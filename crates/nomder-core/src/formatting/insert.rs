@@ -57,7 +57,10 @@ impl Destination {
         // No on-demand commands, drive roots, network shares, URI schemes or
         // paths that climb above the saved document's directory.
         let portable = value.strip_prefix("./").unwrap_or(value);
-        if portable.contains([':', '?', '*', '<', '>', '"', '|'])
+        // `#` starts a URL fragment and `%` starts percent-encoding, so a local
+        // file name containing either resolves to a different path in Markdown
+        // consumers. HTTPS URLs above keep both.
+        if portable.contains([':', '?', '*', '<', '>', '"', '|', '#', '%'])
             || portable.split('/').any(|p| p.is_empty() || matches!(p, "." | ".."))
         {
             return Err(Error::Destination);

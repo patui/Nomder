@@ -74,18 +74,34 @@ pub(crate) fn sanitize_stem(stem: &str) -> String {
     }
 }
 
+/// True when `relative` can be written as a local Markdown destination that
+/// resolves to exactly this path: `Destination::parse` accepts it as a local,
+/// portable, document-relative path (no `#`, `%`, `?`, `:`, `<`, `>`, `\`, …)
+/// and the insert planner's pulldown-cmark round trip confirms the parsed
+/// `dest_url` equals it (#40).
+pub(crate) fn portable_local_destination(relative: &str) -> bool {
+    use nomder_core::formatting::insert::{Destination, Kind, reference};
+    Destination::parse(relative)
+        .ok()
+        .filter(|d| d.local() == Some(relative))
+        .is_some_and(|d| reference("", [0, 0], Kind::Image, "", &d).is_ok())
+}
+
 /// Markdown image syntax for a document-relative destination. Destinations with
 /// spaces or parentheses use the angle-bracket form, which Nomder's preview resolves
-/// literally (it does not percent-decode image sources). `alt` must already be a
+/// literally (it does not percent-decode image sources). `&` is backslash-escaped
+/// like the insert planner does, so a file name such as `a&copy;b.png` is not
+/// turned into an HTML entity by the Markdown parser. `alt` must already be a
 /// safe, Markdown-escaped label (see `markdown_alt`); an empty `alt` writes `![]`.
 pub(crate) fn image_markdown(alt: &str, relative: &str) -> String {
+    let dest = relative.replace('&', "\\&");
     if relative
         .chars()
         .any(|c| c.is_whitespace() || matches!(c, '(' | ')'))
     {
-        format!("![{alt}](<{relative}>)")
+        format!("![{alt}](<{dest}>)")
     } else {
-        format!("![{alt}]({relative})")
+        format!("![{alt}]({dest})")
     }
 }
 
@@ -243,7 +259,11 @@ fn existing_asset(doc_dir: &Path, source: &Path) -> Option<String> {
         parts.push(c.as_os_str().to_str()?.to_owned());
     }
     let relative = parts.join("/");
-    linked_image_in(doc_dir, &relative).map(|_| relative)
+    linked_image_in(doc_dir, &relative)?;
+    // An older asset whose name is not a portable destination (e.g. `logo#1.png`
+    // or `100%.png`) is not linked by its original name: fall through and copy it
+    // to a sanitized hashed name in `assets/` instead (#40).
+    portable_local_destination(&relative).then_some(relative)
 }
 
 /// Name that `store_new` would use for `bytes` in `dir` (the `assets` folder),
@@ -708,5 +728,42 @@ mod tests {
         assert!(alt.len() <= 1024 && !alt.is_empty() && long.starts_with(&alt), "{}", alt.len());
         assert_eq!(markdown_alt("[draft] v1.2"), "\\[draft\\] v1\\.2");
         assert_eq!(markdown_alt("图片 1"), "图片 1");
+    }
+    #[test]
+    fn portable_local_destination_rejects_fragment_percent_and_non_portable_names() {
+        for good in ["assets/logo.svg", "assets/inside logo.png", "assets/a&copy;b.png", "图 片.png", "a(1).png"] {
+            assert!(portable_local_destination(good), "rejected {good:?}");
+        }
+        for bad in ["assets/logo#1.png", "assets/100%.png", "assets/a?b.png", "assets/a:b.png", "../x.png", "assets/a\u{202e}b.png"] {
+            assert!(!portable_local_destination(bad), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn image_markdown_escapes_ampersands_in_destinations() {
+        assert_eq!(image_markdown("", "assets/a&copy;b.png"), "![](assets/a\\&copy;b.png)");
+        assert_eq!(image_markdown("x", "assets/a & b.png"), "![x](<assets/a \\& b.png>)");
+    }
+
+    #[test]
+    fn dropped_asset_with_non_portable_name_is_copied_to_sanitized_hashed_name() {
+        let docs = Temp::new();
+        let dir = docs.0.join("assets");
+        fs::create_dir(&dir).unwrap();
+        for (name, bytes) in [("logo#1.png", PNG), ("100%.png", b"png-percent".as_slice()), ("a?b.png", b"png-question".as_slice())] {
+            let inside = dir.join(name);
+            fs::write(&inside, bytes).unwrap();
+            let stem = sanitize_stem(name.rsplit_once('.').unwrap().0);
+            let relative = store_dropped_image(&docs.0, &inside).unwrap();
+            assert_eq!(relative, format!("assets/{}", candidate(&stem, &short_content_hash(bytes), "png", 0)), "{name}");
+            assert!(portable_local_destination(&relative), "{relative}");
+            assert_eq!(fs::read(docs.0.join(&relative)).unwrap(), bytes);
+            assert_eq!(fs::read(&inside).unwrap(), bytes, "original asset kept");
+            // Dropping again reuses the sanitized copy.
+            assert_eq!(store_dropped_image(&docs.0, &inside).unwrap(), relative);
+        }
+        // Portable existing assets are still linked without copying.
+        fs::write(dir.join("logo (1).png"), PNG).unwrap();
+        assert_eq!(store_dropped_image(&docs.0, &dir.join("logo (1).png")).unwrap(), "assets/logo (1).png");
     }
 }
