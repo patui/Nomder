@@ -18,6 +18,7 @@ use std::{
 /// Animations whose decoded frames exceed this many bytes stream instead of staying in memory.
 const STREAM_OVER: u64 = 8 << 20;
 
+static VIEWER_OPEN: AtomicBool = AtomicBool::new(false);
 static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
 
 /// Display limits for an animated-capable load. When the system asks for reduced motion, only
@@ -45,6 +46,32 @@ struct Playback {
     _image: Image,
     control: AnimationControl,
     pixels: Pixels,
+    // Last visibility reported by the intersection observer.
+    visible: bool,
+}
+
+/// Pauses every preview animation while the standalone image viewer is open and resumes the
+/// copies that are on screen when it closes. The viewer draws the shared `Image` on its own
+/// clock; for streamed (large) animations a preview copy that keeps playing fights the viewer
+/// over the stream's decoded-frame slot, which shows up as the viewer alternating between two
+/// playback positions.
+pub(crate) fn sync_viewer_open(open: bool) {
+    if VIEWER_OPEN.swap(open, Ordering::Relaxed) == open {
+        return;
+    }
+    PLAYBACK.with(|map| {
+        for playback in map.borrow().values() {
+            if !open && playback.visible {
+                playback.control.play();
+            } else {
+                playback.control.pause();
+            }
+        }
+    });
+}
+
+fn viewer_open() -> bool {
+    VIEWER_OPEN.load(Ordering::Relaxed)
 }
 
 thread_local! {
@@ -70,15 +97,30 @@ pub(crate) fn preview_frame(el: El, image: &Image, slot: String) -> El {
             let control = AnimationControl::new();
             control.pause();
             let pixels = image.controlled(&control);
-            Playback { _image: image.clone(), control, pixels }
+            Playback {
+                _image: image.clone(),
+                control,
+                pixels,
+                visible: false,
+            }
         });
         (entry.control.clone(), entry.pixels.clone())
     });
     let visibility_control = control.clone();
+    let visibility_key = key.clone();
     el.pixels(&pixels).on_intersection(
         IntersectionSpec::new(),
         move |_: &mut crate::workspace::State, entry, tx: &mut Tx| {
-            if entry.is_intersecting {
+            let visible = entry.is_intersecting;
+            PLAYBACK.with(|map| {
+                if let Some(p) = map.borrow_mut().get_mut(&visibility_key) {
+                    p.visible = visible;
+                }
+            });
+            // While the standalone viewer is open, preview copies stay paused: a streamed
+            // animation shares one bounded frame slot, and a second playing copy makes the
+            // viewer jump between the two playback positions.
+            if visible && !viewer_open() {
                 visibility_control.play();
             } else {
                 visibility_control.pause();
@@ -211,5 +253,69 @@ mod decode_tests {
         );
         assert!(streamed.decoded_bytes() * 3 < eager.decoded_bytes());
         assert!(remote_streamed.decoded_bytes() * 3 < eager.decoded_bytes());
+    }
+}
+#[cfg(test)]
+pub(crate) fn test_preview_playback(image: &Image, slot: &str) -> Vec<(bool, bool)> {
+    let _ = preview_frame(rune::el(), image, slot.to_owned());
+    PLAYBACK.with(|map| {
+        map.borrow()
+            .iter()
+            .filter(|((id, s), _)| *id == image.id() && s == slot)
+            .map(|(_, p)| (p.control.is_playing(), p.visible))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn test_set_visible(image: &Image, slot: &str, visible: bool) {
+    PLAYBACK.with(|map| {
+        if let Some(p) = map.borrow_mut().get_mut(&(image.id(), slot.to_owned())) {
+            p.visible = visible;
+            if visible && !viewer_open() {
+                p.control.play();
+            } else {
+                p.control.pause();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    const LONG_GIF: &[u8] = include_bytes!("animated_fixtures/long.gif");
+
+    #[test]
+    fn viewer_pauses_preview_animations_and_restores_only_visible_ones() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        sync_viewer_open(false);
+        let path = std::env::temp_dir().join(format!("nomder-viewer-pause-{}.gif", std::process::id()));
+        std::fs::write(&path, LONG_GIF).unwrap();
+        let cache = rune::ImageCache::new(Arc::new(|| {}));
+        let image = crate::local_images::load(&cache, path);
+        image.wait().unwrap();
+        assert!(image.is_animated());
+        let on = "viewer-test-visible";
+        let off = "viewer-test-hidden";
+        test_preview_playback(&image, on);
+        test_preview_playback(&image, off);
+        test_set_visible(&image, on, true);
+        test_set_visible(&image, off, false);
+        assert_eq!(test_preview_playback(&image, on), vec![(true, true)]);
+        assert_eq!(test_preview_playback(&image, off), vec![(false, false)]);
+
+        sync_viewer_open(true);
+        assert!(!test_preview_playback(&image, on)[0].0, "visible preview copy must pause while the viewer is open");
+        // A visibility report while the viewer is open must not restart the preview copy.
+        test_set_visible(&image, on, true);
+        assert!(!test_preview_playback(&image, on)[0].0);
+
+        sync_viewer_open(false);
+        assert!(test_preview_playback(&image, on)[0].0, "on-screen preview copy resumes after the viewer closes");
+        assert!(!test_preview_playback(&image, off)[0].0, "off-screen preview copy stays paused after the viewer closes");
+        sync_viewer_open(false);
     }
 }

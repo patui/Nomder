@@ -162,6 +162,7 @@ fn nav_button(k: &Kit, key: &str, label: &str, icon: &'static rune::Icon, delta:
 }
 
 pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<El>) {
+    crate::animated_images::sync_viewer_open(s.viewing_image.is_some());
     if let Some(view) = &s.viewing_image {
         let ready = view.image.as_ref().is_some_and(Image::is_ready);
         let picture = if ready {
