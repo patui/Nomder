@@ -76,16 +76,62 @@ pub(crate) fn sanitize_stem(stem: &str) -> String {
 
 /// Markdown image syntax for a document-relative destination. Destinations with
 /// spaces or parentheses use the angle-bracket form, which Nomder's preview resolves
-/// literally (it does not percent-decode image sources).
-pub(crate) fn image_markdown(relative: &str) -> String {
+/// literally (it does not percent-decode image sources). `alt` must already be a
+/// safe, Markdown-escaped label (see `markdown_alt`); an empty `alt` writes `![]`.
+pub(crate) fn image_markdown(alt: &str, relative: &str) -> String {
     if relative
         .chars()
         .any(|c| c.is_whitespace() || matches!(c, '(' | ')'))
     {
-        format!("![](<{relative}>)")
+        format!("![{alt}](<{relative}>)")
     } else {
-        format!("![]({relative})")
+        format!("![{alt}]({relative})")
     }
+}
+
+/// Longest default Alt text, in bytes (the insert planner's label limit).
+const MAX_ALT_BYTES: usize = 1024;
+
+/// Default Alt text for an image chosen or dropped from disk: the original file
+/// name without its extension and without any stored content hash. Control,
+/// line-separator and bidi characters are removed so the label stays a safe
+/// single line accepted by the insert planner; spaces, Unicode and Markdown
+/// punctuation are kept. Returns an empty string when nothing usable remains.
+pub(crate) fn default_image_alt(path: &Path) -> String {
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for c in stem.chars().filter(|c| !disallowed_alt_char(*c)) {
+        if out.len() + c.len_utf8() > MAX_ALT_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    out.trim().to_owned()
+}
+
+/// Same characters the insert planner rejects in a label.
+fn disallowed_alt_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Escape Alt text exactly like the insert planner does (every ASCII
+/// punctuation character gets a backslash), so a file name such as
+/// `[draft] photo` cannot break the `![alt](dest)` syntax.
+pub(crate) fn markdown_alt(alt: &str) -> String {
+    let mut out = String::with_capacity(alt.len());
+    for c in alt.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// First 8 lowercase hex characters of the SHA-256 of the image bytes.
@@ -386,7 +432,10 @@ impl State {
                 let mut errors = Vec::new();
                 for image in &images {
                     match store_dropped_image(&dir, image) {
-                        Ok(relative) => links.push(image_markdown(&relative)),
+                        Ok(relative) => links.push(image_markdown(
+                            &markdown_alt(&default_image_alt(image)),
+                            &relative,
+                        )),
                         Err(e) => errors.push(e),
                     }
                 }
@@ -426,7 +475,7 @@ impl State {
             Target::Ready { id, dir } => {
                 match store_pasted_png(&dir, image.png()) {
                     Ok(relative) => {
-                        let inserted = insert_links(self, id, &[image_markdown(&relative)], tx);
+                        let inserted = insert_links(self, id, &[image_markdown("", &relative)], tx);
                         self.status = summary(usize::from(inserted), &[]);
                     }
                     Err(e) => self.status = e,
@@ -476,10 +525,14 @@ mod tests {
 
     #[test]
     fn markdown_uses_angle_brackets_only_when_needed() {
-        assert_eq!(image_markdown("assets/a.png"), "![](assets/a.png)");
+        assert_eq!(image_markdown("", "assets/a.png"), "![](assets/a.png)");
         assert_eq!(
-            image_markdown("assets/my photo.png"),
+            image_markdown("", "assets/my photo.png"),
             "![](<assets/my photo.png>)"
+        );
+        assert_eq!(
+            image_markdown(&markdown_alt("my photo"), "assets/my photo-0a1b2c3d.png"),
+            "![my photo](<assets/my photo-0a1b2c3d.png>)"
         );
     }
 
@@ -641,5 +694,19 @@ mod tests {
         let planned_b = planned_asset_destination(&docs.0, &b).unwrap();
         assert_eq!(planned_b, format!("assets/Other-{}-1.png", h(other)));
         assert_eq!(store_dropped_image(&docs.0, &b).unwrap(), planned_b);
+    }
+    #[test]
+    fn default_alt_text_uses_original_stem_and_drops_unsafe_characters() {
+        assert_eq!(default_image_alt(Path::new("/x/Photo One.png")), "Photo One");
+        assert_eq!(default_image_alt(Path::new("/x/diagram.PNG")), "diagram");
+        assert_eq!(default_image_alt(Path::new("/x/图(片)#2.jpg")), "图(片)#2");
+        assert_eq!(default_image_alt(Path::new("/x/[draft] v1.2.png")), "[draft] v1.2");
+        assert_eq!(default_image_alt(Path::new("/x/a\tb\u{202e}c\nd.png")), "abcd");
+        assert_eq!(default_image_alt(Path::new("/x/\t\u{2028}.png")), "");
+        let long = format!("{}.png", "很长".repeat(400));
+        let alt = default_image_alt(Path::new(&long));
+        assert!(alt.len() <= 1024 && !alt.is_empty() && long.starts_with(&alt), "{}", alt.len());
+        assert_eq!(markdown_alt("[draft] v1.2"), "\\[draft\\] v1\\.2");
+        assert_eq!(markdown_alt("图片 1"), "图片 1");
     }
 }

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Real-app gate for #34/#36: Insert image dialog copies external images to <doc_dir>/assets/
-with short content-hash names (<stem>-<8 hex SHA-256>.<ext>).
+"""Real-app gate for #34/#36/#38: Insert image dialog copies external images to <doc_dir>/assets/
+with short content-hash names (<stem>-<8 hex SHA-256>.<ext>), and defaults Alt text to the
+original filename stem (without extension or hash).
 Uses only generated files.
 Usage: xvfb-run -a python3 tests/verify-insert-image-external.py --binary BIN --out DIR [--baseline-red]
 
-Destination inputs expose no text in the inspector tree, so the staged destination is checked
-by comparing the rendered field pixels with the same field after typing the expected text."""
+Destination and Alt text inputs expose no text in the inspector tree, so the staged destination
+and the auto-filled Alt text are checked by comparing the rendered field pixels with the same
+field after typing the expected text."""
 import argparse, hashlib, importlib.util, json, shutil, time
 from pathlib import Path
 from PIL import Image
@@ -76,6 +78,23 @@ def main():
         ui.rpc("snap", {"path": str(local)}, timeout=30)
         shutil.copyfile(local, out / name)
 
+    def label_crop(ui, name):
+        path = out / f"crop-{name}.png"
+        ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
+        local = ui.folder / path.name
+        ui.rpc("snap", {"path": str(local)}, timeout=30)
+        x, y, w, h = node(ui, "format-insert-label")["rect"]
+        with Image.open(local) as im:
+            c = im.convert("RGB").crop((int(x) + 4, int(y) + 3, int(x + w) - 4, int(y + h) - 3))
+        c.save(out / f"label-{name}.png")
+        return c
+
+    def clear_label(ui):
+        ui.tap("format-insert-label")
+        key(ui, "a", cmd=True)
+        key(ui, "Backspace")
+        ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
+
     def pick(ui, path):
         ui.tap("format-insert-browse")
         until(lambda: ui.rpc("tree")["tree"].get("fileDialog"), "picker did not appear")
@@ -117,12 +136,21 @@ def main():
         hb = "assets/" + hashed("photo", img_b)
         hs = "assets/" + hashed("My Pic", spaced)
         refs = {}
+        lrefs = {}
         if not a.baseline_red:
             for label in (ha, hb, hs, "assets/inside.png"):
                 open_dialog(ui)
                 write_field(ui, "format-insert-destination", label)
                 refs[label] = field_crop(ui, "ref-" + label.replace("/", "-").replace(" ", "_"))
                 cancel(ui)
+            for label in ("photo", "My Pic", "inside", "Photo"):
+                open_dialog(ui)
+                write_field(ui, "format-insert-label", label)
+                lrefs[label] = label_crop(ui, "ref-" + label.replace(" ", "_"))
+                cancel(ui)
+            open_dialog(ui)
+            lrefs[""] = label_crop(ui, "ref-empty")
+            cancel(ui)
 
         # 1. external image -> staged, not copied
         open_dialog(ui); pick(ui, img_a)
@@ -133,6 +161,8 @@ def main():
         else:
             d1 = same_pixels(field_crop(ui, "staged-photo"), refs[ha])
             check(f"external image chosen: destination renders exactly like typed hashed '{ha}', no error", d1 and not e1, f"same_pixels={d1} err={e1!r}")
+            a1 = same_pixels(label_crop(ui, "auto-photo"), lrefs["photo"])
+            check("external image chosen: Alt text auto-filled with original stem 'photo' (no extension, no hash)", a1, f"same_pixels={a1}")
         check("choosing external image does not copy before Insert", names(assets) == ["inside.png"], names(assets))
         # 2. cancel leaves assets untouched
         cancel(ui)
@@ -169,7 +199,7 @@ def main():
             d4b = same_pixels(field_crop(ui, "staged-photo-again"), refs[ha])
             submit(ui); s4b = source(ui)
             check("inserting the same external image again reuses the hashed file (preview matches, no duplicate)",
-                  d4b and f"![](<{ha}>)" in s4b and names(assets) == before4b, f"same_pixels={d4b} assets={names(assets)} src={s4b!r}")
+                  d4b and f"![photo](<{ha}>)" in s4b and names(assets) == before4b, f"same_pixels={d4b} assets={names(assets)} src={s4b!r}")
             undo(ui)
 
             # 4c. simulated collision: hashed name occupied by different bytes -> -1 suffix, preview matches
@@ -189,9 +219,11 @@ def main():
             # 5. name with spaces
             open_dialog(ui); pick(ui, spaced)
             d5 = same_pixels(field_crop(ui, "staged-spaced"), refs[hs])
+            label_crop_before5 = label_crop(ui, "spaced")
             submit(ui); s5 = source(ui)
-            check(f"external image with spaces staged as '{hs}' and inserted",
-                  d5 and f"![](<{hs}>)" in s5 and (docs / hs).exists(), f"same_pixels={d5} src={s5!r}")
+            l5 = same_pixels(label_crop_before5, lrefs["My Pic"])
+            check(f"external image with spaces staged as '{hs}' and inserted as ![My Pic](<{hs}>)",
+                  d5 and l5 and f"![My Pic](<{hs}>)" in s5 and (docs / hs).exists(), f"same_pixels={d5} alt_pixels={l5} src={s5!r}")
             undo(ui)
 
             # 6. inside assets: linked without duplicate
@@ -199,8 +231,8 @@ def main():
             open_dialog(ui); pick(ui, inside)
             d6 = same_pixels(field_crop(ui, "inside"), refs["assets/inside.png"])
             submit(ui); s6 = source(ui)
-            check("image already in assets/ linked as assets/inside.png without duplicate",
-                  d6 and "assets/inside.png" in s6 and names(assets) == before6, f"same_pixels={d6} assets={names(assets)} src={s6!r}")
+            check("image already in assets/ linked as ![inside](<assets/inside.png>) without duplicate",
+                  d6 and "![inside](<assets/inside.png>)" in s6 and names(assets) == before6, f"same_pixels={d6} assets={names(assets)} src={s6!r}")
             undo(ui)
 
             # 7. manual edit after staging respected
@@ -220,6 +252,40 @@ def main():
                   f"err={e8!r} src={source(ui)!r}")
             if node(ui, "format-insert-dialog"):
                 cancel(ui)
+
+            # 8b. switching files updates the auto-filled Alt text
+            open_dialog(ui); pick(ui, img_a)
+            la = same_pixels(label_crop(ui, "switch-a"), lrefs["photo"])
+            pick(ui, spaced)
+            lb = same_pixels(label_crop(ui, "switch-b"), lrefs["My Pic"])
+            submit(ui); s8b = source(ui)
+            check("picking another file replaces the auto-filled Alt text (photo -> My Pic)",
+                  la and lb and f"![My Pic](<{hs}>)" in s8b, f"first={la} second={lb} src={s8b!r}")
+            undo(ui)
+
+            # 8c. manually clearing the auto-filled Alt text inserts empty Alt text
+            open_dialog(ui); pick(ui, img_a)
+            clear_label(ui)
+            le = same_pixels(label_crop(ui, "cleared"), lrefs[""])
+            submit(ui); s8c = source(ui)
+            check("clearing the auto-filled Alt text inserts ![](...)",
+                  le and f"![](<{ha}>)" in s8c and not node(ui, "format-insert-dialog"), f"empty_pixels={le} src={s8c!r}")
+            undo(ui)
+
+            # 8d. typed Alt text wins over a later file choice
+            open_dialog(ui); write_field(ui, "format-insert-label", "Photo"); pick(ui, spaced)
+            lt = same_pixels(label_crop(ui, "typed"), lrefs["Photo"])
+            submit(ui); s8d = source(ui)
+            check("typed Alt text is kept when a file is chosen afterwards",
+                  lt and f"![Photo](<{hs}>)" in s8d, f"same_pixels={lt} src={s8d!r}")
+            undo(ui)
+
+            # 8e. cancel resets the auto-fill, reopening starts with empty Alt text
+            open_dialog(ui); pick(ui, img_a); cancel(ui)
+            open_dialog(ui)
+            lr = same_pixels(label_crop(ui, "reopened"), lrefs[""])
+            check("reopened dialog starts with empty Alt text", lr, f"same_pixels={lr}")
+            cancel(ui)
 
             # 9. link dialog still rejects external files
             open_dialog(ui, "link"); pick(ui, link_ext); e9 = err(ui)

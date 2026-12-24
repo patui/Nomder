@@ -76,15 +76,15 @@ fn dropped_images_are_copied_to_assets_inserted_at_caret_and_undoable() {
     rt.drop_files(vec![a.clone(), b.clone()], Some((500., 300.)));
     settle(&mut rt);
     let text = source(&rt);
-    assert!(text.contains(&format!("![](<assets/{}>)", hashed("Photo One", PNG, "png"))), "{text}");
-    assert!(text.contains(&format!("![](assets/{})", hashed("图-片-2", b"jpeg-bytes", "jpg"))), "{text}");
+    assert!(text.contains(&format!("![Photo One](<assets/{}>)", hashed("Photo One", PNG, "png"))), "{text}");
+    assert!(text.contains(&format!("![图\\(片\\)\\#2](assets/{})", hashed("图-片-2", b"jpeg-bytes", "jpg"))), "{text}");
     assert!(
-        text.contains(&format!("![](<assets/{}>)\n![](assets/{})", hashed("Photo One", PNG, "png"), hashed("图-片-2", b"jpeg-bytes", "jpg"))),
+        text.contains(&format!("![Photo One](<assets/{}>)\n![图\\(片\\)\\#2](assets/{})", hashed("Photo One", PNG, "png"), hashed("图-片-2", b"jpeg-bytes", "jpg"))),
         "multiple dropped images are inserted on consecutive lines: {text:?}"
     );
     assert_eq!(
-        text.replace(&format!("![](<assets/{}>)\n", hashed("Photo One", PNG, "png")), "")
-            .replace(&format!("![](assets/{})", hashed("图-片-2", b"jpeg-bytes", "jpg")), ""),
+        text.replace(&format!("![Photo One](<assets/{}>)\n", hashed("Photo One", PNG, "png")), "")
+            .replace(&format!("![图\\(片\\)\\#2](assets/{})", hashed("图-片-2", b"jpeg-bytes", "jpg")), ""),
         "Hello world"
     );
     assert_eq!(names(&assets(&doc)), [hashed("Photo One", PNG, "png"), hashed("图-片-2", b"jpeg-bytes", "jpg")]);
@@ -95,7 +95,7 @@ fn dropped_images_are_copied_to_assets_inserted_at_caret_and_undoable() {
     rt.drop_files(vec![a.clone()], Some((500., 300.)));
     settle(&mut rt);
     assert!(
-        source(&rt).matches(&format!("![](<assets/{}>)", hashed("Photo One", PNG, "png"))).count() == 2,
+        source(&rt).matches(&format!("![Photo One](<assets/{}>)", hashed("Photo One", PNG, "png"))).count() == 2,
         "{}",
         source(&rt)
     );
@@ -125,7 +125,7 @@ fn dropped_image_already_inside_assets_is_linked_without_copying() {
     edit_mode(&mut rt);
     rt.drop_files(vec![assets(&doc).join("logo.png")], Some((500., 300.)));
     settle(&mut rt);
-    assert_eq!(source(&rt), "![](assets/logo.png)");
+    assert_eq!(source(&rt), "![logo](assets/logo.png)");
     assert_eq!(names(&assets(&doc)), ["logo.png"]);
 }
 
@@ -167,7 +167,7 @@ fn mixed_drop_inserts_images_and_opens_markdown_files() {
         .iter()
         .find(|d| d.path.as_deref() == Some(doc.as_path()))
         .unwrap();
-    assert_eq!(note.editor().text, format!("![](assets/{})", hashed("pic", b"webp", "webp")));
+    assert_eq!(note.editor().text, format!("![pic](assets/{})", hashed("pic", b"webp", "webp")));
     assert_eq!(names(&assets(&doc)), [hashed("pic", b"webp", "webp")]);
 }
 
@@ -585,4 +585,246 @@ fn pasted_identical_clipboard_image_twice_reuses_one_file() {
     let name = hashed("pasted", PNG, "png");
     assert_eq!(names(&assets(&doc)), [name.clone()]);
     assert_eq!(source(&rt).matches(&format!("assets/{name}")).count(), 2, "{}", source(&rt));
+}
+
+// ---- #38: default Alt text is the original filename stem ----
+
+fn label(rt: &Runtime<State>) -> String {
+    rt.state.formatting.insert.label.text.to_owned()
+}
+
+fn set_label(rt: &mut Runtime<State>, text: &str) {
+    let text = text.to_owned();
+    rt.update(move |s, _| s.formatting.insert.label = rune::TextEdit::new(text));
+    settle(rt);
+}
+
+fn cancel_dialog(rt: &mut Runtime<State>) {
+    rt.click("format-insert-cancel");
+    settle(rt);
+    assert!(rt.state.insertion_dialog().is_none());
+}
+
+#[test]
+fn insert_image_dialog_defaults_alt_text_to_external_file_stem_without_hash() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let pics = Fixture::new();
+    let ext = external_png(&pics, "Photo One.png", 11);
+    let name = hashed("Photo One", &fs::read(&ext).unwrap(), "png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    assert_eq!(label(&rt), "");
+    choose(&mut rt, &ext);
+    assert_eq!(label(&rt), "Photo One");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none());
+    assert_eq!(source(&rt), format!("![Photo One](<assets/{name}>)Hello"));
+}
+
+#[test]
+fn insert_image_dialog_defaults_alt_text_for_image_inside_document_folder() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    fs::create_dir(assets(&doc)).unwrap();
+    let inside = assets(&doc).join("logo.png");
+    fs::write(&inside, PNG).unwrap();
+    let sibling = f.file("My Diagram.jpg", "");
+    fs::write(&sibling, b"jpeg").unwrap();
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &inside);
+    assert_eq!(label(&rt), "logo");
+    // Re-picking another in-folder image updates the auto-filled Alt text.
+    choose(&mut rt, &sibling);
+    assert_eq!(label(&rt), "My Diagram");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "![My Diagram](<My Diagram.jpg>)Hello");
+    assert_eq!(names(&assets(&doc)), ["logo.png"]);
+}
+
+#[test]
+fn insert_image_dialog_repick_updates_auto_alt_but_keeps_manual_and_selected_text() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let pics = Fixture::new();
+    let a = external_png(&pics, "alpha.png", 12);
+    let b = external_png(&pics, "beta.png", 13);
+    let c = external_png(&pics, "gamma.png", 14);
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+
+    // Auto-filled A -> picking B replaces it with B.
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &a);
+    assert_eq!(label(&rt), "alpha");
+    choose(&mut rt, &b);
+    assert_eq!(label(&rt), "beta");
+    // Manual edit wins over later picks.
+    set_label(&mut rt, "My caption");
+    choose(&mut rt, &c);
+    assert_eq!(label(&rt), "My caption");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    let cn = hashed("gamma", &fs::read(&c).unwrap(), "png");
+    assert_eq!(source(&rt), format!("![My caption](<assets/{cn}>)Hello"));
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(source(&rt), "Hello");
+
+    // Text selected in the editor pre-fills Alt text and is never overwritten.
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_selection(0, 5));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    assert_eq!(label(&rt), "Hello");
+    choose(&mut rt, &a);
+    assert_eq!(label(&rt), "Hello");
+    choose(&mut rt, &b);
+    assert_eq!(label(&rt), "Hello");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    let bn = hashed("beta", &fs::read(&b).unwrap(), "png");
+    assert_eq!(source(&rt), format!("![Hello](<assets/{bn}>)"));
+}
+
+#[test]
+fn insert_image_dialog_cleared_auto_alt_inserts_empty_alt_and_resets_between_dialogs() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let pics = Fixture::new();
+    let a = external_png(&pics, "alpha.png", 15);
+    let b = external_png(&pics, "beta.png", 16);
+    let an = hashed("alpha", &fs::read(&a).unwrap(), "png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &a);
+    assert_eq!(label(&rt), "alpha");
+    set_label(&mut rt, "");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none());
+    assert_eq!(source(&rt), format!("![](<assets/{an}>)Hello"));
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+
+    // Cancel resets the remembered auto-fill: a later selection equal to the old
+    // auto value is treated as user text, not as an auto-fill.
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &a);
+    assert_eq!(label(&rt), "alpha");
+    cancel_dialog(&mut rt);
+    rt.update(|s, _| {
+        let e = s.active_doc_mut().unwrap().editor_mut();
+        e.set_caret(0);
+        e.insert("alpha");
+        e.set_selection(0, 5);
+    });
+    settle(&mut rt);
+    insert_menu(&mut rt, "format-menu-insert-image");
+    assert_eq!(label(&rt), "alpha");
+    choose(&mut rt, &b);
+    assert_eq!(label(&rt), "alpha");
+    cancel_dialog(&mut rt);
+}
+
+#[test]
+fn insert_image_dialog_special_filename_characters_give_safe_alt_text() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "");
+    let pics = Fixture::new();
+    let bracket = external_png(&pics, "[draft] 图片.png", 17);
+    let bn = hashed("draft- 图片", &fs::read(&bracket).unwrap(), "png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-image");
+    choose(&mut rt, &bracket);
+    assert_eq!(label(&rt), "[draft] 图片");
+    rt.click("format-insert-submit");
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none(), "{:?}", rt.state.formatting.insert.error);
+    assert!(rt.state.formatting.insert.error.is_none());
+    let text = source(&rt);
+    assert!(text.starts_with("![\\[draft\\] 图片]("), "{text}");
+    assert_eq!(text, format!("![\\[draft\\] 图片](<assets/{bn}>)"));
+
+    // Control characters are dropped from the default Alt text.
+    #[cfg(unix)]
+    {
+        let ctrl = external_png(&pics, "a\tb\u{202e}c.png", 18);
+        let end = source(&rt).len();
+        rt.update(move |s, _| {
+            let e = s.active_doc_mut().unwrap().editor_mut();
+            e.set_caret(end);
+            e.insert("\n\n");
+        });
+        settle(&mut rt);
+        let end = source(&rt).len();
+        rt.update(move |s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(end));
+        insert_menu(&mut rt, "format-menu-insert-image");
+        choose(&mut rt, &ctrl);
+        assert_eq!(label(&rt), "abc");
+        cancel_dialog(&mut rt);
+    }
+}
+
+#[test]
+fn insert_link_dialog_does_not_fill_label_from_chosen_file() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "Hello");
+    let other = f.file("Other Page.md", "x");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    insert_menu(&mut rt, "format-menu-insert-link");
+    choose(&mut rt, &other);
+    assert_eq!(rt.state.formatting.insert.destination.text, "Other Page.md");
+    assert_eq!(label(&rt), "", "Insert link label is unchanged");
+    cancel_dialog(&mut rt);
+}
+
+#[test]
+fn dropped_images_use_original_stem_as_alt_text_with_escaped_punctuation() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "");
+    let pics = Fixture::new();
+    let ext = pics.file("[draft] Photo.png", "");
+    fs::write(&ext, PNG).unwrap();
+    fs::create_dir(assets(&doc)).unwrap();
+    fs::write(assets(&doc).join("inside logo.png"), PNG).unwrap();
+    let sibling = f.file("图 片.webp", "");
+    fs::write(&sibling, b"webp").unwrap();
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.drop_files(
+        vec![ext.clone(), assets(&doc).join("inside logo.png"), sibling.clone()],
+        Some((500., 300.)),
+    );
+    settle(&mut rt);
+    let text = source(&rt);
+    let en = hashed("draft- Photo", PNG, "png");
+    let sn = hashed("图 片", b"webp", "webp");
+    assert_eq!(
+        text,
+        format!("![\\[draft\\] Photo](<assets/{en}>)\n![inside logo](<assets/inside logo.png>)\n![图 片](<assets/{sn}>)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn pasted_clipboard_image_keeps_empty_alt_text() {
+    let f = Fixture::new();
+    let doc = f.file("note.md", "");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    edit_mode(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(0));
+    image_paste(&mut rt);
+    assert_eq!(source(&rt), format!("![](assets/{})", hashed("pasted", PNG, "png")));
 }
