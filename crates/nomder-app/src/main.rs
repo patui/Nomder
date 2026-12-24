@@ -58,3 +58,6 @@ mod diagnostics_tests;
 mod live_edit_tests;
 #[cfg(test)]
 mod version_tests;
+
+#[cfg(test)]
+mod editor_scrollbar_tests;
