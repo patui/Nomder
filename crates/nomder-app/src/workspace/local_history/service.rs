@@ -59,8 +59,9 @@ impl Service{
        Task::Capture{path,before,after,kind,label}=>{let doc=h.bind(Some(&path))?;let at=now();
         // Preserve the actual baseline of this transaction even if an unsaved named checkpoint already exists.
         // capture() deduplicates adjacent automatic content, including repeated pending save observations.
-        if let Some(b)=before{if kind==Kind::External&&b!=after{h.capture(doc,at,Kind::External,"Before external change",&b)?;}else if b!=after{h.capture(doc,at,Kind::Automatic,"Original on disk",&b)?;}}
-        Ok(Reply::Saved(h.capture(doc,at,kind,&label,&after)?))}
+        if let Some(b)=before{if kind==Kind::External{if b!=after{h.capture(doc,at,Kind::External,"Before external change",&b)?;}}else{h.capture_original(doc,at,&b)?;}}
+        let id=if kind==Kind::Automatic&&label=="Original on disk"{h.capture_original(doc,at,&after)?}else{h.capture(doc,at,kind,&label,&after)?};
+        Ok(Reply::Saved(id))}
        Task::Page{path,before}=>Ok(Reply::Page(match h.lookup(&path)?{Some(d)=>h.versions(d,before,100)?,None=>vec![]})),
        Task::WorkbenchPage{path,before,working}=>Ok(Reply::WorkbenchPage(match h.lookup(&path)?{Some(d)=>h.versions_for_workbench(d,before,100,working.as_deref())?,None=>WorkbenchPage{versions:vec![],hidden_id:None,different_ids:None}})),
        Task::Preview{path,id}=>{let d=h.lookup(&path)?.ok_or_else(||error("No history for this file"))?;let v=h.read(d,id)?;let len=v.len()as u64;

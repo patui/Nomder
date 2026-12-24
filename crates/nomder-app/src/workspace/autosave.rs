@@ -279,7 +279,7 @@ impl State {
             if std::fs::metadata(&path).is_ok_and(|m| m.permissions().readonly()) {
                 Some("The original is marked read-only.".into())
             } else {
-                match self.save_at(i, path) {
+                match self.auto_save_at(i, path) {
                     Ok(()) => return true,
                     Err(err) => Some(err),
                 }

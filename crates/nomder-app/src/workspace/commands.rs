@@ -121,7 +121,11 @@ impl State {
     }
 
     pub(crate) fn save_at(&mut self, i: usize, path: PathBuf) -> Result<(), String> {
-        self.save_to(i, path, None)
+        self.save_to(i, path, None, true)
+    }
+
+    pub(super) fn auto_save_at(&mut self, i: usize, path: PathBuf) -> Result<(), String> {
+        self.save_to(i,path,None,false)
     }
 
     pub(super) fn save_conflict_copy_at(
@@ -133,10 +137,10 @@ impl State {
         if path.extension().is_none() {
             path.set_extension("md");
         }
-        self.save_to(i, path, Some(original))
+        self.save_to(i, path, Some(original), true)
     }
 
-    fn save_to(&mut self, i: usize, path: PathBuf, conflict_source: Option<&Path>) -> Result<(), String> {
+    fn save_to(&mut self, i: usize, path: PathBuf, conflict_source: Option<&Path>, explicit:bool) -> Result<(), String> {
         if self.docs[i].large.is_some() {
             return Err(READ_ONLY.into());
         }
@@ -194,7 +198,8 @@ impl State {
             }
         };
         // Observe the successful write; a full, failed or disabled history store cannot change this outcome.
-        self.history.commit(d.id, &path, same_file.then(|| (d.disk_source(),d.bom)), &d.editor().text,d.bom);
+        if !same_file { self.history.flush_document(d); }
+        self.history.commit(d.id, &path, same_file.then(|| (d.disk_source(),d.bom)), &d.editor().text,d.bom,explicit);
         d.mark_editor_saved();
         d.modified = modified;
         d.len = len;
@@ -275,6 +280,8 @@ impl State {
         }
         if let Some(path) = d.path.clone().filter(|_| !copy) {
             if !d.dirty() {
+                let i=self.active_index().expect("active document");
+                self.history.flush_document(&self.docs[i]);
                 return;
             }
             let i = self.active_index().expect("active document");

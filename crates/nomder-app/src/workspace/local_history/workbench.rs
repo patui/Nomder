@@ -30,11 +30,14 @@ pub(crate) struct Workbench {
     queued: Option<Job>,
     proof: Option<VerifiedSelection>,
     preparing: Option<u64>,
+    // A rejected/stale restore must not be silently replaced by an automatic
+    // comparison of the new working copy. Require deliberate re-selection.
+    reselect_after_restore_change: bool,
     editor_return: Option<(u64,[f32;2])>,
 }
 impl Default for Workbench {
     fn default() -> Self {
-        Self { model:Model::new(String::new()),screen:None,running:None,queued:None,proof:None,preparing:None,editor_return:None }
+        Self { model:Model::new(String::new()),screen:None,running:None,queued:None,proof:None,preparing:None,reselect_after_restore_change:false,editor_return:None }
     }
 }
 impl Workbench {
@@ -57,7 +60,7 @@ impl Workbench {
         }
     }
     fn dismiss(&mut self) {
-        self.screen=None;self.queued=None;self.proof=None;self.preparing=None;
+        self.screen=None;self.queued=None;self.proof=None;self.preparing=None;self.reselect_after_restore_change=false;
         // Replace the entire model: queued events and results from the old screen cannot match.
         self.model=Model::new(String::new());
     }
@@ -156,6 +159,7 @@ impl State {
             Request::Compare(stamp,rev)=>{
                 let view=&self.history.workbench.model;
                 if !stamp.same(&view.compare_stamp())||view.selected!=Some(rev){return}
+                self.history.workbench.reselect_after_restore_change=false;
                 self.history.workbench.proof=None;self.history.workbench.preparing=None;
                 let eligible=self.active_doc().is_some_and(|d|d.editable()&&d.editor().text.len()<=Ready::MAX_BYTES);
                 if !eligible {
@@ -174,10 +178,11 @@ impl State {
     pub(super) fn history_page_done(&mut self,stamp:Stamp,query:String,page:Result<WorkbenchPage,String>,tx:&mut Tx)->bool {
         // A row hidden against a stale working-copy snapshot must never reach the current page.
         if !self.history.workbench.screen.as_ref().is_some_and(|s|self.active_doc().is_some_and(|d|d.id==s.binding.tab&&d.preview_revision==s.revision&&working_stamp(d)==s.working)){return false}
+        let explicit=self.history.workbench.reselect_after_restore_change;
         let model=&mut self.history.workbench.model;
         if !stamp.same(&model.page_stamp()) {return false}
         if !model.deliver_page(&stamp,page.map(|v|rows_from_workbench(v,&query,when))) {return false}
-        if model.selected.is_none() {
+        if model.selected.is_none() && !explicit {
             // Search keeps explicit matching milestones available even when equal. Without a
             // query auto-compare only a version that metadata proves differs; no fixed row index.
             let candidate=if query.trim().is_empty(){model.rows.iter().find(|r|r.auto_pick)}else{model.rows.first()};
@@ -232,6 +237,7 @@ impl State {
                     let next_revision=d.preview_revision;let next_working=working_stamp(d);
                     let saved=!d.dirty();
                     let view=&mut self.history.workbench;
+                    view.reselect_after_restore_change|=view.model.restore!=RestoreStage::Idle||view.preparing.is_some();
                     if let Some(s)=view.screen.as_mut(){s.revision=next_revision;s.working=next_working;}
                     view.model.invalidate_compare();view.model.current_id=None;view.model.saved=saved;
                     view.model.status="The working copy changed. Select a version to compare again.".into();
@@ -243,7 +249,7 @@ impl State {
         }
         let invalid=self.history.workbench.proof.as_ref().is_some_and(|p|!self.active_doc().is_some_and(|d|
             d.editable()&&d.resident()&&!d.disk_changed&&d.editor().content_revision()==p.generation));
-        if invalid{let w=&mut self.history.workbench;w.proof=None;w.preparing=None;w.model.writable=false;w.model.restore=RestoreStage::Idle;
+        if invalid{let w=&mut self.history.workbench;w.reselect_after_restore_change|=w.model.restore!=RestoreStage::Idle||w.preparing.is_some();w.proof=None;w.preparing=None;w.model.writable=false;w.model.restore=RestoreStage::Idle;
             w.model.status="The working copy changed. Select a version to compare again.".into();changed=true;}
         let w=&mut self.history.workbench;
         if w.running.as_ref().is_some_and(|(_,j)|j.is_finished()){

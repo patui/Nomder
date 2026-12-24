@@ -1,19 +1,22 @@
 //! App observer for local history. Only completed source transactions reach capture().
 //! History failures never clear dirty/conflict state, remove drafts, or reverse a successful save.
 mod service;
+mod cadence;
+mod capture;
 pub(crate) mod workbench;
 use crate::ui::history_view::model::Stamp;
 use self::service::{Reply,Service,Text};
 use super::{Document,State};
 use nomder_core::history::{Kind,Version};
 use rune::{TextEdit,Tx};
-use std::{collections::HashMap,path::{Path,PathBuf},time::Duration};
+use std::{collections::HashMap,path::{Path,PathBuf},time::{Duration,Instant}};
 #[derive(Clone)]struct Live{tab:u64,path:PathBuf,open:std::sync::Arc<()>}
-enum Intent{Background,Automatic(Live),Manual(Live,String),Move(u64,String),Page(Live),Preview(Live),RoutePage(Live,Stamp,String),RouteCompare(Live,Stamp),RestoreEdit(Live,Stamp,Option<u64>)}
+enum Intent{Background,Baseline(Live),Automatic(Live,cadence::Offer,bool),Manual(Live,String),Move(u64,String),Page(Live),Preview(Live),RoutePage(Live,Stamp,String),RouteCompare(Live,Stamp),RestoreEdit(Live,Stamp,Option<u64>)}
 #[derive(Default)]
 pub(crate) struct Bridge{
  pub(crate) workbench:workbench::Workbench,
  profile:Option<PathBuf>,worker:Option<Service>,routes:HashMap<u64,Live>,pending:HashMap<u64,Intent>,seen:HashMap<u64,PathBuf>,
+ captures:HashMap<u64,capture::CaptureState>,capture_epoch:Option<Instant>,
  pub(crate) naming:Option<(u64,PathBuf)>,pub(crate) name:TextEdit,pub(crate) naming_ticket:Option<u64>,
  // Only authenticated per-tab reads can populate this transient state. The future history route may consume it.
  pub(crate) rows:Option<(u64,Vec<Version>)>,pub(crate) preview:Option<(u64,String,u64)>,read_ticket:Option<u64>,pub(crate) issue:Option<String>,
@@ -30,22 +33,20 @@ impl Bridge{
  }
  pub fn retarget(&mut self,id:u64,path:&Path){if self.enabled(){self.route(id,path);}}
  fn live(&self,r:&Live)->bool{self.routes.get(&r.tab).is_some_and(|old|std::sync::Arc::ptr_eq(&old.open,&r.open)&&old.path==r.path)}
- pub fn commit(&mut self,id:u64,path:&Path,before:Option<(&str,bool)>,text:&str,bom:bool){
-  if !self.enabled(){return} let open=self.route(id,path);let first=self.seen.get(&id).is_none_or(|p|p!=path);
-  let old=before.filter(|_|first).map(|(text,bom)|Text{text,bom});let result=self.service().and_then(|w|w.capture(path,old,Text{text,bom},Kind::Automatic,"").map_err(|e|e.to_string()));
-  // Being queued is not a durable receipt. Keep offering the previous baseline until a save actually succeeds.
-  let _=self.track(result,Intent::Automatic(open));
+ pub fn commit(&mut self,id:u64,path:&Path,before:Option<(&str,bool)>,text:&str,bom:bool,explicit:bool){
+  self.observe_commit(id,path,before,text,bom,explicit);
  }
  /// Called only when disk refresh has positively identified a change and is about to replace the resident clean buffer.
  pub fn external(&mut self,d:&Document,incoming:&nomder_core::files::Disk){
   if !self.enabled()||incoming.source.is_some()||!d.editable(){return}let Some(p)=&d.path else{return};
+  self.flush_document(d);self.reset_after_external(d.id);
   let r=self.service().and_then(|w|w.capture(p,Some(Text{text:d.disk_source(),bom:d.bom}),Text{text:&incoming.text,bom:incoming.bom},Kind::External,"External update").map_err(|e|e.to_string()));let _=self.track(r,Intent::Background);
  }
  pub fn stage(&mut self,id:u64,old:&Path,new:&Path,physical:(u64,u64),baseline:&str,bom:bool,name:&str)->Result<u64,String>{
   let request=self.service().and_then(|w|w.stage_move(old,new,physical,Text{text:baseline,bom}).map_err(|e|e.to_string()));self.track(request,Intent::Move(id,name.into()))
  }
  fn finish_move(&mut self){let req=self.service().and_then(|w|w.resolve_move().map_err(|e|e.to_string()));let _=self.track(req,Intent::Background);}
- pub fn forget(&mut self,id:u64){self.routes.remove(&id);self.seen.remove(&id);if self.naming.as_ref().is_some_and(|v|v.0==id){self.naming=None;self.naming_ticket=None}
+ pub fn forget(&mut self,id:u64){self.routes.remove(&id);self.seen.remove(&id);self.captures.remove(&id);if self.naming.as_ref().is_some_and(|v|v.0==id){self.naming=None;self.naming_ticket=None}
   if self.rows.as_ref().is_some_and(|v|v.0==id){self.rows=None}
   if self.preview.as_ref().is_some_and(|v|v.0==id){self.preview=None}}
  pub fn shutdown(&mut self){if let Some(w)=&mut self.worker{w.finish();while let Some(done)=w.try_done(){if let Err(e)=done.result{eprintln!("Nomder: local history checkpoint did not complete: {e}")}}}}
@@ -88,7 +89,14 @@ impl State{
     (Intent::RoutePage(..)|Intent::RouteCompare(..)|Intent::RestoreEdit(..),_)=>{},
     (Intent::Move(id,name),Ok(Reply::MoveReady))=>{self.resume_history_rename(id,&name,done.ticket);self.history.finish_move();changed=true;}
     (Intent::Move(..),Err(e))=>{self.history_rename_failed(done.ticket);self.status=format!("Rename not applied: {e}");changed=true;}
-    (Intent::Automatic(r),Ok(Reply::Saved(_)))if valid(self,&r)=>{self.history.seen.insert(r.tab,r.path);}
+    (Intent::Baseline(r),answer)if valid(self,&r)=>{
+     let success=matches!(answer,Ok(Reply::Saved(_)));self.history.finish_baseline(&r,done.ticket,success);
+     if let Err(e)=answer{self.history.issue=Some(e.to_string());changed=true;}
+    }
+    (Intent::Automatic(r,offer,baseline),answer)if valid(self,&r)=>{
+     let success=matches!(answer,Ok(Reply::Saved(_)));self.history.finish_checkpoint(&r,offer,baseline,success);
+     if let Err(e)=answer{self.history.issue=Some(e.to_string());changed=true;}
+    }
     (Intent::Manual(r,label),Ok(Reply::Saved(_)))if valid(self,&r)=>{
      if self.history.naming_ticket==Some(done.ticket){
       self.history.naming_ticket=None;
@@ -106,6 +114,7 @@ impl State{
     (_,Err(e))=>{self.history.issue=Some(e.to_string());changed=true;},_=>{}
    }
   }
+  self.history.poll_captures(&self.docs,tx);
   if let Some(e)=self.history.issue.take(){self.status=format!("Local history unavailable: {e}");changed=true;}
   changed|=self.poll_history_workbench(tx);
   if !self.history.pending.is_empty(){tx.wake_after(Duration::from_millis(20));}changed
@@ -174,7 +183,38 @@ mod app_replay {
     let original = rows.iter().find(|v| v.label=="Original on disk").unwrap();
     rt.state.read_local_version(id,original.id).unwrap();
     wait(&mut rt,|s| s.history.preview.is_some());
-    assert_eq!(rt.state.history.preview.as_ref().unwrap().1, first_saved);
+    // Failed queue/storage must not replace the actual first original with
+    // an already-edited version when the next save eventually succeeds.
+    assert_eq!(rt.state.history.preview.as_ref().unwrap().1, "original");
+ }
+
+ #[test]
+ fn cadence_observes_only_changed_saves_and_flushes_final_committed_bytes(){
+    let f=Fixture::new();let a=f.file("A.md","original");let profile=f.0.join("profile");
+    let mut rt=runtime(std::slice::from_ref(&a));rt.state.history.configure(profile.clone());
+    let id=rt.state.active_id().unwrap();assert!(snapshots(&mut rt,id).is_empty());
+    for _ in 0..5 {
+        rt.update(|s,_|{
+            let e=s.active_doc_mut().unwrap().editor_mut();e.set_caret(e.text.len());e.insert(" x");
+            let i=s.active_index().unwrap();s.auto_save_at(i,a.clone()).unwrap();
+        });
+    }
+    wait(&mut rt,|s|s.history.seen.contains_key(&id)&&s.history.pending.is_empty());
+    let rows=snapshots(&mut rt,id);assert_eq!(rows.len(),1);assert_eq!(rows[0].label,"Original on disk");
+    let saved=fs::read_to_string(&a).unwrap();
+    rt.state.history.capture_epoch=Some(Instant::now()-Duration::from_secs(31));
+    wait(&mut rt,|s|s.history.captures.get(&id).is_some_and(|state|state.cadence.flush_offer().is_none())&&s.history.pending.is_empty());
+    let rows=snapshots(&mut rt,id);assert_eq!(rows.len(),2);
+    rt.state.history.capture_epoch=Some(Instant::now()-Duration::from_secs(3600));rt.frame(1./60.);
+    assert_eq!(snapshots(&mut rt,id).len(),2);assert_eq!(fs::read_to_string(&a).unwrap(),saved);
+    rt.update(|s,_|{
+        let e=s.active_doc_mut().unwrap().editor_mut();e.set_caret(e.text.len());e.insert(" final");let i=s.active_index().unwrap();s.auto_save_at(i,a.clone()).unwrap();
+        assert!(s.close_inner(i));
+    });
+    rt.state.history.shutdown();drop(rt);
+    let mut rt=runtime(std::slice::from_ref(&a));rt.state.history.configure(profile);
+    let id=rt.state.active_id().unwrap();let rows=snapshots(&mut rt,id);assert_eq!(rows.len(),3);
+    assert_eq!(fs::read_to_string(&a).unwrap(),format!("{saved} final"));
  }
 
 }

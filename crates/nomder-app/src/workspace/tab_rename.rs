@@ -129,6 +129,7 @@ impl State {
         }
         if self.history.enabled() && dest!=*old && approved.is_none() {
             if pending.history_ticket.is_some(){return Ok(())}
+            if !self.history.flush_document(d){return Err("Local history is busy. Retry Rename when the pending checkpoint can be saved.".into())}
             let t=self.history.stage(id,old,&dest,pending.source.physical_id(),d.disk_source(),d.bom,name)?;
             pending.history_ticket=Some(t);self.status="Preparing local history for rename…".into();return Ok(())
         }

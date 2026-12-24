@@ -54,7 +54,14 @@ def main():
         # A disk change during a real confirmation cannot supply consent for replacing another source.
         with c.inspector.Inspector(a.binary.resolve(),t/"external",[doc],state=state,autosave=False,watching=False,size=(1720,1020)) as ui:
             c.tap(ui,"mode-editor");c.replace(ui,"input",dirty);open_old(ui)
-            doc.write_bytes(bom+b"external");c.tap(ui,"history-restore-confirm")
+            doc.write_bytes(bom+b"external")
+            # A watcher/poll can invalidate the confirmation before the click
+            # reaches the native frame. Both interleavings must refuse the
+            # restore, keep the external bytes, and report the changed copy.
+            if c.node(ui,"history-restore-confirm"):
+                try:c.tap(ui,"history-restore-confirm")
+                except AssertionError as e:
+                    if c.node(ui,"history-restore-confirm") or not any(msg in str(e) for msg in ("no element with key", "no key history-restore-confirm")):raise
             c.wait(lambda:c.text_(ui,"Restore not applied") or c.text_(ui,"working copy changed"),"no refusal for external change")
             assert doc.read_bytes()==bom+b"external"
             c.tap(ui,"history-back");assert c.text_(ui,dirty) or c.node(ui,"input"),"editor not mounted"

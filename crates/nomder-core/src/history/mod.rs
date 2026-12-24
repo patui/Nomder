@@ -78,6 +78,19 @@ impl History {
   let bytes=disk::limited(&disk::blob(&self.root,v.id),limit.min(MAX_BODY))?;
   if bytes.len()as u64!=v.len||format::checksum(&bytes)!=v.sum{return Err(err("Snapshot content is damaged"))} Ok(bytes)
  }
+ /// Idempotent capture of an actual old on-disk baseline. A delayed worker
+ /// receipt or a lifecycle flush may retry the same original after another
+ /// version was inserted. Do not confuse this with ordinary A→B→A edits,
+ /// which remain meaningful and use capture() unchanged.
+ pub fn capture_original(&self,doc:DocId,at:u64,bytes:&[u8])->io::Result<u64>{
+  if bytes.len()>MAX_BODY||std::str::from_utf8(bytes).is_err(){return Err(err("Unsupported history input"))}
+  let ix=self.current()?;if !ix.docs.contains_key(&doc){return Err(err("Document binding not found"))}
+  let sum=format::checksum(bytes);
+  for v in ix.versions.iter().rev().filter(|v|v.doc==doc&&v.kind==Kind::Automatic&&v.label=="Original on disk"&&v.len==bytes.len() as u64&&v.sum==sum){
+    if body(&self.root,v)?==bytes{return Ok(v.id)}
+  }
+  self.capture(doc,at,Kind::Automatic,"Original on disk",bytes)
+ }
  pub fn capture(&self,doc:DocId,at:u64,kind:Kind,label:&str,bytes:&[u8])->io::Result<u64>{
   if bytes.len()>MAX_BODY||std::str::from_utf8(bytes).is_err()||label.len()>256{return Err(err("Unsupported history input"))}
   let mut ix=self.current()?;if !ix.docs.contains_key(&doc){return Err(err("Document binding not found"))}
