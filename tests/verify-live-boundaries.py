@@ -382,9 +382,10 @@ def history_empty(ui,run,filename="Actual.md"):
 def b04(binary,out,reverse=True,raw_cross=True):
     out.mkdir();sink=out/"Clipboard.md";sink.write_bytes(BOM+b"KEEP")
     fence=chr(96)*3
-    original=f'Before [Label](./private.md "Title") tail\r\n\r\n{fence}md\r\nRAW content\r\n{fence}\r\n\r\nAfter\r\n'
-    shown=f'Before Label tail\r\n\r\n{fence}md\r\nRAW content\r\n{fence}\r\n\r\nAfter\r\n'
+    original=f'Before [Label](./private.md "Title") tail\r\n\r\n {fence}md\r\nRAW content\r\n{fence}\r\n\r\nAfter\r\n'
+    shown=f'Before Label tail\r\n\r\n {fence}md\r\nRAW content\r\n{fence}\r\n\r\nAfter\r\n'
     with host(binary,out/"native",original,shown,extra=[sink],allow_raw=True) as (ui,p,st):
+        assert node(ui,"live-source-hint"),"indented fence must remain an explicit raw object"
         seed_clipboard(ui,sink)
         tap_tab(ui,"Actual.md");mode(ui,"live",shown)
         l=offset(ui,"Label",2)
@@ -411,10 +412,11 @@ def b06(binary,out,kind):
         action=("Tab",{"shift":True});needle="Second";inside=1
     else:
         fence=chr(96)*3
-        raw=f"- First\r\n\r\n{fence}md\r\nRaw code\r\n{fence}\r\n\r\nTail\r\n"
-        shown=f"First\r\n\r\n{fence}md\r\nRaw code\r\n{fence}\r\n\r\nTail\r\n"
+        raw=f"- First\r\n\r\n {fence}md\r\nRaw code\r\n{fence}\r\n\r\nTail\r\n"
+        shown=f"First\r\n\r\n {fence}md\r\nRaw code\r\n{fence}\r\n\r\nTail\r\n"
         action=("Tab",{});needle="First";inside=1
     with host(binary,out,raw,shown,allow_raw=(kind=="raw")) as (ui,p,st):
+        if kind=="raw":assert node(ui,"live-source-hint"),"indented fence must remain raw"
         a=offset(ui,needle,inside)
         if kind=="raw":
             b=offset(ui,"Raw code",2);directed(ui,b,a);pair=[b,a]

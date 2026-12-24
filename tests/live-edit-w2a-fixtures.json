@@ -129,7 +129,7 @@
       "source": "- 原文\r\n\r\n```md\r\n- [x] literal\r\n> [link](./a.md)\r\n```\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
       "expected_source": "- 原生文\r\n\r\n```md\r\n- [x] literal\r\n> [link](./a.md)\r\n```\r\n\r\n<b>raw</b>\r\n\r\n\\- escaped\r\n\r\nTail",
       "steps": "In first rendered item between 原 and 文 type 生, save.",
-      "additional_assertions": "Every byte after first body unchanged. Fence/HTML/escaped text visible as raw; no fake checkbox/link action in fenced literal. No parser context leak.",
+      "additional_assertions": "Every byte after first body unchanged. Native code body literal; HTML/escaped text remain visibly raw; no fake checkbox/link action in fenced literal. No parser context leak.",
       "sha256": {
         "before.md": "1bb637fc191a4f18ce0c98659eaf45a0e97e331a3c22da328379f9b7cef25dbf",
         "expected.md": "d14af6ff6c1c1b8bc3eb6608807a685eac42eff508fd00844c596ba92f2eabd3"

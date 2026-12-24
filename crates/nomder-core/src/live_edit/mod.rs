@@ -60,6 +60,8 @@ pub struct Projection {
     items: Vec<ListItem>,
     /// Parser-certified structural rows. Markers belong to the view, not editable bytes.
     pub lines: Vec<StructuralLine>,
+    /// Exact, top-level fenced code body certificates in this disposable view.
+    pub code_blocks: Vec<CodeBlock>,
     row_mode: RowMode,
     pub raw_blocks: Vec<RawBlock>,
     hidden: Vec<Hidden>,
@@ -79,12 +81,17 @@ pub struct Change {
     pub source: Range<usize>,
     pub replacement: String,
     pub next: Projection,
+    /// Code-body changes are written byte-for-byte, even with CRLF.
+    pub exact_code: bool,
 }
 
 /// Coordinates for a native row adornment. Source and display are deliberately distinct.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StructuralLine {
+    /// Canonical physical source row, used for list/task identity.
     pub row: usize,
+    /// Physical LF row in Projection.visible, used only for native layout.
+    pub display_row: usize,
     pub prefix: Range<usize>,
     pub body_start: usize,
     pub body_end: usize,
@@ -164,6 +171,7 @@ struct ListItem {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StructuralEdit {
+    Enter,
     Backspace,
     Delete,
     Cut,
@@ -182,6 +190,8 @@ pub struct StructuralChange {
     pub next: Projection,
 }
 mod boundary;
+mod code;
+pub use code::CodeBlock;
 mod mapping;
 mod parse;
 mod structures;
@@ -194,3 +204,6 @@ mod structure_tests;
 
 #[cfg(test)]
 mod boundary_tests;
+
+#[cfg(test)]
+mod code_tests;

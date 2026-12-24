@@ -100,14 +100,14 @@ fn body_boundaries_certify_styled_quote_rules_and_mixed_raw() {
     let p = Projection::parse(src).unwrap();
     assert_eq!(
         p.visible,
-        "Hello\r\n文\r\n\r\n\r\n\r\n```md\r\n- [ ] literal\r\n```"
+        "Hello\r\n文\r\n\r\n\r\n\r\n- [ ] literal"
     );
     assert_eq!(p.lines.len(), 3);
     assert_eq!(p.lines[0].kind, LineKind::Quote);
     assert_eq!(p.lines[1].row, 1);
     assert_eq!(p.lines[2].kind, LineKind::Rule);
-    assert_eq!(p.raw_blocks.len(), 1);
-    assert_eq!(p.raw_blocks[0].kind, RawKind::Code);
+    assert!(p.raw_blocks.is_empty());
+    assert_eq!(p.code_blocks.len(),1);
     assert_eq!(p.caret(0).unwrap(), 4);
 }
 /// Checks output against source spelling deliberately independent of our own endpoints:
