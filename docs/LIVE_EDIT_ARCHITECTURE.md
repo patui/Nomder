@@ -159,3 +159,47 @@ The actual grid's right-click / native context-menu keyboard action and active-c
 A distinct table-topology transaction calls the existing byte-exact physical table planner. The planner's verified local parser witness and protected splice must agree with a fresh full-document source projection: exact target topology and destination cell, unchanged other tables, code and list identities, roots, source markers, outer hidden/style/raw regions, and native global table capacity. Mixed LF/CRLF may expose a different *existing* table-terminal line ending after deletion; only that certified display splice is permitted. No serializer, inferred cell identity or hidden delimiter edits are authorized. The actual original directed source selection is retained for Undo, even when a right-click action targets a different table. Nonempty rows and all column deletions require confirmation of the exact physical target.
 
 The source transaction is one recorded replacement in the original source TextEdit undo group. On accepted topology changes the old outer input epoch, child model, cell hit and layout tickets retire even when display text is equal; exactly one native child is reconstructed at the planner's destination caret. Existing source-dirty, autosave, conflict and history paths remain authoritative. Reject unresolved IME, pending input, external conflict, no-op and unproved/budget-exceeding actions without a source/clipboard/history write. Tab/Enter navigate existing cells; inserting rows is an explicit action, never a side effect of traversal. Rich inline cells are not in this stage.
+
+### W3b2b — Direct rich inline table cells and first-pointer entry
+
+The real full-document parser and upstream RawTableSource remain the two
+physical cell witnesses. Each regular top-level table has disposable relative
+inline certificates beside its raw cells. The certificate retains exact
+parser event coverage, relative visible text, hidden open/close delimiter
+intervals and style runs. Strong/emphasis/strike/direct inline code and
+simple inline link labels can be projected when every source and visible byte
+is proven. Existing link destination/title spelling remains immutable during
+label editing. Unknown transformations, normalized code, escaped pipes,
+entities, references, media and unproved syntax retain exact raw-source
+fallback. There is no serializer or second persistent table model.
+
+Static cell text and the active native child share the same style spans and
+decorations. On first pointer entry, the last presented static text layout
+resolves the actual window point to a visible UTF-8 offset, before mounting
+the native field. Recheck the physical cell/source and document-selection
+tickets; missing or stale geometry never guesses a terminal caret. Empty
+cells have one exact position; keyboard entry uses a defined default.
+Source-restored positions inside hidden syntax may use a designated read-only
+raw selection and explicit Source route instead of silently changing identity.
+
+The existing CellChange owner makes one canonical source transaction using
+a selection-anchored minimal splice and full-document reparse proof. It
+retains unaffected cell and parser/style witnesses, protects hidden marker
+bytes, exact directed selection and all other source regions. Inline format
+commands use the same command registry and exact active cell certificate:
+only explicit direct bold/italic/strike/code operations with a provable new
+or removed marker pair are authorized. The ordinary input path never
+implicitly rewrites protected syntax. Failed Cut keeps clipboard and source
+unchanged; attempted input recovery, IME, history, conflict and autosave
+remain source-owned. Structure commands continue to use the existing physical
+table planner and preserve relative inline witnesses when moving cells.
+Deletion of entire rich marked runs across hidden boundaries and certified
+transformed-token editing remain separate follow-up gates.
+
+Table diagnosis uses the existing rotating typed local app log. Bounded
+projection reason metadata, first-pointer geometry outcomes, source/field
+revisions and directed selection offsets, table transaction outcomes,
+IME/clipboard/structure/history and save guards use only closed codes,
+booleans and numeric metadata. Frequent accepted typing is aggregated and
+flushed when its active owner retires. No document content, path, URL,
+clipboard/IME text or network upload is recorded by these events.

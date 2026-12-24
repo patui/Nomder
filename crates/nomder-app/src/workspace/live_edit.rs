@@ -6,13 +6,14 @@ use nomder_core::live_edit::{
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
 mod tables;
-pub(crate) use tables::{CellHitTarget, CellTarget, cell_key, input_key};
+pub(crate) mod table_diag;
+pub(crate) use tables::{CellFormatTarget, CellHitTarget, CellTarget, cell_key, cell_text_key, input_key};
 #[cfg(feature = "table-structure-edit")]
 pub(crate) use tables::{LiveTableActions, LiveTableMenu, TableActionAnchor};
 
 /// Identity of the *mounted* native input. A stale callback for an earlier
 /// surface on the same document must not gate or write its replacement.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct InputTarget {
     pub(crate) doc: u64,
     field: u64,
@@ -78,7 +79,11 @@ pub(crate) struct Surface {
 
 impl Surface {
     fn new(source: &TextEdit) -> Option<Self> {
-        let view = Projection::parse_with_tables(&source.text, tables::resolve).ok()?;
+        let started=std::time::Instant::now();
+        let view=match Projection::parse_with_tables(&source.text,tables::resolve){
+            Ok(v)=>v,Err(reason)=>{table_diag::projection_failure(source.model_id(),source.content_revision(),source.text.len(),reason,started);return None;}
+        };
+        table_diag::projection(&view,source.model_id(),source.content_revision(),source.text.len(),"entry",started);
         let cell = tables::CellSurface::from_selection(&view, source, None);
         let mut field = TextEdit::new(&view.visible);
         let before = (
@@ -352,7 +357,8 @@ impl Document {
             .as_ref()
             .is_some_and(|l| self.mode == Mode::Live && l.current(self.editor()));
         let id = self.id;
-        if can_pin_cell && self.live.as_mut().is_some_and(|l| l.pin_cell(id)) {
+        let source_bytes=if can_pin_cell {self.editor().text.len()}else{0};
+        if can_pin_cell && self.live.as_mut().is_some_and(|l| l.pin_cell(id,source_bytes)) {
             return;
         }
         let pin = self
@@ -445,6 +451,8 @@ impl Document {
                 return true;
             }
         }
+        if let Some(old)=self.live.as_ref(){old.log_canceled_pin_refresh(source.content_revision());}
+        let projection_started=std::time::Instant::now();
         // Canonical commands such as list Enter/Undo can change the projection
         // while the same source model is still mounted. Reuse the native lens
         // (scroll/focus) but retire every callback ticket for the old revision.
@@ -462,6 +470,7 @@ impl Document {
         {
             let selection = (source.anchor, source.focus);
             let revision = source.content_revision();
+            table_diag::projection(&view,source.model_id(),revision,source.text.len(),"refresh",projection_started);
             let visible = (view.to_display(selection.0), view.to_display(selection.1));
             let return_main = self.live.as_ref().and_then(|l| l.cell_return_main());
             let cell = tables::CellSurface::from_selection(&view, source, return_main);
@@ -994,6 +1003,7 @@ impl State {
             return true;
         }
         let rev = d.editor().content_revision();
+        let model=d.editor().model_id();
         // Only a history operation changing an actual native table's
         // certified bytes needs an atomic table/widget geometry commit.
         // Comparing exact table snapshots ignores unrelated source edits
@@ -1023,6 +1033,9 @@ impl State {
                     .map(|t| t.source_snapshot())
                     .eq(previous_tables.iter().map(String::as_str))
             });
+            if !previous_tables.is_empty() || d.live.as_ref().is_some_and(|l|!l.view.tables.is_empty()){
+                table_diag::history(if redo{table_diag::Operation::Redo}else{table_diag::Operation::Undo},table_diag::Outcome::Accepted,model,rev,d.editor().content_revision(),previous_tables.len(),table_changed);
+            }
             if table_changed {
                 tx.instant();
             }

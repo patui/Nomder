@@ -102,6 +102,37 @@ fn witness_matches(local: &RawTable, full: &RawTable, offset: usize) -> bool {
             .all(|(a, b)| row_matches(a, b, offset))
 }
 
+// Shape planner preserves the raw bytes of every moved/surviving cell.
+// The full-document inline parse must also preserve its relative proof.
+fn inline_witness(old:&TableObject,new:&TableObject,action:Action)->bool{
+    let swap=|i,a,b|if i==a{b}else if i==b{a}else{i};
+    for(row,r) in new.rows(){
+        let prior=match(row,action){
+            (Row::Body(i),Action::InsertRow(at)) if i==at=>None,
+            (Row::Body(i),Action::InsertRow(at))=>Some(Row::Body(i-usize::from(i>at))),
+            (Row::Body(i),Action::DeleteRow(at))=>Some(Row::Body(i+usize::from(i>=at))),
+            (Row::Body(i),Action::MoveRow{from,to,..})=>Some(Row::Body(swap(i,from,to))),
+            _=>Some(row)
+        };
+        for col in 0..r.cells.len(){
+            let before=match action{
+                Action::InsertColumn{at,..} if col==at=>None,
+                Action::InsertColumn{at,..}=>Some(col-usize::from(col>at)),
+                Action::DeleteColumn{column,..}=>Some(col+usize::from(col>=column)),
+                Action::MoveColumn{from,to,..}=>Some(swap(col,from,to)),
+                _=>Some(col)
+            };
+            let Some(map)=new.inline_map(row,col)else{return false};
+            match prior.zip(before){
+                Some((r,c)) if old.inline_map(r,c)==Some(map)=>{},
+                None if map.visible.is_empty()&&map.hidden.is_empty()=>{},
+                _=>return false
+            }
+        }
+    }
+    true
+}
+
 impl Projection {
     /// The only legitimate visible-text difference of a plain table
     /// structural edit is the preserved final line terminator of the table.
@@ -325,6 +356,7 @@ impl Projection {
         if expected_span != n.source
             || want.get(n.source.clone()) != Some(spelling.as_str())
             || !witness_matches(&local, &n.raw, n.source.start)
+            || !inline_witness(t,n,action)
         {
             return Err(Refusal::Structural);
         }
@@ -342,16 +374,15 @@ impl Projection {
             row: plan.row,
             column: plan.column,
         };
-        let after = (plan.caret, plan.caret);
-        let lens = next.cell_lens_at(&want, after).ok_or(Refusal::Structural)?;
-        if lens.address != dest {
-            return Err(Refusal::Structural);
-        }
-        let local = (after.0 - lens.window.start, after.1 - lens.window.start);
-        if next.cell_selection(&want, &lens, local).ok() != Some(after)
-            || !valid_endpoint(&want, after.0)
-        {
-            return Err(Refusal::Structural);
+        let lens = next.cell_lens(dest).ok_or(Refusal::Structural)?;
+        // The local physical planner returns the trimmed source start. For a
+        // rich destination the first editable caret is after its opening
+        // delimiters, as proved by that destination's actual inline map.
+        if plan.caret!=lens.window.start{return Err(Refusal::Structural)}
+        let local=(0,0);
+        let after=next.cell_selection(&want,&lens,local)?;
+        if next.cell_local_selection(&want,&lens,after)?!=local||!valid_endpoint(&want,after.0){
+            return Err(Refusal::Structural)
         }
         Ok(Some(TableActionChange {
             expected: raw.to_owned(),

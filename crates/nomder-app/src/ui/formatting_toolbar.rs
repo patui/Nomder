@@ -63,9 +63,10 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
     let mut body = row().key("markdown-format-toolbar").role("toolbar").label("Markdown formatting")
         .w_full().min_w(0.).min_h(if visible { 37. } else { 30. }).px(8.).gap(3.).items_center()
         .fill(p.top).border_sides([0., 0., 1., 0.], p.divider)
-        .on_key(|_: &mut State, ev, tx| {
+        .on_key(|s: &mut State, ev, tx| {
             if ev.key == Key::Escape || (ev.key == Key::Function(6) && ev.mods.shift) {
-                tx.focus("input", true);
+                let key=s.active_doc().and_then(|d|d.live.as_ref()).map(|l|l.focus_key()).unwrap_or_else(||"input".into());
+                tx.focus(key, true);
                 true
             } else { false }
         });
@@ -76,7 +77,10 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
         if visible{body=body.child(separator(p));}
     }
     if visible {
-        let direct=|spec:Spec| command_control(k,spec,enabled,id);
+        let direct=|spec:Spec| {
+            let cell=spec.cell_inline_action().and_then(|a|s.live_cell_format_target(a));
+            command_control(k,spec,enabled||cell.is_some(),id,cell)
+        };
         for a in ACTIONS.into_iter().take(if wide_layout{3}else{display_count}){
             body=body.child(direct(a));
         }
@@ -166,7 +170,7 @@ fn item(target: Option<crate::workspace::formatting::Target>, spec: Spec) -> Men
     })
 }
 
-fn command_control(k:&Kit,spec:Spec,enabled:bool,id:u64)->El{
+fn command_control(k:&Kit,spec:Spec,enabled:bool,id:u64,cell:Option<crate::workspace::live_edit::CellFormatTarget>)->El{
     let glyph=match spec.glyph{
         Glyph::Bold=>&icons::BOLD,Glyph::Italic=>&icons::ITALIC,Glyph::Strike=>&icons::STRIKE,Glyph::Code=>&icons::CODE,
         Glyph::Bullet=>&icons::BULLET,Glyph::Number=>&icons::NUMBER,Glyph::Task=>&icons::TASK,Glyph::CheckedTask=>&icons::CHECKED_TASK,
@@ -174,7 +178,7 @@ fn command_control(k:&Kit,spec:Spec,enabled:bool,id:u64)->El{
         Glyph::Image=>&icons::IMAGE,Glyph::CodeBlock=>&icons::CODE_BLOCK,Glyph::Table=>&icons::TABLE,Glyph::Math=>&icons::MATH,Glyph::Mermaid=>&icons::MERMAID,
     };
     control_with_icon(k,format!("format-{}",spec.key),spec.caption,spec.label,enabled,Some(glyph),
-        move|s,tx|s.run_editor_command(id,spec,tx)).preserve_focus_on_press(true)
+        move|s,tx|{if let Some(target)=cell{s.run_cell_editor_command(target,spec,"toolbar",tx)}else{s.run_editor_command(id,spec,tx)}}).preserve_focus_on_press(true)
 }
 
 fn control(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled: bool,

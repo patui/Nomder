@@ -29,6 +29,12 @@ pub(crate) struct Spec {
 }
 
 impl Spec {
+    pub(crate) fn cell_inline_action(self)->Option<Action>{
+        match self.command {
+            Command::Format(a @ (Action::Bold|Action::Italic|Action::Strike|Action::Code))=>Some(a),
+            _=>None,
+        }
+    }
     const fn new(key: &'static str, caption: &'static str, label: &'static str,
                  glyph: Glyph, command: Command) -> Self {
         Self { key, caption, label, glyph, menu_key: key, menu_label: label,
@@ -89,6 +95,13 @@ pub(crate) fn shortcut(ch: char) -> Option<Spec> {
 enum Invocation { Direct(u64), Menu(Target), Slash(Target, Slot) }
 
 impl State {
+    pub(crate) fn run_cell_editor_command(&mut self, target: crate::workspace::live_edit::CellFormatTarget, spec: Spec, trigger: &'static str, tx: &mut Tx) {
+        let Some(action)=spec.cell_inline_action() else {return;};
+        crate::op_log::set_trigger(trigger);
+        let trace=crate::op_log::CommandTrace::begin(self,spec.key);
+        self.format_live_cell(target,action,tx);
+        trace.finish(self);
+    }
     pub(crate) fn run_editor_command(&mut self, expected: u64, spec: Spec, tx: &mut Tx) {
         self.run_editor_command_from(expected, spec, "toolbar", tx);
     }

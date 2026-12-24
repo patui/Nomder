@@ -3,7 +3,7 @@
 //! is mounted inside the actual cell's native geometry.
 use crate::workspace::{
     State,
-    live_edit::{CellHitTarget, CellTarget, InputTarget, cell_key, input_key},
+    live_edit::{CellHitTarget, CellTarget, InputTarget, cell_key, cell_text_key, input_key},
 };
 use nomder_core::{
     live_edit::{CellAddress, TableObject},
@@ -36,6 +36,9 @@ fn source_fallback(
     base: TextStyle,
     stale: bool,
 ) -> El {
+    if let Some(doc)=s.active_doc(){
+        crate::workspace::live_edit::table_diag::geometry_once(doc.editor().model_id(),doc.editor().content_revision(),t.source.start,stale);
+    }
     // Fail visible, not invisible: exact original table spelling and the
     // explicit Source route when native plan geometry cannot be certified.
     col()
@@ -135,14 +138,17 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
         if header {
             band = band.fill(k.c.layer_01);
         }
-        for (column, cell) in physical.cells.iter().enumerate() {
+        for (column, _cell) in physical.cells.iter().enumerate() {
             let a = CellAddress {
                 table_start: t.source.start,
                 row: r,
                 column,
             };
-            let Some(value) = d.editor().text.get(cell.trimmed.clone()) else {
-                return source_fallback(s, k, t, source, base, false);
+            let Some(value) = t.cell_visible(r,column) else {
+                return source_fallback(s,k,t,source,base,false);
+            };
+            let Some(runs)=t.cell_runs(r,column) else {
+                return source_fallback(s,k,t,source,base,false);
             };
             let mark = if header {
                 TextStyle {
@@ -175,10 +181,12 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
             );
             if let Some(c) = l.cell.as_ref().filter(|c| c.lens.address == a) {
                 let ct = CellTarget::bind(d).expect("bound active table cell");
+                let (spans,decorations)=super::live_edit::inline_paint(k,mark.size,c.lens.runs());
                 let editor = text_input(&c.field, mark)
                     .key(input_key(a))
                     .label(format!(
-                        "Edit table row {}, column {}",
+                        "{} table row {}, column {}",
+                        if c.lens.is_verbatim() {"Read-only Markdown selection in"} else {"Edit"},
                         ordinal + 1,
                         column + 1
                     ))
@@ -187,6 +195,8 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                     .min_h(base.line_px())
                     .align(align)
                     .color(k.c.text_base)
+                    .spans(spans)
+                    .text_decorations(decorations)
                     .caret(k.c.text_base, k.selection())
                     .wrap_anywhere()
                     .text_substitutions(TextSubstitutions::NONE)
@@ -195,7 +205,7 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                     .multi_caret_click(rune::MultiCaretClick::Off)
                     .without_field_menu()
                     .read_only(
-                        l.pending_cell.is_some() || (d.disk_changed && !c.field.is_composing()),
+                        c.lens.is_verbatim() || l.pending_cell.is_some() || (d.disk_changed && !c.field.is_composing()),
                     )
                     .on_edit_opt(move |s: &mut State| s.live_cell_input(ct))
                     .on_input_selection(move |s: &mut State, _| s.live_cell_selection(ct))
@@ -223,13 +233,14 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                 let Some(hit) = CellHitTarget::bind(d, target, a) else {
                     return source_fallback(s, k, t, t.source_snapshot(), base, true);
                 };
+                let (spans,decorations)=super::live_edit::inline_paint(k,mark.size,runs);
                 box_ = box_
                     .label(label)
                     .cursor(Cursor::Pointer)
                     .focusable(!l.guarded_for_ui() && !d.disk_changed)
                     .hover(k.c.layer_01)
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                        s.activate_live_cell_hit(hit, tx)
+                        s.activate_live_cell_press(hit, tx)
                     })
                     .on_key(move |s: &mut State, e, tx| {
                         if matches!(e.key, rune::Key::Enter)
@@ -243,9 +254,12 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                     })
                     .child(
                         text(value.to_owned())
+                            .key(cell_text_key(a))
                             .w_full()
                             .font(mark)
                             .color(k.c.text_base)
+                            .spans(spans)
+                            .text_decorations(decorations)
                             .align(align)
                             .wrap_anywhere(),
                     );

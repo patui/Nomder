@@ -81,7 +81,7 @@ impl OwnerStamp {
             if c.field_revision != c.field.content_revision()
                 || c.field.has_extra_carets()
                 || c.field.is_composing()
-                || source.text.get(c.lens.window.clone()) != Some(c.field.text.as_str())
+                || c.lens.is_verbatim() || c.lens.visible() != c.field.text.as_str()
                 || l.view.cell_selection(&source.text, &c.lens, local).ok() != Some(before)
                 || l.view
                     .table(c.lens.address.table_start)
@@ -227,7 +227,7 @@ impl LiveTableActions {
         self.menu = None;
         self.confirm = None;
     }
-    fn open(&self) -> bool {
+    pub(super) fn open(&self) -> bool {
         self.menu.is_some() || self.confirm.is_some()
     }
 }
@@ -304,6 +304,10 @@ impl Surface {
     }
 }
 
+fn action_code(a:Action)->&'static str {
+    match a {Action::InsertRow(_)=>"insert_row",Action::DeleteRow(_)=>"delete_row",Action::MoveRow{..}=>"move_row",
+        Action::InsertColumn{..}=>"insert_column",Action::DeleteColumn{..}=>"delete_column",Action::MoveColumn{..}=>"move_column",Action::Align{..}=>"align"}
+}
 impl State {
     /// Once a source/selection/viewport conflict invalidates a popup it may
     /// not become current again if a later update happens to restore the same
@@ -480,9 +484,11 @@ impl State {
         self.apply_live_table_action(c.choice, a, tx);
     }
     fn apply_live_table_action(&mut self, choice: LiveTableMenu, action: Action, tx: &mut Tx) {
-        if !choice.current(self) {
-            return;
-        }
+        let started=std::time::Instant::now();
+        let hit=choice.hit;let before=choice.owner.source_before;let cmd=action_code(action);
+        let event=|outcome,after|diag::structural(hit.address,hit.source_model,hit.source_rev,after,before,cmd,outcome,started);
+        if !choice.current(self) {event(Outcome::Stale,hit.source_rev);return;}
+
         let plan = self.active_doc().and_then(|d| {
             let l = d.live.as_ref()?;
             Some(l.view.plan_table_action(
@@ -496,10 +502,12 @@ impl State {
         let change = match plan {
             Some(Ok(Some(plan))) => plan,
             Some(Ok(None)) => {
+                event(Outcome::Noop,hit.source_rev);
                 choice.restore_focus(self, tx);
                 return;
             }
             _ => {
+                event(Outcome::Structural,hit.source_rev);
                 choice.restore_focus(self, tx);
                 self.status="This change would not preserve the table's source. Edit its Markdown in Source.".into();
                 return;
@@ -513,6 +521,7 @@ impl State {
         };
         let Some(mut l) = d.live.take() else { return };
         let applied = l.apply_table_action_source(d.editor_mut(), change);
+        event(if applied{Outcome::Accepted}else{Outcome::Stale},d.editor().content_revision());
         let key = l.focus_key();
         let id = d.id;
         d.live = Some(l);
