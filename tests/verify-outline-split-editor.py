@@ -82,7 +82,8 @@ def node(elements, key):
 def doc_id(elements):
     for e in elements:
         key = e.get("key") or ""
-        if key.startswith("editor-scroll-"):
+        # The scrollbar wrapper is keyed "editor-scroll-{id}-scroll-area" (#52).
+        if key.startswith("editor-scroll-") and not key.endswith("-scroll-area"):
             return key.removeprefix("editor-scroll-")
     raise AssertionError("editor pane missing")
 
