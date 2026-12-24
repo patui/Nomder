@@ -551,7 +551,6 @@ dependencies = [
  "rune",
  "rune-json",
  "rune-kit",
- "rune-log",
  "rune-sha",
  "rustix",
  "tokio",
@@ -1108,10 +1107,6 @@ dependencies = [
 [[package]]
 name = "rune-layout"
 version = "0.0.1"
-
-[[package]]
-name = "rune-log"
-version = "0.1.0"
 
 [[package]]
 name = "rune-markdown"

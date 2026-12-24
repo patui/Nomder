@@ -208,6 +208,6 @@ python3 tests/verify-disk-large.py target/debug/nomder --mib 32
 
 ### 图片加载日志
 
-遇到图片一直等待或重启又需要加载时，复现后打开右上角 **⋮ → Settings… → System → Open diagnostics folder…**，取最新的 `nomder-images-*.log`。Windows 默认目录为 `%LOCALAPPDATA%\Nomder\logs`。每次运行最多 512 KiB，保留最近 5 份；日志只保存在本机，不自动上传。
+遇到图片一直等待或重启又需要加载时，复现后打开右上角 **⋮ → Settings… → System → Open application log…**（或 **Open diagnostics folder…**），查看应用日志 `nomder-app.log`，筛选 `"target":"image"` 的记录即为图片加载日志；文件夹工作区的读写记录使用 `"target":"workspace"`。Nomder 不再生成单独的 `nomder-images-*.log`；旧版本留下的这类文件不会再写入，也不会被自动删除。Windows 默认目录为 `%LOCALAPPDATA%\Nomder\logs`。应用日志单个文件最多 512 KiB，轮转后保留最近 3 份（`nomder-app.1.log`～`nomder-app.3.log`）；日志只保存在本机，不自动上传。
 
 `request` 是本次进程内的临时图片请求编号。`elapsed_ms` 从该请求创建起算。`LookupReady`、`HttpRouteElapsed`、`HttpHeadersElapsed`、`BodyReady`、`NotModified`、`NewBody`、`HttpTimeout` 和 `DiskStored` 的 `value` 是对应阶段毫秒数；`HttpRoute` 和 `HttpImage` 的 `value` 是 HTTP 状态码。`StaleFirst` 表示可以先用已有缓存，`BlockingAttachment`、`BlockingPolicy`、`BlockingExpired` 则表示本次需要先验证。`DecodeReady` 和 `TextureReady` 分别是程序观察到解码完成及 GPU 纹理就绪，不代表画面已呈现。不会记录 URL、文件路径、文档内容、请求头、凭据或账号。

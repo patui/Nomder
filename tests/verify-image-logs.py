@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Check the running desktop's local diagnostics using only private synthetic data."""
+"""Check the running desktop's local diagnostics using only private synthetic data.
+
+Since #62 image loading records live in the application log (nomder-app.log)
+with target "image"/"workspace"; no separate nomder-images-*.log is created.
+"""
 from pathlib import Path
 import hashlib
+import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -32,18 +36,29 @@ with tempfile.TemporaryDirectory(prefix="NOMDER_PRIVATE_PATH_SENTINEL-") as root
         env={**os.environ, "NOMDER_STATE_DIR": str(state), "NOMDER_REMOTE_IMAGES": "1"},
         check=True, capture_output=True, timeout=30,
     )
-    files = list((state / "logs").glob("nomder-images-*.log"))
-    assert len(files) == 1, files
-    lines = files[0].read_text().splitlines()
-    pattern = re.compile(r"v=[\w.\-]+ platform=[\w-]+/[\w-]+ level=INFO module=image "
-                         r"request=(\d+) elapsed_ms=(\d+) event=(\w+) value=(\d+)")
+    logs = state / "logs"
+    separate = sorted(p.name for p in logs.glob("nomder-images-*.log"))
+    assert not separate, f"separate image logs were created: {separate}"
+    app_log = logs / "nomder-app.log"
+    assert app_log.is_file(), sorted(p.name for p in logs.iterdir())
+    lines = app_log.read_text().splitlines()
     by_id = {}
+    image_lines = 0
     for line in lines:
         assert "SENTINEL" not in line and "://" not in line, line
-        m = pattern.fullmatch(line)
-        assert m, line
-        by_id.setdefault(m[1], []).append(m[3])
+        record = json.loads(line)
+        if record.get("target") not in ("image", "workspace"):
+            continue
+        image_lines += 1
+        fields = record["fields"]
+        assert set(fields) == {"module", "request", "elapsed_ms", "value"}, line
+        assert fields["module"] == record["target"], line
+        assert record["level"] in ("INFO", "WARN"), line
+        assert all(isinstance(fields[k], int) for k in ("request", "elapsed_ms", "value")), line
+        by_id.setdefault(fields["request"], []).append(record["event"])
+    assert image_lines, lines
     assert any({"Started", "DiskFresh", "DecodeReady"} <= set(v) for v in by_id.values()), by_id
     assert any({"Started", "OfflineUnavailable"} <= set(v) for v in by_id.values()), by_id
     assert sum("DiskFresh" in v for v in by_id.values()) == 1
-    print("PASS: actual app wrote a redacted, correlated local diagnostic log")
+    print(f"PASS: image loading wrote {image_lines} redacted, correlated records into nomder-app.log; "
+          "no nomder-images-*.log was created")
