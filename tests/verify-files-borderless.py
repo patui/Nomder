@@ -19,9 +19,12 @@ def run(a,width,dark):
             folder(ui,root);tap(ui,eventually(lambda:node(ui,"Architecture"),"nested folder absent")["key"])
             target=eventually(lambda:node(ui,active.name),"file row absent");tap(ui,target["key"]);ui.wait("Architecture overview",seconds=15)
             ui.rpc("wait",{"idle":True,"timeout":12},timeout=20)
-            frame=live(ui,key="files-tree-frame");panel=live(ui,key="workspace-sidebar");footer=live(ui,key="files-open-folder");selected=node(ui,active.name)
-            assert frame and panel and footer and selected
-            f=frame["rect"];b=panel["rect"];ft=footer["rect"];r=selected["rect"]
+            frame=live(ui,key="files-tree-frame");panel=live(ui,key="workspace-sidebar");files_panel=live(ui,key="files-panel");selected=node(ui,active.name)
+            assert frame and panel and files_panel and selected
+            # The bottom footer (Add folder / Import) moved into the Files header menu.
+            assert not live(ui,key="files-open-folder") and not live(ui,key="files-import"),"Files bottom footer must be gone"
+            f=frame["rect"];b=panel["rect"];fp=files_panel["rect"];r=selected["rect"]
+            assert fp[1]+fp[3]-(f[1]+f[3])<=9,("tree does not extend to the sidebar bottom",fp,f)
             content=live(ui,key="workspace-content")["rect"]
             shot=save(ui,a.out,"dark" if dark else "light")
             with Image.open(a.out/("dark.png" if dark else "light.png")) as im:
@@ -30,7 +33,7 @@ def run(a,width,dark):
                 frame_edge=pix.getpixel((x,ym));inside=pix.getpixel((x+2,ym))
                 selected_color=pix.getpixel((int(r[0]+r[2]-12),int(r[1]+r[3]/2)))
                 sam=max(30,int(f[0]+26))
-                gap=range(max(0,int(f[1]+f[3])+1),max(0,int(ft[1])-1))
+                gap=range(max(0,int(f[1]+f[3])+1),max(0,int(fp[1]+fp[3])-1))
                 footer_gap=[pix.getpixel((sam,y)) for y in gap]
                 sidebar=pix.getpixel((int(b[0]+b[2]/2),int(f[1]+f[3]-20)))
                 cx,cy=map(int,content[:2]);corner=pix.getpixel((cx,cy))
@@ -44,7 +47,7 @@ def run(a,width,dark):
                 wanted=(52,54,57) if dark else (233,234,235)
                 assert all(abs(x-y)<=2 for x,y in zip(selected_color,wanted)),(selected_color,wanted)
                 assert all(c==sidebar for c in footer_gap),(footer_gap,sidebar)
-                assert live(ui,key="files-import") and live(ui,key="files-more")
+                assert live(ui,key="files-more") and not live(ui,key="files-import") and not live(ui,key="files-open-folder")
             if a.corner:
                 reading=(30,31,34) if dark else (255,255,255)
                 divider=(56,57,59) if dark else (230,230,230)

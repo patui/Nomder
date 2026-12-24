@@ -18,7 +18,12 @@ def shot(ui,out,name):
     shutil.copyfile(path,out/path.name)
     return hashlib.sha256(path.read_bytes()).hexdigest()
 def select_folder(ui,root):
-    tap(ui,"files-open-folder")
+    eventually(lambda:live(ui,key="files-more"),"Files panel missing")
+    if not live(ui,key="files-open-folder"):
+        tap(ui,"files-more");eventually(lambda:live(ui,key="workspace-add-folder"),"Files header menu missing")
+        tap(ui,"workspace-add-folder")
+    else:
+        tap(ui,"files-open-folder")
     eventually(lambda:(d:=chooser(ui)) and d.get("kind")=="folder","folder chooser missing")
     ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(root)}})
     return eventually(lambda:node(ui,root.name),"root missing")

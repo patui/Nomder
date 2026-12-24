@@ -86,7 +86,9 @@ fn cancelling_the_picker_keeps_the_existing_root_and_leaves_tabs_alone() {
     until(&mut rt, |rt| !rt.state.folders.tree.is_empty());
     let ids = open_ids(&rt);
     let root = rt.state.folders.tree.children(None).next().unwrap().to_owned();
-    rt.click("files-open-folder");
+    // Add folder lives in the Files header menu once a workspace folder is open.
+    rt.click("files-more");settle(&mut rt);
+    rt.click("workspace-add-folder");
     assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Folder);
     rt.resolve_file_dialog(None).unwrap();
     settle(&mut rt);
@@ -494,4 +496,66 @@ fn files_visibility_round_trips_and_legacy_two_flag_states_never_reopen_a_hidden
     let mut rt=runtime(&[a.clone()]);
     rt.update(|s,_|{s.show_workspace=s.folders.restore_workspace(store);});settle(&mut rt);
     assert!(!rt.state.workspace_visible());
+}
+
+
+// Add folder and Import moved from the Files footer into the Files header overflow
+// menu; the footer bar itself is removed and only the empty state keeps an Add folder CTA.
+fn element(rt:&Runtime<State>,key:&str)->Option<rune::ElementInfo>{
+    rt.elements().into_iter().find(|e|e.key.as_deref()==Some(key)&&!e.exiting)
+}
+fn open_header_menu(rt:&mut Runtime<State>){
+    if !rt.state.folders.menu_open{rt.click("files-more");settle(rt);}
+    assert!(rt.state.folders.menu_open,"Files header menu opens");
+}
+
+#[test]
+fn add_folder_and_import_live_in_the_files_header_menu_and_the_footer_is_gone(){
+    let f=Fixture::new();let a=f.file("A.md","# A");
+    let mut rt=runtime(&[a]);settle(&mut rt);
+    rt.update(|s,_|s.set_workspace_visible(true));settle(&mut rt);
+    assert!(rt.find("files-panel").is_some());
+    // Empty workspace: the empty-state Add folder CTA stays available.
+    assert!(rt.state.folders.tree.is_empty());
+    assert!(rt.find("files-open-folder").is_some(),"empty state keeps the Add folder CTA");
+    assert!(rt.find("files-empty-hint").is_some(),"empty state explains how to get started");
+    assert!(element(&rt,"files-import").is_none(),"Import is not shown while the header menu is closed");
+    // Without a workspace folder there is no import destination, so Import is disabled.
+    open_header_menu(&mut rt);
+    let add=element(&rt,"workspace-add-folder").expect("Add folder item in the Files header menu");
+    assert!(!add.disabled,"Add folder stays enabled like the former footer button");
+    let item=element(&rt,"files-import").expect("Import item in the Files header menu");
+    assert!(item.disabled,"Import disabled without a destination folder");
+    rt.click("files-import");settle(&mut rt);
+    assert!(rt.state.folders.create_form.is_none(),"disabled Import does nothing");
+    key(&mut rt,Key::Escape);settle(&mut rt);
+    assert!(!rt.state.folders.menu_open);
+    assert!(element(&rt,"files-import").is_none(),"menu closed again");
+    // The menu Add folder opens the same folder picker as the former footer button.
+    open_header_menu(&mut rt);
+    rt.click("workspace-add-folder");settle(&mut rt);
+    assert!(!rt.state.folders.menu_open,"selecting Add folder closes the header menu");
+    assert_eq!(rt.file_dialog().expect("folder picker").0,FileDialogKind::Folder);
+    rt.resolve_file_dialog(Some(f.0.clone())).unwrap();
+    until(&mut rt,|rt|!rt.state.folders.tree.is_empty());
+    // With folders, the bottom footer is gone: no Add folder and no Import buttons.
+    assert!(rt.find("files-open-folder").is_none(),"footer Add folder removed once a folder is open");
+    assert!(rt.find("files-import").is_none(),"footer Import removed");
+    // The tree frame reaches the bottom padding of the sidebar (no footer below it).
+    let panel=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("files-panel")).unwrap().rect;
+    let frame=rt.elements().into_iter().find(|e|e.key.as_deref()==Some("files-tree-frame")).unwrap().rect;
+    let gap=(panel[1]+panel[3])-(frame[1]+frame[3]);
+    assert!(gap<=9.,"tree frame should extend to the sidebar bottom, gap {gap}");
+    // The menu Import opens the same Import Markdown dialog as before.
+    open_header_menu(&mut rt);
+    assert!(element(&rt,"workspace-add-folder").is_some());
+    let item=element(&rt,"files-import").expect("Import item in the Files header menu");
+    assert!(!item.disabled,"Import enabled with a destination folder");
+    rt.click("files-import");settle(&mut rt);
+    assert!(!rt.state.folders.menu_open,"selecting Import closes the header menu");
+    assert!(rt.find("files-import-choose").is_some(),"Import Markdown dialog opens");
+    assert!(rt.state.folders.create_form.as_ref().is_some_and(|form|form.import));
+    rt.click("files-import-cancel");settle(&mut rt);
+    assert!(rt.find("files-import-choose").is_none());
+    assert!(rt.find("files-import").is_none()&&rt.find("files-open-folder").is_none(),"footer stays removed");
 }
