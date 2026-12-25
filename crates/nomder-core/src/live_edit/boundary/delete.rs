@@ -28,6 +28,14 @@ impl Projection {
         self.require_current(raw)?;
         let source_before=self.source_selection(original.0,original.1)?;
         if !valid_endpoint(raw,source_before.0)||!valid_endpoint(raw,source_before.1){return Err(Refusal::Boundary)}
+        // #145: a collapsed Backspace/Delete inside an empty fenced code block
+        // removes that empty fence.
+        if lo == hi
+            && let Some(mut ch) = self.delete_empty_code_block(raw, original, range.clone(), command)?
+        {
+            ch.source_before = source_before;
+            return Ok(Some(ch));
+        }
         // The existing plain collapsed gesture (Backspace at a paragraph/list
         // boundary) already owns an explicitly certified join. A word deletion
         // is not that gesture: its exact expanded range gets inspected below.
@@ -56,6 +64,15 @@ impl Projection {
         }
         let mut proposed=self.visible.clone();
         proposed.replace_range(range.clone(),"");
+        // #145: a selection covering whole fenced code blocks removes those
+        // fences with the selected visible text, before an in-body plan can
+        // leave an empty fence behind.
+        if lo != hi
+            && let Some(mut ch) = self.delete_covered_code_blocks(raw, original, range.clone(), &proposed).unwrap_or(None)
+        {
+            ch.source_before = source_before;
+            return Ok(Some(ch));
+        }
         // First preserve all previously certified literal, plain and partial
         // rich edits. The input plan is independent of how range was selected.
         if let Ok(change)=self.plan(raw,directed,&proposed,range.start) {

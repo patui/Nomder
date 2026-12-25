@@ -13,14 +13,14 @@ use crate::live_edit::RawKind;
 use std::ops::Range;
 
 impl Projection {
-    fn hidden_at(&self, at: usize) -> impl Iterator<Item = &crate::live_edit::Hidden> {
+    pub(super) fn hidden_at(&self, at: usize) -> impl Iterator<Item = &crate::live_edit::Hidden> {
         let i = self.hidden.partition_point(|h| h.at < at);
         let j = self.hidden.partition_point(|h| h.at <= at);
         self.hidden[i..j].iter()
     }
 
     /// Visible end of the content owned by a structural prefix hidden at `at`.
-    fn structural_prefix_body_end(&self, raw: &str, at: usize, source: &Range<usize>) -> Option<usize> {
+    pub(super) fn structural_prefix_body_end(&self, raw: &str, at: usize, source: &Range<usize>) -> Option<usize> {
         if let Some(line) = self.lines.iter().find(|l| l.prefix == *source && l.body_start == at) {
             return Some(line.body_end);
         }
@@ -176,7 +176,7 @@ impl Projection {
 
     /// Remove the (hidden) list/quote prefixes of the container that ends
     /// right before the deleted source, when the join turned it into raw text.
-    fn unwrap_lazy_join(
+    pub(super) fn unwrap_lazy_join(
         &self,
         raw: &str,
         want: &str,

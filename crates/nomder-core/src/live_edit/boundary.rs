@@ -15,6 +15,7 @@ mod unwrap;
 mod newline;
 mod delete;
 mod cross_block_delete;
+mod code_block_delete;
 pub use newline::{LineBreak, LineBreakKind, LineEnding};
 mod proof;
 mod table_commands;
