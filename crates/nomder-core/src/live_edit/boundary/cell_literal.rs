@@ -99,6 +99,13 @@ impl Projection {
         if sa > sb || sa < lens.window.start || sb > lens.window.end {
             return Err(Refusal::Boundary);
         }
+        // Whitespace typed at the right edge of a concealed inline span exits it.
+        let (sa, sb) = if sa == sb && start == end {
+            let exit = self.cell_inline_exit_insertion(lens, sa, typed);
+            (exit, exit)
+        } else {
+            (sa, sb)
+        };
         let insert = escape_cell_pipes(&raw[..sa], typed);
         let edits = [Splice {
             source: sa..sb,
