@@ -116,8 +116,9 @@ pub(super) fn table_find_target(s: &State, d: &Document, byte: usize, outer: &st
     Some(Markdown::windowed_table_body_row_selector(outer, row, &style, known_width))
 }
 
+/// Horizontal inset of Preview content: compact industry-standard padding (#149).
 pub(super) fn content_padding(split: bool) -> f32 {
-    if split { 18. } else { 27. }
+    if split { 12. } else { 16. }
 }
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
@@ -339,8 +340,8 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let content = col()
         .w_full()
         .px(content_padding(split))
-        .pt(if split { 27. } else { 48. })
-        .pb(35.)
+        .pt(16.)
+        .pb(24.)
         .child(md);
     let content = if !windowed && disk_hit.is_none() && !d.literal_page() {
         scroll_sync::observe_content(content, d)
