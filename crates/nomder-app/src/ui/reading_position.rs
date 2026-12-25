@@ -31,6 +31,9 @@ pub(super) fn viewport(
         if !inner.is_finite() || inner < 1. {
             return tx.live_only();
         }
+        if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_preview && p.preview_applied_y.is_none()) {
+            poll_preview_view_anchor_restore(d, tx);
+        }
         let slot = &mut d.reading_position.body_widths[usize::from(split)];
         let next = Some(inner as u32);
         if *slot == next {
@@ -68,6 +71,11 @@ pub(super) fn viewport(
         };
         if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
             d.reading_position.cancel_continuous();
+            crate::workspace::view_anchor::cancel_pending_by_user_scroll(d, "preview", pos.offset[1]);
+            d.view_anchor.current = Some(crate::workspace::view_anchor::capture_from_preview(d, pos));
+            if d.mode == crate::workspace::Mode::Split {
+                d.view_anchor.last_split_side = 1;
+            }
             if let Some(pending) = d.reading_position.pending_reload.take() {
                 crate::workspace::reload_anchor::log_preview_reload_anchor(
                     pending.captured.kind,
@@ -128,6 +136,10 @@ fn observe(
         );
     }
     if try_apply_reload_restore(d, pos, tx) {
+        d.reading_position.needs_restore = false;
+        return;
+    }
+    if try_apply_view_anchor_preview(d, pos, link_jump, tx) {
         d.reading_position.needs_restore = false;
         return;
     }
@@ -349,4 +361,184 @@ pub(crate) fn try_apply_reload_restore(d: &mut Document, pos: ScrollPos, tx: &mu
         p.expected_scroll_y = Some(target_y);
     }
     true
+}
+
+fn try_apply_view_anchor_preview(
+    d: &mut Document,
+    pos: ScrollPos,
+    link_jump: bool,
+    tx: &mut Tx,
+) -> bool {
+    use crate::workspace::view_anchor::{self, RestoreOutcome};
+    let Some(pending) = d.view_anchor.pending.as_mut().filter(|p| p.need_preview) else {
+        return false;
+    };
+    let id = d.id;
+    let from = pending.from_mode;
+    let to = pending.to_mode;
+    let anchor = pending.anchor;
+    if link_jump {
+        pending.need_preview = false;
+        view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::Superseded);
+        if pending.is_done() {
+            d.view_anchor.pending = None;
+        }
+        return false;
+    }
+    if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
+        view_anchor::cancel_pending_by_user_scroll(d, "preview", pos.offset[1]);
+        return false;
+    }
+    if let Some(target_y) = pending.preview_applied_y {
+        let clamped = target_y.min(pos.max[1].max(0.));
+        if (pos.offset[1] - clamped).abs() <= 2.5 || pos.max[1] <= 0.5 {
+            pending.need_preview = false;
+            view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::Restored);
+            if pending.is_done() {
+                d.view_anchor.pending = None;
+            }
+            return false;
+        }
+        pending.attempts = pending.attempts.saturating_add(1);
+        if pending.attempts >= 12 {
+            pending.need_preview = false;
+            view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::NotObserved);
+            if pending.is_done() {
+                d.view_anchor.pending = None;
+            }
+            return false;
+        }
+        return true;
+    }
+    if anchor.source_byte == 0 && anchor.local_offset <= 0.5 && !anchor.at_bottom {
+        if pos.offset[1] <= 0.5 {
+            pending.need_preview = false;
+            view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::Restored);
+            if pending.is_done() {
+                d.view_anchor.pending = None;
+            }
+            return false;
+        }
+        pending.preview_applied_y = Some(0.);
+        tx.scroll_to_instant(format!("scroll-{id}"), 0., 0.);
+        return true;
+    }
+    if pos.max[1] <= 0.5 {
+        if d.scroll_sync.preview.content_y.get().is_none() && pending.attempts < 4 {
+            pending.attempts = pending.attempts.saturating_add(1);
+            tx.wake_after(std::time::Duration::from_millis(16));
+            return true;
+        }
+        pending.need_preview = false;
+        view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::Restored);
+        if pending.is_done() {
+            d.view_anchor.pending = None;
+        }
+        return false;
+    }
+    if preview::windowed(d) {
+        let start = d
+            .blocks
+            .get(d.blocks.partition_point(|&p| p <= anchor.source_byte).saturating_sub(1))
+            .copied();
+        if let Some(row) = start.and_then(|s| preview::row_key_at(d, s)) {
+            let pending = d.view_anchor.pending.as_mut().unwrap();
+            pending.need_preview = false;
+            if pending.is_done() {
+                d.view_anchor.pending = None;
+            }
+            tx.scroll_to_anchor(ScrollAnchor::new(row, f64::from(anchor.local_offset)));
+            view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::Restored);
+            return true;
+        }
+        let target = (anchor.fraction * pos.max[1]).clamp(0., pos.max[1]);
+        d.view_anchor.pending.as_mut().unwrap().preview_applied_y = Some(target);
+        tx.scroll_to_instant(format!("scroll-{id}"), 0., target);
+        return true;
+    }
+    let points = view_anchor::preview_landmarks(d);
+    if points.is_empty() && !d.blocks.is_empty() && d.view_anchor.pending.as_ref().is_some_and(|p| p.attempts < 6) {
+        if let Some(p) = d.view_anchor.pending.as_mut() {
+            p.attempts = p.attempts.saturating_add(1);
+        }
+        tx.wake_after(std::time::Duration::from_millis(16));
+        return true;
+    }
+    let source_len = if d.resident() { d.editor().text.len() } else { 0 };
+    let target_y = view_anchor::y_from_landmarks(&points, &anchor, pos.max[1], source_len);
+    if let Some(p) = d.view_anchor.pending.as_mut() {
+        p.preview_applied_y = Some(target_y);
+        if (pos.offset[1] - target_y).abs() <= 1.0 {
+            p.need_preview = false;
+            view_anchor::log_restore(id, from, to, "preview", &anchor, pos.offset[1], RestoreOutcome::Restored);
+            if p.is_done() {
+                d.view_anchor.pending = None;
+            }
+            return false;
+        }
+    }
+    tx.scroll_to_instant(format!("scroll-{id}"), 0., target_y);
+    true
+}
+
+/// Retry a pending Preview view-anchor restore once Preview block geometry has laid out.
+pub(crate) fn poll_preview_view_anchor_restore(d: &mut Document, tx: &mut Tx) {
+    use crate::workspace::view_anchor::{self, RestoreOutcome};
+    if !d.mode.preview() {
+        return;
+    }
+    let Some(pending) = d.view_anchor.pending.as_ref().filter(|p| p.need_preview && p.preview_applied_y.is_none()) else {
+        return;
+    };
+    let id = d.id;
+    let from = pending.from_mode;
+    let to = pending.to_mode;
+    let anchor = pending.anchor;
+    if anchor.source_byte == 0 && anchor.local_offset <= 0.5 && !anchor.at_bottom {
+        if let Some(p) = d.view_anchor.pending.as_mut() {
+            p.need_preview = false;
+            if p.is_done() {
+                d.view_anchor.pending = None;
+            }
+        }
+        view_anchor::log_restore(id, from, to, "preview", &anchor, 0., RestoreOutcome::Restored);
+        return;
+    }
+    if preview::windowed(d) {
+        let start = d
+            .blocks
+            .get(d.blocks.partition_point(|&p| p <= anchor.source_byte).saturating_sub(1))
+            .copied();
+        if let Some(row) = start.and_then(|s| preview::row_key_at(d, s)) {
+            if let Some(p) = d.view_anchor.pending.as_mut() {
+                p.need_preview = false;
+                if p.is_done() {
+                    d.view_anchor.pending = None;
+                }
+            }
+            tx.scroll_to_anchor(ScrollAnchor::new(row, f64::from(anchor.local_offset)));
+            view_anchor::log_restore(id, from, to, "preview", &anchor, 0., RestoreOutcome::Restored);
+        }
+        return;
+    }
+    let points = view_anchor::preview_landmarks(d);
+    if points.is_empty() && !d.blocks.is_empty() {
+        if let Some(p) = d.view_anchor.pending.as_mut() {
+            if p.attempts < 12 {
+                p.attempts = p.attempts.saturating_add(1);
+                tx.wake_after(std::time::Duration::from_millis(16));
+                return;
+            }
+        }
+    }
+    let source_len = if d.resident() { d.editor().text.len() } else { 0 };
+    let max_y = d.scroll_sync.positions[1]
+        .max[1]
+        .max(d.reading_position.snapshot.as_ref().map_or(0., |s| s.position.max[1]));
+    let eff_max = if max_y > 0.5 { max_y } else { f32::MAX / 2. };
+    let target_y = view_anchor::y_from_landmarks(&points, &anchor, eff_max, source_len);
+    if let Some(p) = d.view_anchor.pending.as_mut() {
+        p.preview_applied_y = Some(target_y);
+    }
+    tx.scroll_to_instant(format!("scroll-{id}"), 0., target_y);
 }
