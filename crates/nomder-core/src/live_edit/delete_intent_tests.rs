@@ -71,8 +71,16 @@ fn inherited_literal_and_structural_commands_remain_certified(){
 }
 #[test]
 fn refusing_unproved_semantic_deletes_does_not_authorize_source_mutation(){
+    // Whole-document mixed selection is certified by #110; partial cross-object
+    // ranges below remain hard refusals.
+    {
+        let raw="# Heading\r\n\r\n**word**";
+        let p=Projection::parse(raw).unwrap();
+        let end=p.visible.len();
+        let ch=p.delete_intent(raw,(0,end),0..end,StructuralEdit::Delete,false).unwrap().unwrap();
+        assert_eq!(ch.candidate,"");
+    }
     for (raw,needle) in [
-        ("# Heading\r\n\r\n**word**","Heading\r\n\r\nword"),
         ("- [ ] Alpha\n- [x] Beta","pha\nBe"),
         ("Alpha **word** tail","ha wo"),
         ("[one](./a.md) and [two](./b.md)","ne and tw"),

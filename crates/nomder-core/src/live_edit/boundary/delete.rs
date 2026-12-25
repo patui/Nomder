@@ -32,9 +32,17 @@ impl Projection {
         // boundary) already owns an explicitly certified join. A word deletion
         // is not that gesture: its exact expanded range gets inspected below.
         if caret_join || lo!=hi {
-            if let Some(mut ch)=self.structural_edit(raw,original,command)? {
-                ch.source_before=source_before;
-                return Ok(Some(ch));
+            match self.structural_edit(raw, original, command) {
+                Ok(Some(mut ch)) => {
+                    ch.source_before = source_before;
+                    return Ok(Some(ch));
+                }
+                Ok(None) => {}
+                // A non-empty selection may still be a certified complete-roots
+                // or rich-run delete below; only collapsed structural refusals
+                // stay hard errors here.
+                Err(e) if lo == hi => return Err(e),
+                Err(_) => {}
             }
         }
         if range.is_empty(){return Ok(None)}
@@ -63,10 +71,128 @@ impl Projection {
                 source_after:(at,at),next:change.next,
             }))
         }
+        // #110: whole-document or complete multi-root selection of supported
+        // Live Edit structure deletes through one certified source transaction.
+        if let Some(mut ch) = self.delete_complete_roots(raw, original, range.clone(), &proposed)? {
+            ch.source_before = source_before;
+            return Ok(Some(ch));
+        }
         // Rich removal is not a permissive fallback on arbitrary syntax:
         // single physical row, no raw/code/object crossing, and at least one
         // fully contained previously parser-certified paired inline mark.
         self.delete_complete_inline(raw, original, range, &proposed).map(Some)
+    }
+
+    /// Select-all, or a selection that fully covers two or more adjacent
+    /// supported roots, deletes those roots in one source transaction.
+    fn delete_complete_roots(
+        &self,
+        raw: &str,
+        original: (usize, usize),
+        range: Range<usize>,
+        proposed: &str,
+    ) -> Result<Option<StructuralChange>, Refusal> {
+        let (a, b) = (range.start, range.end);
+        if a >= b {
+            return Ok(None);
+        }
+        let mut expected = self.visible.clone();
+        expected.replace_range(a..b, "");
+        if expected != proposed {
+            return Ok(None);
+        }
+        // Entire visible selection → empty the authoritative source.
+        if a == 0 && b == self.visible.len() {
+            let want = String::new();
+            let next = self.reproject(&want)?;
+            if !next.visible.is_empty() {
+                return Err(Refusal::Structural);
+            }
+            let after = next.caret(0).unwrap_or(0);
+            return Ok(Some(self.finish(raw, original, want, next, (after, after))?));
+        }
+        let touched: Vec<usize> = self
+            .roots
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.supported
+                    && self
+                        .body(raw, r)
+                        .is_some_and(|v| v.start < b && a < v.end.max(v.start.saturating_add(1)).max(v.start))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if touched.len() < 2 || touched.windows(2).any(|w| w[1] != w[0] + 1) {
+            return Ok(None);
+        }
+        use crate::live_edit::RawKind;
+        use super::RootKind;
+        for &i in &touched {
+            let r = &self.roots[i];
+            if matches!(
+                r.kind,
+                RootKind::Other(
+                    RawKind::Code
+                        | RawKind::Table
+                        | RawKind::Image
+                        | RawKind::Math
+                        | RawKind::Mermaid
+                        | RawKind::Html
+                )
+            ) {
+                return Ok(None);
+            }
+        }
+        let first = touched[0];
+        let last = *touched.last().unwrap();
+        let first_body = self.body(raw, &self.roots[first]).ok_or(Refusal::Stale)?;
+        let last_body = self.body(raw, &self.roots[last]).ok_or(Refusal::Stale)?;
+        if a > first_body.start || b < last_body.end {
+            return Ok(None);
+        }
+        let src_lo = if a == 0 {
+            0
+        } else {
+            self.roots[first].source.start
+        };
+        let src_hi = if b == self.visible.len() {
+            raw.len()
+        } else {
+            self.roots[last].source.end
+        };
+        if src_lo >= src_hi {
+            return Ok(None);
+        }
+        let edits = [Splice {
+            source: src_lo..src_hi,
+            insert: String::new(),
+        }];
+        let want = candidate(raw, &edits)?;
+        let next = self.reproject(&want)?;
+        if next.visible != *proposed {
+            return Ok(None);
+        }
+        let skip: BTreeSet<_> = touched.iter().copied().collect();
+        for (i, old) in self.roots.iter().enumerate() {
+            if skip.contains(&i) {
+                continue;
+            }
+            let mapped = map_span(&edits, &old.source).ok_or(Refusal::Structural)?;
+            if !next
+                .roots
+                .iter()
+                .any(|n| n.source == mapped && n.kind == old.kind && n.supported == old.supported)
+            {
+                return Err(Refusal::Structural);
+            }
+        }
+        self.verify_code_regions(raw, &want, &next, &edits, None)?;
+        self.verify_table_regions(raw, &want, &next, &edits, None)?;
+        self.verify_image_regions(raw, &want, &next, &edits, None)?;
+        self.verify_body_regions(raw, &want, &next, &edits)?;
+        let after = next.caret(a.min(next.visible.len()))?;
+        Ok(Some(self.finish(raw, original, want, next, (after, after))?))
     }
 
     fn delete_complete_inline(

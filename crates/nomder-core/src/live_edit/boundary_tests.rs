@@ -176,7 +176,7 @@ fn incompatible_joins_and_hidden_raw_or_heading_boundaries_refuse() {
         ("- A\n\n+ B\n", "A"),
         ("- A\n\n~~~md\nB\n~~~", "A"),
         ("# Head\n\nTail", "Head"),
-        ("One\n\n\nThree", "One"),
+        // "One\n\n\nThree" Delete-at-end is now #117 trim, not a refusal.
         ("One  \nTwo\n\nThree", "Two"),
     ] {
         let p = Projection::parse(raw).unwrap();

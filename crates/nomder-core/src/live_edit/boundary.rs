@@ -10,6 +10,8 @@ mod indentation;
 mod image_commands;
 mod body_commands;
 mod joins;
+mod blank_trim;
+mod unwrap;
 mod newline;
 mod delete;
 pub use newline::{LineBreak, LineBreakKind, LineEnding};
@@ -227,6 +229,15 @@ impl Projection {
                 });
         }
 
+        // #117/#120: collapsed Backspace at a structured content start may
+        // trim an extra blank separator, outdent a nested list item, or unwrap
+        // a heading/quote/list marker through the shared source transaction.
+        if a == b && command == StructuralEdit::Backspace {
+            if let Some(change) = self.boundary_backspace(raw, selection, a)? {
+                return Ok(Some(change));
+            }
+        }
+
         // Most Backspace/Delete events are ordinary glyph edits. Only an EOL
         // or a selected multi-row range can carry a structural join intent.
         // (Inline-syntax crossing remains guarded by the ordinary W1 planner.)
@@ -326,6 +337,16 @@ impl Projection {
         }
         if visible.is_empty() || visible.start > visible.end {
             return Err(Refusal::Structural);
+        }
+        // #117: more than the ordinary separator → peel one EOL before joining.
+        if a == b {
+            if let Some(j) = join {
+                if let Some(change) =
+                    self.trim_extra_blank(raw, selection, visible.clone(), j, command)?
+                {
+                    return Ok(Some(change));
+                }
+            }
         }
         self.require_current(raw)?;
         self.join(raw, selection, visible, join.ok_or(Refusal::Structural)?)

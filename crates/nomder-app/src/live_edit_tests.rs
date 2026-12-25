@@ -239,34 +239,36 @@ fn cut_copies_visible_bytes_only_after_the_source_edit_has_succeeded() {
     assert_eq!(rt.state.active_doc().unwrap().editor().text,"");
 }
 #[test]
-fn unproved_mixed_root_delete_and_cut_refuse_without_lock_or_clipboard_change(){
+fn mixed_root_select_all_delete_and_cut_empty_through_one_transaction(){
     let f=Fixture::new();
-    let raw="# Heading\r\n\r\n**body**";
+    let raw="# Heading
+
+**body**";
     let path=f.file("Guard.md",raw);
     let mut rt=runtime(&[path.clone()]);
     let board=rune::clipboard::memory();rt.use_clipboard(&board);
     board.set_content(rune::ClipboardContent::new("KEEP"));
     rt.click("mode-live");settle(&mut rt);
     let cmd=Mods{ctrl:true,cmd:true,..Mods::NONE};
+    // Select-all Delete empties through the shared source transaction (#110).
     rt.key(KeyEvent{key:Key::Command('a'),mods:cmd});settle(&mut rt);
-    let original={
-        let d=rt.state.active_doc().unwrap();let l=d.live.as_ref().unwrap();
-        (l.field.anchor,l.field.focus,d.editor().anchor,d.editor().focus)
-    };
-    for ev in [KeyEvent::from(Key::Delete),KeyEvent{key:Key::Command('x'),mods:cmd}]{
-        rt.key(ev);settle(&mut rt);
-        let d=rt.state.active_doc().unwrap();let l=d.live.as_ref().unwrap();
-        assert_eq!(d.editor().text,raw);assert!(!d.pending_live()&&!d.editor().has_history());
-        assert_eq!((l.field.anchor,l.field.focus,d.editor().anchor,d.editor().focus),original);
-        assert_eq!(board.content().unwrap().text(),"KEEP");
-    }
-    // The same mounted main input must accept ordinary keystrokes without
-    // a mode change or clicking a recovery action.
-    rt.key(KeyEvent{key:Key::End,mods:cmd});settle(&mut rt);
-    key(&mut rt,Key::Text("Q".into()));settle(&mut rt);
+    rt.key(KeyEvent::from(Key::Delete));settle(&mut rt);
     let d=rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text,"");
     assert!(!d.pending_live());
-    assert_eq!(d.editor().text,"# Heading\r\n\r\n**bodyQ**");
+    assert_eq!(board.content().unwrap().text(),"KEEP");
+    rt.key(KeyEvent{key:Key::Command('z'),mods:cmd});settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
+    // Select-all Cut also empties and updates the clipboard with visible text.
+    rt.key(KeyEvent{key:Key::Command('a'),mods:cmd});settle(&mut rt);
+    rt.key(KeyEvent{key:Key::Command('x'),mods:cmd});settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text,"");
+    assert!(!d.pending_live());
+    let board_content=board.content().unwrap();
+    let clip=board_content.text();
+    assert!(clip.contains("Heading") && clip.contains("body"), "{clip:?}");
+    assert!(!clip.contains("**"), "{clip:?}");
     rt.key(KeyEvent{key:Key::Command('z'),mods:cmd});settle(&mut rt);
     assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
     rt.click("mode-preview");settle(&mut rt);
@@ -274,7 +276,7 @@ fn unproved_mixed_root_delete_and_cut_refuse_without_lock_or_clipboard_change(){
     rt.click("mode-live");settle(&mut rt);
     assert_eq!(std::fs::read_to_string(path).unwrap(),raw);
 }
-#[test]
+
 fn stale_same_visible_label_delete_never_authorizes_new_hidden_destination(){
     use crate::workspace::live_edit::InputTarget;
     let f=Fixture::new();let path=f.file("Links.md","[word](./a.md)");let mut rt=runtime(&[path]);

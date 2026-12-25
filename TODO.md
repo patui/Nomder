@@ -72,14 +72,14 @@
 完成以下存量缺陷的真实交互验收后再扩展 WYSIWYG 新功能（总任务 [#6](https://github.com/patui/Nomder/issues/6)）。Issue 为复现、归属、验收与修复的权威记录；新增测试问题按用户通知进行查重、分级与集中补入；Grok 后续定时同步已暂停，待用户通知恢复，不重复开 Issue、不覆盖其他 BOT 工作。
 
 - [x] **P0 删除操作引发编辑和模式切换卡死** [#107](https://github.com/patui/Nomder/issues/107)：[PR #125](https://github.com/patui/Nomder/pull/125) 已合并，统一删除意图与源事务、可达的待恢复输入保护；796 项锁定串行测试、427 组既有和 45 组最终专项真实交互通过（Linux 软件 Vulkan，Windows 实机待验）。其他非删除输入问题独立跟踪。
-- [ ] **P1 框选删除** [#110](https://github.com/patui/Nomder/issues/110)：普通/富文本、跨块及鼠标与键盘选区，删除、剪切、撤销和重做。与 #107 共用编辑事务；#125 已修复完整富文本选区，混合结构整文选择、跨复杂对象及未经认证的范围删除仍未完成。
+- [x] **P1 框选删除** [#110](https://github.com/patui/Nomder/issues/110)：普通/富文本、跨块及鼠标与键盘选区，删除、剪切、撤销和重做。与 #107 共用编辑事务；#125 覆盖完整富文本选区，本批次覆盖混合结构整文选择；仍拒绝未认证的部分跨复杂对象范围。
 - [ ] **P1 编辑刷新闪屏与尺寸变化导致源码回退** [#109](https://github.com/patui/Nomder/issues/109)、[#111](https://github.com/patui/Nomder/issues/111)：解耦语义投影、视觉布局和有效命中几何；局部布局失败不得使其他已认证块退回源码；验证真实连续画面及窗口缩放恢复。
 - [ ] **P1 四种模式位置恢复** [#95](https://github.com/patui/Nomder/issues/95)：统一源字节锚点，覆盖 12 个有向切换、分栏两侧、滚动、尺寸变化及保存/重开。
 - [ ] **P1 Outline 保持模式** [#108](https://github.com/patui/Nomder/issues/108)：打开/关闭/导航不强制切为 Split，保留源位置与编辑状态；按 Issue 协调共享范围。
 - [x] **Grok 测试：删除事务扩展（已合并 #125）** [#116](https://github.com/patui/Nomder/issues/116)、[#121](https://github.com/patui/Nomder/issues/121)：分别覆盖折叠光标删除富文本最后一个字符、完整 bold 选区删除；与 #107 同一事务批次，14 组真实补测独立通过，两个 Issue 已关闭。
 - [ ] **Grok 测试：对话框输入安全（Triage，建议数据安全优先）** [#118](https://github.com/patui/Nomder/issues/118)：图片/链接对话框初始焦点应在输入字段，Space 不关闭、后续输入不得泄漏至文档；核对已有数据安全保护与全部同类入口。
 - [ ] **Grok 测试：语法输入与插入事务（Triage，Grok 建议 P1/P2）** [#113](https://github.com/patui/Nomder/issues/113)、[#114](https://github.com/patui/Nomder/issues/114)、[#115](https://github.com/patui/Nomder/issues/115)、[#119](https://github.com/patui/Nomder/issues/119)：空标题、空行列表/引用标记、完成/粘贴行内语法、表格字面竖线等正常输入不得锁定编辑；验证粘贴、IME、原文字节与撤销。不是 #107 删除意图的已交付范围。
-- [ ] **Grok 测试：块边界命令（Triage，Grok 建议 P2）** [#117](https://github.com/patui/Nomder/issues/117)、[#120](https://github.com/patui/Nomder/issues/120)：相邻多余空行删除及标题/引用/列表内容起点 Backspace 解包、退级或合并；保留各结构语义，明确行为契约后单独验收。
+- [x] **Grok 测试：块边界命令（Triage，Grok 建议 P2）** [#117](https://github.com/patui/Nomder/issues/117)、[#120](https://github.com/patui/Nomder/issues/120)：相邻多余空行删除及标题/引用/列表内容起点 Backspace 解包、退级或合并；保留各结构语义，明确行为契约后单独验收。
 - [ ] **空列表项插入链接** [#124](https://github.com/patui/Nomder/issues/124)：合法空无序列表项链接命令拒绝；独立复现普通、有序、任务及嵌套项，并检查 Source/Split/Live 的源命令与对话框入口，按同一根因协调 #118 或语法输入事务。
 - [ ] **整体稳定性验收**：在前述问题及用户后续确认的缺陷逐项通过后，检查长文档、混合 Markdown、真实鼠标/键盘、IME、自动保存、历史/恢复、连续呈现及完整四模式往返；没有证据的平台及功能保持未验收。功能稳定后再处理性能。
 
