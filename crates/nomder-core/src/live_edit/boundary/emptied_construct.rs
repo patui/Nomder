@@ -1,6 +1,6 @@
 //! #153: fallbacks for deletions the certified planners refuse because the
 //! result changes how the remaining Markdown is projected.
-use super::{candidate, Projection, Refusal, RootKind, Splice, StructuralChange, StructuralEdit,};
+use super::{candidate, valid_endpoint, Projection, Refusal, RootKind, Splice, StructuralChange, StructuralEdit,};
 use crate::live_edit::{LineKind, RawKind};
 use std::ops::Range;
 
@@ -16,10 +16,13 @@ impl Projection {
             return Ok(None);
         }
         if self.visible[range.clone()].contains(['\r', '\n']) {
-            if command == StructuralEdit::Delete {
-                return self.delete_empty_parent_lift(raw, original, range);
+            if command == StructuralEdit::Delete
+                && let Some(ch) = self.delete_empty_parent_lift(raw, original, range.clone())?
+            {
+                return Ok(Some(ch));
             }
-            return Ok(None);
+            // Multi-row literal deletion inside one raw-source fallback block.
+            return self.delete_literal_raw(raw, original, range, command);
         }
         if let Some(ch) = self.delete_emptied_heading(raw, original, range.clone())? {
             return Ok(Some(ch));
@@ -27,7 +30,7 @@ impl Projection {
         if let Some(ch) = self.delete_emptied_nested_item(raw, original, range.clone())? {
             return Ok(Some(ch));
         }
-        if let Some(ch) = self.delete_literal_raw(raw, original, range.clone())? {
+        if let Some(ch) = self.delete_literal_raw(raw, original, range.clone(), command)? {
             return Ok(Some(ch));
         }
         self.delete_literal_becoming_block(raw, original, range)
@@ -154,32 +157,68 @@ impl Projection {
         self.commit_literal(raw, original, edits, prev).map(Some)
     }
 
+    /// A raw-source fallback block already shows its exact Markdown spelling, so
+    /// any deletion whose visible range lies inside one such block is a plain
+    /// literal source edit, exactly as in Source mode. The result may stay raw,
+    /// become rich Live Edit once the unsupported construct is gone, or change
+    /// into another structure; the literal bytes are authoritative either way.
     fn delete_literal_raw(
         &self,
         raw: &str,
         original: (usize, usize),
         range: Range<usize>,
+        _command: StructuralEdit,
     ) -> Result<Option<StructuralChange>, Refusal> {
-        let Some(block) = self
-            .raw_blocks
-            .iter()
-            .find(|b| b.range.start <= range.start && range.end <= b.range.end)
-        else {
-            return Ok(None);
-        };
-        if matches!(
-            block.kind,
-            RawKind::Code | RawKind::Html | RawKind::Math | RawKind::Mermaid | RawKind::Table | RawKind::Image
-        ) {
+        if range.is_empty() {
             return Ok(None);
         }
-        let (s0, _) = self.source_selection(range.start, range.start)?;
-        let (_, s1) = self.source_selection(range.end, range.end)?;
-        if s0 >= s1 || raw.get(s0..s1) != self.visible.get(range.clone()) {
+        // The block's own line ending is displayed right after the raw range;
+        // a selection that starts inside the block may include it.
+        let owns = |b: &crate::live_edit::RawBlock| {
+            if !(b.range.start <= range.start && range.start <= b.range.end) {
+                return false;
+            }
+            if range.end <= b.range.end {
+                return true;
+            }
+            let tail = &self.visible[b.range.end..];
+            let eol = if tail.starts_with("\r\n") {
+                2
+            } else if tail.starts_with(['\r', '\n']) {
+                1
+            } else {
+                0
+            };
+            eol > 0 && range.end <= b.range.end + eol
+        };
+        if !self.raw_blocks.iter().any(owns) {
+            return Ok(None);
+        }
+        let (s0, s0b) = self.source_selection(range.start, range.start)?;
+        let (s1a, s1) = self.source_selection(range.end, range.end)?;
+        if s0 != s0b || s1a != s1 || s0 >= s1 || raw.get(s0..s1) != self.visible.get(range.clone()) {
+            return Ok(None);
+        }
+        if !valid_endpoint(raw, s0) || !valid_endpoint(raw, s1) {
             return Ok(None);
         }
         let edits = vec![Splice { source: s0..s1, insert: String::new() }];
-        self.commit_literal(raw, original, edits, range.start).map(Some)
+        let want = candidate(raw, &edits)?;
+        let next = self.reproject(&want)?;
+        // The caret lands where the removed text began, mapped into the new
+        // projection (structural prefixes may become concealed or visible).
+        let display = next.to_display(s0);
+        let mut caret = None;
+        for d in (0..=display.min(next.visible.len())).rev() {
+            if let Ok(c) = next.caret(d) {
+                if next.to_display(c) == d {
+                    caret = Some(c);
+                    break;
+                }
+            }
+        }
+        let caret = caret.unwrap_or(0);
+        self.finish(raw, original, want, next, (caret, caret)).map(Some)
     }
 
     fn delete_literal_becoming_block(

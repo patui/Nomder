@@ -272,3 +272,5 @@ mod literal_input_tests;
 mod cross_block_delete_tests;
 #[cfg(test)] mod code_block_delete_tests;
 #[cfg(test)] mod object_delete_tests;
+
+#[cfg(test)] mod raw_fallback_delete_tests;

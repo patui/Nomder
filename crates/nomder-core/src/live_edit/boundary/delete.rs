@@ -149,9 +149,16 @@ impl Projection {
         };
         match rest() {
             Ok(ch) => Ok(ch),
-            Err(e) if lo != hi => match self.delete_covered_objects(raw, original, source_before, range, true) {
+            Err(e) if lo != hi => match self.delete_covered_objects(raw, original, source_before, range.clone(), true) {
                 Ok(Some(ch)) => Ok(Some(ch)),
-                _ => Err(e),
+                // A selection inside a raw-source fallback block deletes literally.
+                _ => match self.delete_emptied_construct(raw, original, range, command)? {
+                    Some(mut ch) => {
+                        ch.source_before = source_before;
+                        Ok(Some(ch))
+                    }
+                    None => Err(e),
+                },
             },
             Err(e) => match self.delete_emptied_construct(raw, original, range, command)? {
                 Some(mut ch) => {
