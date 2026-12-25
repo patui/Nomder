@@ -76,6 +76,10 @@
 - [ ] **P1 编辑刷新闪屏与尺寸变化导致源码回退** [#109](https://github.com/patui/Nomder/issues/109)、[#111](https://github.com/patui/Nomder/issues/111)：解耦语义投影、视觉布局和有效命中几何；局部布局失败不得使其他已认证块退回源码；验证真实连续画面及窗口缩放恢复。
 - [ ] **P1 四种模式位置恢复** [#95](https://github.com/patui/Nomder/issues/95)：统一源字节锚点，覆盖 12 个有向切换、分栏两侧、滚动、尺寸变化及保存/重开。
 - [ ] **P1 Outline 保持模式** [#108](https://github.com/patui/Nomder/issues/108)：打开/关闭/导航不强制切为 Split，保留源位置与编辑状态；按 Issue 协调共享范围。
+- [ ] **Grok 测试：删除事务扩展（Triage，Grok 建议 P1）** [#116](https://github.com/patui/Nomder/issues/116)、[#121](https://github.com/patui/Nomder/issues/121)：分别覆盖折叠光标删除富文本最后一个字符、完整 bold 选区删除；与 #107/#110 同一事务批次，分别保留验收用例。
+- [ ] **Grok 测试：对话框输入安全（Triage，建议数据安全优先）** [#118](https://github.com/patui/Nomder/issues/118)：图片/链接对话框初始焦点应在输入字段，Space 不关闭、后续输入不得泄漏至文档；核对已有数据安全保护与全部同类入口。
+- [ ] **Grok 测试：语法输入与插入事务（Triage，Grok 建议 P1/P2）** [#113](https://github.com/patui/Nomder/issues/113)、[#114](https://github.com/patui/Nomder/issues/114)、[#115](https://github.com/patui/Nomder/issues/115)、[#119](https://github.com/patui/Nomder/issues/119)：空标题、空行列表/引用标记、完成/粘贴行内语法、表格字面竖线等正常输入不得锁定编辑；验证粘贴、IME、原文字节与撤销。不是 #107 删除意图的已交付范围。
+- [ ] **Grok 测试：块边界命令（Triage，Grok 建议 P2）** [#117](https://github.com/patui/Nomder/issues/117)、[#120](https://github.com/patui/Nomder/issues/120)：相邻多余空行删除及标题/引用/列表内容起点 Backspace 解包、退级或合并；保留各结构语义，明确行为契约后单独验收。
 - [ ] **整体稳定性验收**：在前述问题及 Grok 后续发现的缺陷逐项通过后，检查长文档、混合 Markdown、真实鼠标/键盘、IME、自动保存、历史/恢复、连续呈现及完整四模式往返；没有证据的平台及功能保持未验收。功能稳定后再处理性能。
 
 ### 专业 Markdown 编辑器与本地文档历史
