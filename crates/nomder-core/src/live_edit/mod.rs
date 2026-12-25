@@ -270,3 +270,4 @@ mod edit_command_tests;
 mod literal_input_tests;
 #[cfg(test)]
 mod cross_block_delete_tests;
+#[cfg(test)] mod code_block_delete_tests;
