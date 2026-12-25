@@ -1,10 +1,19 @@
 //! Candidate native row-chrome adapter. Geometry only; source mutation is owned
 //! by State::apply_live_task. Keep one editable TextEdit and one scroll body.
+//!
+//! Framework 2 (Document Projection Layer) boundary:
+//! - Semantic document projection (`Projection`) is strictly decoupled from
+//!   viewport width and transient layout passes. Resizing or transient layout
+//!   delays never downgrade Live Edit to `RowMode::Verbatim`.
+//! - Visual continuity (`RetainedRows`) and interactive hit-test certification
+//!   (`Ready`) are separate validated contracts: structural markers stay mounted
+//!   across pending edit/resize frames without flickering, while stale
+//!   coordinates can never authorize a canonical source mutation.
 use crate::workspace::{Document, State, live_edit::InputTarget};
 use nomder_core::live_edit::{LineKind, Projection, StructuralLine};
 use rune::{
     Color, El, HighlightLayoutBatch, LineFill, LineLayout, NodeId, ScrollSpec, TextHighlight,
-    TextStyle, Tx, col, el, row, text,
+    TextStyle, Tx, col, el, text,
 };
 use rune_kit::{Checkbox, Kit};
 use std::{
@@ -26,9 +35,9 @@ struct Ticket {
     field_rev: u64,
     input_epoch: u64,
     geometry_epoch: u64,
-    image_geometry_epoch:u64,
-    math_geometry_epoch:u64,
-    diagram_geometry_epoch:u64,
+    image_geometry_epoch: u64,
+    math_geometry_epoch: u64,
+    diagram_geometry_epoch: u64,
     width: u32,
     scale: u32,
     font_epoch: u64,
@@ -68,9 +77,9 @@ impl Ticket {
             field_rev: l.field.content_revision(),
             input_epoch: target.epoch(),
             geometry_epoch: r.epoch,
-            image_geometry_epoch:l.image_layout.epoch(),
-            math_geometry_epoch:l.math_layout.epoch(),
-            diagram_geometry_epoch:l.diagram_layout.epoch(),
+            image_geometry_epoch: l.image_layout.epoch(),
+            math_geometry_epoch: l.math_layout.epoch(),
+            diagram_geometry_epoch: l.diagram_layout.epoch(),
             width: r.width.to_bits(),
             scale: r.scale.to_bits(),
             font_epoch: rune::text::font_epoch(),
@@ -108,7 +117,86 @@ struct Placed {
 struct Ready {
     target: InputTarget,
     ticket: Ticket,
-    rows: Vec<Placed>,
+    rows: Vec<Option<Placed>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKindTag {
+    Task,
+    Bullet,
+    Numbered,
+    Rule,
+    Quote,
+}
+impl LineKindTag {
+    fn of(kind: &LineKind) -> Self {
+        match kind {
+            LineKind::Task { .. } => Self::Task,
+            LineKind::Bullet => Self::Bullet,
+            LineKind::Numbered { .. } => Self::Numbered,
+            LineKind::Rule => Self::Rule,
+            LineKind::Quote => Self::Quote,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RetainedRow {
+    row: usize,
+    display_row: usize,
+    kind: LineKindTag,
+    placed: Placed,
+}
+
+#[derive(Clone)]
+struct RetainedRows {
+    doc: u64,
+    field_model: u64,
+    rows: Vec<RetainedRow>,
+}
+impl RetainedRows {
+    fn from_certified(
+        doc: u64,
+        field_model: u64,
+        lines: &[StructuralLine],
+        placed: &[Option<Placed>],
+    ) -> Self {
+        let rows = lines
+            .iter()
+            .zip(placed)
+            .filter_map(|(line, p)| {
+                let placed = (*p)?;
+                Some(RetainedRow {
+                    row: line.row,
+                    display_row: line.display_row,
+                    kind: LineKindTag::of(&line.kind),
+                    placed,
+                })
+            })
+            .collect();
+        Self {
+            doc,
+            field_model,
+            rows,
+        }
+    }
+
+    fn find(&self, line: &StructuralLine) -> Option<Placed> {
+        let kind = LineKindTag::of(&line.kind);
+        self.rows
+            .binary_search_by_key(&line.row, |r| r.row)
+            .ok()
+            .and_then(|i| self.rows.get(i))
+            .filter(|r| r.display_row == line.display_row && r.kind == kind)
+            .map(|r| r.placed)
+    }
+}
+
+pub(super) struct FittedIndents {
+    pub(super) origins: Vec<f32>,
+    pub(super) marker_fits: Vec<bool>,
+    pub(super) clamped_rows: usize,
+    pub(super) hidden_markers: usize,
 }
 
 #[derive(Default)]
@@ -118,27 +206,36 @@ pub(crate) struct RowState {
     epoch: u64,
     serial: u64,
     ready: Option<Ready>,
+    retained: Option<RetainedRows>,
     failed: Option<Ticket>,
     activation: Option<u64>,
     #[cfg(feature = "table-structure-edit")]
-    table_action_viewport: [u32;4],
+    table_action_viewport: [u32; 4],
 }
 
 impl RowState {
     #[cfg(feature = "table-structure-edit")]
-    pub(crate) fn table_action_geometry(&self)->(u64,u32,u32,[u32;4]){
-        (self.epoch,self.width.to_bits(),self.scale.to_bits(),self.table_action_viewport)
+    pub(crate) fn table_action_geometry(&self) -> (u64, u32, u32, [u32; 4]) {
+        (
+            self.epoch,
+            self.width.to_bits(),
+            self.scale.to_bits(),
+            self.table_action_viewport,
+        )
     }
     #[cfg(feature = "table-structure-edit")]
-    pub(crate) fn remember_table_action_viewport(&mut self,rect:[f32;4])->bool{
-        let stamp=rect.map(f32::to_bits);
-        let changed=self.table_action_viewport!=stamp;
-        self.table_action_viewport=stamp;
+    pub(crate) fn remember_table_action_viewport(&mut self, rect: [f32; 4]) -> bool {
+        let stamp = rect.map(f32::to_bits);
+        let changed = self.table_action_viewport != stamp;
+        self.table_action_viewport = stamp;
         changed
     }
     pub(crate) fn content_width(&self) -> Option<f32> {
         (self.width.is_finite() && self.width > 2. * PAD).then_some(self.width - 2. * PAD)
     }
+    /// Invalidate certified hit-test geometry while preserving the visual
+    /// continuity snapshot (`retained`) so pending edit/resize frames never
+    /// unmount structural markers for a blank frame.
     pub(crate) fn invalidate(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.ready = None;
@@ -184,7 +281,10 @@ pub(super) fn focus_task_controls(s: &State, target: InputTarget, size: f32, tx:
         .view
         .lines
         .iter()
-        .find(|l| matches!(l.kind, LineKind::Task { .. }))
+        .zip(&ready.rows)
+        .find_map(|(line, placed)| {
+            (matches!(line.kind, LineKind::Task { .. }) && placed.is_some()).then_some(line)
+        })
     else {
         return false;
     };
@@ -208,7 +308,7 @@ fn slot_width(line: &StructuralLine, size: f32) -> f32 {
     }
 }
 
-/// Compute each row's body origin from the actual certified list relations.
+/// Compute each row's ideal body origin from the actual certified list relations.
 /// Siblings share a marker slot; a child marker begins at the parent's body
 /// origin, independent of whether the parent is an ordinal, bullet or task.
 /// Keep marker widths per parser list (not a document-wide fixed gutter).
@@ -265,14 +365,10 @@ fn structural_indents(view: &Projection, size: f32) -> Option<Vec<f32>> {
     Some(result)
 }
 
-fn eligible(
-    lines: &[StructuralLine],
-    visible: &str,
-    size: f32,
-    width: f32,
-    indents: &[f32],
-) -> bool {
-    if lines.len() > MAX_ROWS || lines.len() != indents.len() {
+/// Pure semantic/UTF-8 validation for structural rows. Completely decoupled
+/// from viewport width so resizing never invalidates the semantic projection.
+fn validate_structural_lines(lines: &[StructuralLine], visible: &str) -> bool {
+    if lines.len() > MAX_ROWS {
         return false;
     }
     let mut starts = vec![0];
@@ -281,7 +377,7 @@ fn eligible(
     lines
         .windows(2)
         .all(|w| w[0].row < w[1].row && w[0].display_row < w[1].display_row)
-        && lines.iter().zip(indents).all(|(l, x)| {
+        && lines.iter().all(|l| {
             l.display_row < count
                 && l.body_start <= l.body_end
                 && l.body_start >= starts[l.display_row]
@@ -292,9 +388,60 @@ fn eligible(
                         .unwrap_or(visible.len())
                 && visible.is_char_boundary(l.body_start)
                 && visible.is_char_boundary(l.body_end)
-                && x.is_finite()
-                && (width <= 0. || x + PAD + size < width)
         })
+}
+
+/// Fit ideal semantic indents into the current viewport width.
+/// Deeply nested lists clamp cleanly to keep readable wrapping width while
+/// keeping markers inside the viewport; extreme sliver widths temporarily hide
+/// only the markers that cannot physically fit without mutating `Projection`.
+fn fit_indents(
+    lines: &[StructuralLine],
+    ideal: &[f32],
+    size: f32,
+    width: f32,
+) -> FittedIndents {
+    let mut origins = Vec::with_capacity(lines.len());
+    let mut marker_fits = Vec::with_capacity(lines.len());
+    let mut clamped_rows = 0usize;
+    let mut hidden_markers = 0usize;
+    let constrained = width.is_finite() && width > 0.;
+    let min_body = (size * 3.0).max(size + 1.0);
+    for (line, &x) in lines.iter().zip(ideal) {
+        if !constrained {
+            origins.push(x);
+            marker_fits.push(true);
+            continue;
+        }
+        let slot = slot_width(line, size);
+        let min_origin = if slot > 0. {
+            PAD + slot + GAP
+        } else if matches!(line.kind, LineKind::Quote) {
+            PAD + 13.
+        } else {
+            PAD
+        };
+        if min_origin + PAD + size < width {
+            let hard_max = (width - PAD - size - 1.0).max(min_origin);
+            let preferred_max = (width - PAD - min_body).max(min_origin).min(hard_max);
+            let fitted = x.clamp(min_origin, preferred_max);
+            if (fitted - x).abs() > EPS {
+                clamped_rows += 1;
+            }
+            origins.push(fitted);
+            marker_fits.push(true);
+        } else {
+            origins.push(PAD);
+            marker_fits.push(false);
+            hidden_markers += 1;
+        }
+    }
+    FittedIndents {
+        origins,
+        marker_fits,
+        clamped_rows,
+        hidden_markers,
+    }
 }
 
 #[cfg(test)]
@@ -319,8 +466,14 @@ mod indentation_tests {
             assert_eq!(after[4], after[0]);
             assert_eq!(after[1], after[3]);
             assert!(after[1] > after[0] && after[2] > after[1]);
-            assert!(eligible(&new.lines, &new.visible, size, 620., &after));
-            assert!(!eligible(&new.lines, &new.visible, size, after[2], &after));
+            assert!(validate_structural_lines(&new.lines, &new.visible));
+            let wide = fit_indents(&new.lines, &after, size, 620.);
+            assert_eq!(wide.clamped_rows, 0);
+            assert_eq!(wide.hidden_markers, 0);
+            assert!(wide.marker_fits.iter().all(|&ok| ok));
+            let narrow = fit_indents(&new.lines, &after, size, after[2]);
+            assert!(narrow.clamped_rows > 0);
+            assert!(narrow.origins.iter().all(|&x| x + PAD + size < after[2]));
         }
     }
     #[test]
@@ -330,6 +483,30 @@ mod indentation_tests {
         assert_eq!(x.len(), 3);
         assert!(x[0] > x[1]);
         assert_eq!(x[1], x[2]);
+    }
+    #[test]
+    fn deeply_nested_lists_clamp_cleanly_on_narrow_viewport_and_restore_on_widen() {
+        let mut raw = String::new();
+        for level in 0..18 {
+            for _ in 0..level {
+                raw.push_str("  ");
+            }
+            raw.push_str("- Level ");
+            raw.push_str(&level.to_string());
+            raw.push('\n');
+        }
+        let p = Projection::parse(&raw).unwrap();
+        assert_eq!(p.lines.len(), 18);
+        assert!(validate_structural_lines(&p.lines, &p.visible));
+        let ideal = structural_indents(&p, 15.).unwrap();
+        let narrow = fit_indents(&p.lines, &ideal, 15., 420.);
+        assert!(narrow.clamped_rows > 0);
+        assert_eq!(narrow.hidden_markers, 0);
+        assert!(narrow.marker_fits.iter().all(|&ok| ok));
+        assert!(narrow.origins.iter().all(|&x| x + PAD + 15. < 420.));
+        let wide = fit_indents(&p.lines, &ideal, 15., 1100.);
+        assert_eq!(wide.clamped_rows, 0);
+        assert_eq!(wide.origins, ideal);
     }
 }
 

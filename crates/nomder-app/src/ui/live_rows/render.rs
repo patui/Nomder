@@ -2,27 +2,6 @@
 use super::activation::try_task;
 use super::geometry::{on_layout, on_live_scroll, queue_landmark_read, queue_read, queue_target_scroll_read};
 use super::*;
-fn unavailable(s: &State, k: &Kit) -> El {
-    row()
-        .w_full()
-        .min_h(24.)
-        .px(PAD)
-        .gap(8.)
-        .items_center()
-        .child(
-            text("Native structure layout unavailable; use Source for exact editing.")
-                .font(k.ty.small)
-                .color(k.c.text_muted),
-        )
-        .child(crate::ui::controls::button(
-            "live-rows-source",
-            "Open in Source",
-            s.dark,
-            |s, tx| {
-                s.open_in_source(tx);
-            },
-        ))
-}
 
 /// Adds layout-only structural row chrome around the already-configured lone native display input.
 /// The caller keeps all input, selection, IME, copy and source transaction callbacks.
@@ -35,10 +14,11 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
     };
     let lines = &l.view.lines;
     let ticket = Ticket::read(s, target, size);
-    let indents = structural_indents(&l.view, size);
-    let can_layout = indents
-        .as_ref()
-        .is_some_and(|v| eligible(lines, &l.view.visible, size, l.rows.width, v));
+    let valid_structure = validate_structural_lines(lines, &l.view.visible);
+    let fitted = structural_indents(&l.view, size)
+        .filter(|_| valid_structure)
+        .map(|ideal| fit_indents(lines, &ideal, size, l.rows.width));
+    let can_layout = fitted.is_some();
     // The body remains the coordinate origin for certified pinned controls.
     // A padded field wrapper supplies the document margins, including the
     // native quote rail; per-row layout supplies *only* structural indentation.
@@ -51,9 +31,9 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
         };
         n
     ];
-    if let Some(indents) = indents.as_ref().filter(|_| can_layout) {
-        for (line, origin) in lines.iter().zip(indents) {
-            let x = origin - PAD;
+    if let Some(fitted) = fitted.as_ref() {
+        for (line, &origin) in lines.iter().zip(&fitted.origins) {
+            let x = (origin - PAD).max(0.);
             layouts[line.display_row] = LineLayout {
                 first_line_x: x,
                 wrap_x: x,
@@ -74,10 +54,11 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
             }
         }
     }
-    let mut marks = match ticket.as_ref().filter(|_| can_layout) {
-        Some(t) => lines
+    let mut marks = match (ticket.as_ref(), fitted.as_ref()) {
+        (Some(t), Some(fitted)) => lines
             .iter()
             .enumerate()
+            .filter(|(i, _)| fitted.marker_fits.get(*i).copied().unwrap_or(false))
             .map(|(i, line)| {
                 TextHighlight::caret(line.body_start, Color::TRANSPARENT)
                     .caret_width(1.)
@@ -85,7 +66,7 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
                     .key(t.key(i))
             })
             .collect::<Vec<_>>(),
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     // Native full-visual-line rail. Quoted text is independently indented by
     // LineLayout; contiguous physical quote spans are combined, no fake glyphs.
@@ -246,13 +227,25 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
                 }),
         );
     }
-    let ready = ticket.as_ref().filter(|_| can_layout).and_then(|t| {
+    let certified = ticket.as_ref().filter(|_| can_layout).and_then(|t| {
         l.rows
             .ready
             .as_ref()
             .filter(|r| r.ticket == *t && r.target.matches(d) && r.rows.len() == lines.len())
     });
-    if let Some(ready) = ready {
+    // Visual continuity: when exact hit-test certification for the current
+    // edit/resize frame is still in flight, keep matching markers mounted from
+    // the last certified snapshot so edits and resizes never cause a 1-frame
+    // disappearance. Interactive edits remain strictly gated on `certified`.
+    let retained = if certified.is_none() && can_layout {
+        l.rows
+            .retained
+            .as_ref()
+            .filter(|ret| ret.doc == d.id && ret.field_model == l.field.model_id())
+    } else {
+        None
+    };
+    if certified.is_some() || retained.is_some() {
         // A task indicator is an interactive selection target, not decorative
         // workspace chrome. The generic weak border nearly vanishes on paper.
         // Keep Kit's accessibility + hit/focus behavior, with document ink.
@@ -268,15 +261,41 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
             mark: k.c.layer_01,
             ..original
         });
-        for (index, (line, placed)) in lines.iter().zip(&ready.rows).enumerate() {
+        for (index, line) in lines.iter().enumerate() {
+            if !fitted
+                .as_ref()
+                .is_some_and(|f| f.marker_fits.get(index).copied().unwrap_or(false))
+            {
+                continue;
+            }
+            let (placed, is_certified) = if let Some(ready) = certified {
+                let Some(p) = ready.rows.get(index).and_then(|p| *p) else {
+                    continue;
+                };
+                (p, true)
+            } else if let Some(ret) = retained {
+                let Some(mut p) = ret.find(line) else {
+                    continue;
+                };
+                // On a resize frame before new highlights arrive, align x to
+                // the synchronously fitted indent origin so clamped markers
+                // stay inside the new viewport immediately.
+                if let Some(origin) = fitted.as_ref().and_then(|f| f.origins.get(index).copied()) {
+                    if (p.anchor[0] - origin).abs() > EPS {
+                        p.anchor[0] = origin;
+                    }
+                }
+                (p, false)
+            } else {
+                continue;
+            };
             let a = placed.anchor;
             let cx = a[0] + a[2] * 0.5;
             let cy = a[1] + a[3] * 0.5;
             let slot = slot_width(line, size);
-            let x = cx - slot - GAP;
+            let x = (cx - slot - GAP).max(0.);
             let h = (size * 1.35).max(20.);
             let top = cy - h * 0.5;
-            let placed = *placed;
             let marker = match &line.kind {
                 LineKind::Task { checked, .. } => {
                     let label: String = l
@@ -287,15 +306,20 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
                         .chars()
                         .take(80)
                         .collect();
-                    let t = ready.ticket.clone();
-                    // The activation latch rejects duplicate events without disabling
-                    // and defocusing the mounted semantic control for a frame.
+                    let label = label.trim();
                     let disabled = d.has_disk_conflict();
+                    let certified_ticket = is_certified.then(|| ticket.clone()).flatten();
                     let cb = Checkbox::new(*checked)
-                        .label(format!("Task: {label}"))
+                        .label(if label.is_empty() {
+                            "Task item".to_owned()
+                        } else {
+                            format!("Task: {label}")
+                        })
                         .hide_label()
                         .on_toggle_tx(move |s, tx| {
-                            try_task(s, target, size, t.clone(), index, placed, tx)
+                            if let Some(t) = certified_ticket.clone() {
+                                try_task(s, target, size, t, index, placed, tx);
+                            }
                         })
                         .build(&task_kit)
                         .key(format!("live-task-{}", line.row))
@@ -318,6 +342,7 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
                         .child(cb)
                 }
                 LineKind::Bullet => el()
+                    .key(format!("live-slot-bullet-{}", line.row))
                     .pin(Some(x), Some(top), None, None)
                     .size(slot, h)
                     .center()
@@ -329,6 +354,7 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
                             .a11y_hidden(),
                     ),
                 LineKind::Numbered { spelling } => el()
+                    .key(format!("live-slot-num-{}", line.row))
                     .pin(Some(x), Some(top), None, None)
                     .size(slot, h)
                     .center()
@@ -370,16 +396,5 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
         .on_layout_tx(move |s, rect, tx| on_layout(s, target, rect, tx))
         .on_scroll_offset_state(move |s, pos, tx| on_live_scroll(s, target, pos, tx))
         .child(body);
-    // Keep scroll/field identity stable even when a layout fails. A committed
-    // certificate failure falls back to literal raw source without writing it.
-    let staged = !lines.is_empty() && l.rows.width > 0. && !can_layout && ticket.is_some();
-    let mut shell = col().w_full().grow(1.).min_h(0.).child(scroll);
-    if staged {
-        shell = shell.child(unavailable(s, k)).child(
-            el().key("live-verbatim-row-fallback")
-                .size(0., 0.)
-                .on_mount(move |s: &mut State, _| s.fallback_live_rows(target)),
-        );
-    }
-    shell
+    col().w_full().grow(1.).min_h(0.).child(scroll)
 }

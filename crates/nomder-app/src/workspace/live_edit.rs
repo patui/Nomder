@@ -15,6 +15,7 @@ pub(crate) mod diagram_diag;
 pub(crate) mod math_diag;
 pub(crate) use images::ImageTarget;
 pub(crate) mod image_diag;
+pub(crate) mod projection_diag;
 pub(crate) mod table_diag;
 pub(crate) use tables::{CellFormatTarget, CellHitTarget, CellTarget, cell_key, cell_text_key, input_key};
 #[cfg(feature = "table-structure-edit")]
@@ -297,6 +298,7 @@ impl Surface {
     // Permit an otherwise unmapped anchor only for the exact protected object
     // expressly authorized by its own source-certified command.
     fn apply_certified_source(&mut self,source:&mut TextEdit,change:StructuralChange,permit:AnchorPermission)->bool{
+        let started = std::time::Instant::now();
         let StructuralChange {
             expected,
             source_before,
@@ -354,6 +356,7 @@ impl Surface {
         debug_assert_eq!((self.field.anchor, self.field.focus), after);
         self.view = next;
         self.finish_field();
+        projection_diag::projection_update("edit_in_place", self.source_revision, &self.view, started);
         true
     }
 
@@ -365,6 +368,7 @@ impl Surface {
         change: Change,
         after: SelectionAfter,
     ) -> bool {
+        let started = std::time::Instant::now();
         let exact = change.exact_code || change.replacement.contains("\r\n");
         let range = change.source;
         let replacement = change.replacement;
@@ -434,6 +438,7 @@ impl Surface {
             self.canonical_selection = (source.anchor, source.focus);
             self.source_revision = source.content_revision();
             self.view = change.next;
+            projection_diag::projection_update("edit_in_place", self.source_revision, &self.view, started);
         }
         applied
     }
@@ -568,9 +573,13 @@ impl Document {
                 );
                 l.field.set_selection(visible.0, visible.1);
                 l.before = visible;
+                let cell_changed = l.cell.as_ref().map(|c| c.lens.address)
+                    != rebound.as_ref().map(|c| c.lens.address);
                 l.canonical_selection = canonical;
                 l.cell = rebound;
-                l.rows.invalidate();
+                if cell_changed {
+                    l.rows.invalidate();
+                }
                 return true;
             }
         }
@@ -597,6 +606,7 @@ impl Document {
             image_diag::projection(&view,source.model_id(),revision,projection_started);
             math_diag::projection(&view,source.model_id(),revision,projection_started);
             diagram_diag::projection(&view,source.model_id(),revision,projection_started);
+            projection_diag::projection_update("incremental_reuse", revision, &view, projection_started);
             let visible = (view.to_display(selection.0), view.to_display(selection.1));
             let return_main = self.live.as_ref().and_then(|l| l.cell_return_main());
             let cell = tables::CellSurface::from_selection(&view, source, return_main);
@@ -646,36 +656,6 @@ impl Document {
 }
 
 impl State {
-    /// Lossless presentation fallback: no source transaction, save, or history
-    /// step. The selection stays at the original canonical byte endpoints.
-    pub(crate) fn fallback_live_rows(&mut self, target: InputTarget) {
-        let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
-            return;
-        };
-        let Some(l) = d.live.as_ref() else { return };
-        if !l.current(d.editor())
-            || l.guarded()
-            || l.field.content_revision() != l.field_revision
-            || l.view.lines.is_empty()
-        {
-            return;
-        }
-        let Ok(view) = Projection::with_verbatim_rows(&d.editor().text) else {
-            return;
-        };
-        let canon = (d.editor().anchor, d.editor().focus);
-        let visible = (view.to_display(canon.0), view.to_display(canon.1));
-        let l = d.live.as_mut().expect("validated native field");
-        l.input_epoch = l.input_epoch.wrapping_add(1);
-        l.field.replace_text(&view.visible);
-        l.field.set_selection(visible.0, visible.1);
-        l.view = view;
-        l.cell = None;
-        l.rows.invalidate();
-        l.canonical_selection = canon;
-        l.finish_field();
-        self.status = "This layout displays structured blocks as original Markdown.".into();
-    }
     /// Called only by a geometry-certified semantic checkbox, not by body clicks.
     pub(crate) fn apply_live_task(&mut self, target: InputTarget, row: usize, tx: &mut Tx) {
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
@@ -1363,3 +1343,6 @@ mod math_proof_tests;
 
 #[cfg(test)]
 mod diagram_proof_tests;
+
+#[cfg(test)]
+mod projection_proof_tests;

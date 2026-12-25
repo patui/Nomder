@@ -23,6 +23,7 @@ pub(super) fn try_task(
                     && r.target.matches(d)
                     && r.rows
                         .get(index)
+                        .and_then(|p| *p)
                         .is_some_and(|p| p.owner == placed.owner && near(p.anchor, placed.anchor))
             })
             && l.view
