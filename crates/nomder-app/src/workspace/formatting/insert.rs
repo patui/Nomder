@@ -288,7 +288,12 @@ impl State {
             self.submit_staged_image(serial, source, target, tx);
             return;
         }
-        let destination = match Destination::parse(&form.destination.text) {
+        let parsed = if kind == Kind::Link {
+            Destination::parse_link(&form.destination.text)
+        } else {
+            Destination::parse(&form.destination.text)
+        };
+        let destination = match parsed {
             Ok(value) => value,
             Err(error) => { self.formatting.insert.error = Some(message(error).into()); return; }
         };

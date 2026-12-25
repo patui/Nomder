@@ -163,3 +163,19 @@ pub(super) fn mode_guard(before:Snapshot,mode:&'static str,reason:&'static str){
     fields.extend([("target_mode",V::Code(mode)),("outcome",V::Code("blocked")),("reason",V::Code(reason))]);
     app_log::log(Level::Warn,"live_input","mode_guard",&fields);
 }
+
+/// Framework 1 literal input (#113/#114/#115/#119): a syntax-changing field
+/// edit certified as one canonical source transaction. Records route, cause
+/// and outcome only; never the typed or pasted bytes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn literal_input(before:Snapshot,after:Snapshot,route:&'static str,cause:Option<rune::InputCause>,outcome:Outcome,start:Instant){
+    use rune::InputCause as C;
+    let cause=match cause{Some(C::Delete)=>"delete",Some(C::Typed)=>"typed",Some(C::LineBreak)=>"line_break",
+        Some(C::Paste)=>"paste",Some(C::ImeCommit)=>"ime_commit",Some(C::Drop)=>"drop",Some(C::Cut)=>"cut",_=>"other"};
+    if !emit(before,"literal_input",outcome){return}
+    let mut fields=state(before,after).to_vec();
+    fields.extend([("route",V::Code(route)),("cause",V::Code(cause)),("outcome",V::Code(outcome.code())),
+        ("visible_anchor_after",V::Count(after.visible[0])),("visible_focus_after",V::Count(after.visible[1])),
+        ("elapsed_us",V::Count(start.elapsed().as_micros().min(u64::MAX as u128)as u64))]);
+    app_log::log(outcome.level(),"live_input","literal_input",&fields);
+}

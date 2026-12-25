@@ -644,7 +644,7 @@ fn composition_or_refused_cell_cannot_acquire_structural_ticket() {
     assert!(rt.state.live_table_menu().is_none());
     rt.ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
     settle(&mut rt);
-    rt.paste("bad|separator");
+    rt.paste("bad\nseparator");
     settle(&mut rt);
     assert!(rt.state.active_doc().unwrap().pending_live());
     let d = rt.state.active_doc().unwrap();

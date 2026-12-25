@@ -357,7 +357,7 @@ impl Projection {
         }
         found
     }
-    fn validate_lens(&self,raw:&str,lens:&CellLens)->Result<(),Refusal>{
+    pub(super) fn validate_lens(&self,raw:&str,lens:&CellLens)->Result<(),Refusal>{
         let now=self.cell_lens_window(raw,lens.address,lens.window.clone(),lens.is_verbatim()).ok_or(Refusal::Stale)?;
         if now!=*lens{return Err(Refusal::Stale)}
         Ok(())

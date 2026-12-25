@@ -199,6 +199,73 @@ impl Surface {
         }
         self.view.plan(&source.text, before, proposed, focus).ok()
     }
+    /// Same admission guards as `plan_input`; only the certification differs.
+    fn plan_literal_input(
+        &self,
+        d: &Document,
+        before: (usize, usize),
+        proposed: &str,
+        focus: usize,
+        pinned_local_commit: bool,
+    ) -> Option<nomder_core::live_edit::StructuralChange> {
+        let source = d.editor();
+        if !self.current(source)
+            || source.is_secure()
+            || source.is_rich()
+            || source.is_single_line()
+            || source.has_display_transforms()
+            || source.is_composing()
+            || source.has_extra_carets()
+            || (d.disk_changed && !pinned_local_commit)
+            || self.field.has_extra_carets()
+            || self.pending.is_some()
+            || self.cell.is_some()
+            || self.cell_guarded()
+        {
+            return None;
+        }
+        self.view.literal_input(&source.text, before, proposed, focus).ok()
+    }
+    /// Commit a certified literal input through the one structural source writer.
+    /// The canonical source selection is the Undo selection; a click that never
+    /// moved the source caret may leave it at an equivalent affinity.
+    fn apply_literal_source(
+        &mut self,
+        source: &mut TextEdit,
+        mut change: nomder_core::live_edit::StructuralChange,
+    ) -> bool {
+        let actual = (source.anchor, source.focus);
+        if change.source_before != actual {
+            let visible = (self.field.anchor, self.field.focus);
+            let before = self.before;
+            if self.canonical_selection != actual
+                || self.view.to_display(actual.0) != before.0.min(before.1)
+                    && self.view.to_display(actual.0) != before.0.max(before.1)
+                || visible != (self.field.anchor, self.field.focus)
+            {
+                return false;
+            }
+            change.source_before = actual;
+        }
+        self.apply_structural_source(source, change)
+    }
+    /// Commit a certified literal cell edit whose result is a raw table block.
+    /// The canonical selection before the edit is the cell caret.
+    pub(super) fn apply_literal_cell_outer(
+        &mut self,
+        source: &mut TextEdit,
+        mut change: nomder_core::live_edit::StructuralChange,
+    ) -> bool {
+        let actual = (source.anchor, source.focus);
+        if change.source_before != actual {
+            if self.canonical_selection != actual {
+                return false;
+            }
+            change.source_before = actual;
+        }
+        self.cell = None;
+        self.apply_structural_source(source, change)
+    }
     /// A structural command has no permission to infer a different canonical
     /// target or participate in a pinned IME commit. No field/clipboard/history
     /// change may precede this preflight.
@@ -947,11 +1014,33 @@ impl State {
             l.field.focus,
             local_conflict_commit,
         );
+        let ordinary_planned = change.is_some();
         if change.is_some_and(|change| {
             l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(l.field.focus))
         }) {
             l.finish_field();
             d.live = Some(l);
+            self.finish_live_source_commit(target.doc, local_conflict_commit, tx);
+            return;
+        }
+        // Framework 1 (#113/#114/#115): a refused field edit that adds bytes and
+        // changes Markdown syntax is still one literal source splice. Certify it
+        // through the shared source transaction so it is one Undo step and the
+        // reprojected view replaces the field, instead of locking into pending.
+        let literal_started = std::time::Instant::now();
+        if !ordinary_planned
+            && let Some(literal) = l.plan_literal_input(
+                d,
+                l.before,
+                &l.field.text,
+                l.field.focus,
+                local_conflict_commit,
+            )
+            && l.apply_literal_source(d.editor_mut(), literal)
+        {
+            newline_diag::literal_input(before_event, newline_diag::Snapshot::read(d), "field", tx.input_cause(), newline_diag::Outcome::Accepted, literal_started);
+            d.live = Some(l);
+            self.status.clear();
             self.finish_live_source_commit(target.doc, local_conflict_commit, tx);
             return;
         }
