@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "initial_commit": "53f87a4ac6751e1774df6f8cd2f7325992b758ad",
+  "members": {
+    "crates/nomder-app/Cargo.toml": {
+      "name": "nomder",
+      "layer": "app"
+    },
+    "crates/nomder-core/Cargo.toml": {
+      "name": "nomder-core",
+      "layer": "core"
+    },
+    "crates/nomder-platform/Cargo.toml": {
+      "name": "nomder-platform",
+      "layer": "platform"
+    }
+  },
+  "file_budgets": {
+    "warn": 600,
+    "max": 900,
+    "legacy": {
+      "crates/nomder-app/src/remote_images.rs": 1179,
+      "crates/nomder-app/src/ui/outline.rs": 1044,
+      "crates/nomder-app/src/workspace/continuous_viewport.rs": 1252,
+      "crates/nomder-app/src/workspace/document.rs": 993,
+      "crates/nomder-app/src/workspace/image_assets.rs": 1219,
+      "crates/nomder-app/src/workspace/live_edit.rs": 1484,
+      "crates/nomder-app/src/workspace/live_edit/tables.rs": 1076,
+      "crates/nomder-app/src/workspace/mod.rs": 929,
+      "crates/nomder-core/src/session.rs": 943
+    }
+  },
+  "state_roots": {
+    "State": {
+      "direct": 70,
+      "expanded": 85
+    },
+    "Document": {
+      "direct": 37,
+      "expanded": 62
+    }
+  },
+  "state_records": {
+    "State": {
+      "file": "crates/nomder-app/src/workspace/mod.rs",
+      "name": "State",
+      "expand": {
+        "selection": "Selection",
+        "residency": "Residency",
+        "modal": "ModalHost",
+        "formatting": "Formatting",
+        "settings": "SettingsNavigation",
+        "outline_nav": "OutlineNavigation",
+        "conflict_actions": "ConflictActions"
+      }
+    },
+    "Document": {
+      "file": "crates/nomder-app/src/workspace/document.rs",
+      "name": "Document",
+      "expand": {
+        "residency": "DocumentResidency",
+        "scroll_sync": "ScrollSync",
+        "reading_position": "ReadingPosition",
+        "view_anchor": "ViewAnchorState"
+      }
+    },
+    "Selection": {
+      "file": "crates/nomder-app/src/workspace/selection.rs",
+      "name": "Selection",
+      "expand": {}
+    },
+    "Residency": {
+      "file": "crates/nomder-app/src/workspace/residency.rs",
+      "name": "Residency",
+      "expand": {}
+    },
+    "ModalHost": {
+      "file": "crates/nomder-app/src/workspace/modal.rs",
+      "name": "ModalHost",
+      "expand": {}
+    },
+    "Formatting": {
+      "file": "crates/nomder-app/src/workspace/formatting.rs",
+      "name": "Formatting",
+      "expand": {}
+    },
+    "SettingsNavigation": {
+      "file": "crates/nomder-app/src/ui/settings_route.rs",
+      "name": "Navigation",
+      "expand": {}
+    },
+    "OutlineNavigation": {
+      "file": "crates/nomder-app/src/ui/outline.rs",
+      "name": "Navigation",
+      "expand": {}
+    },
+    "ConflictActions": {
+      "file": "crates/nomder-app/src/workspace/conflict.rs",
+      "name": "Actions",
+      "expand": {}
+    },
+    "DocumentResidency": {
+      "file": "crates/nomder-app/src/workspace/residency.rs",
+      "name": "DocumentResidency",
+      "expand": {}
+    },
+    "ScrollSync": {
+      "file": "crates/nomder-app/src/workspace/split_scroll.rs",
+      "name": "ScrollSync",
+      "expand": {}
+    },
+    "ReadingPosition": {
+      "file": "crates/nomder-app/src/workspace/document.rs",
+      "name": "ReadingPosition",
+      "expand": {}
+    },
+    "ViewAnchorState": {
+      "file": "crates/nomder-app/src/workspace/view_anchor.rs",
+      "name": "ViewAnchorState",
+      "expand": {}
+    }
+  }
+}
