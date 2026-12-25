@@ -277,6 +277,7 @@ fn mixed_root_select_all_delete_and_cut_empty_through_one_transaction(){
     assert_eq!(std::fs::read_to_string(path).unwrap(),raw);
 }
 
+#[test]
 fn stale_same_visible_label_delete_never_authorizes_new_hidden_destination(){
     use crate::workspace::live_edit::InputTarget;
     let f=Fixture::new();let path=f.file("Links.md","[word](./a.md)");let mut rt=runtime(&[path]);

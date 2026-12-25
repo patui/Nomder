@@ -221,13 +221,25 @@ def protected_clipboard(binary,run):
     with host(binary,run,raw,extra=[seed])as(ui,p,st):
         c("seed",ui,seed);c("tap_tab",ui,"Actual.md");c("mode",ui,"live",visible)
         ui.tap("input");key(ui,"a",cmd=True);prior=c("field",ui)["selection"];assert prior[0]!=prior[1]
+        # #172: after #148 a certified selection of the complete visible document
+        # (Before + whole image object + After) is a supported Cut. Copy keeps
+        # the source; Cut removes the whole document, puts the complete Markdown
+        # (including the hidden object source) on the clipboard, and one Undo/Redo
+        # restores/reapplies it exactly. Partial-object guards live elsewhere.
         key(ui,"c",cmd=True);c("selected",ui,prior);c("no_write",p,raw,st)
-        key(ui,"x",cmd=True);c("selected",ui,prior);c("no_write",p,raw,st)
-        key(ui,"Delete");c("no_write",p,raw,st);assert not node(ui,"live-pending")
-        key(ui,"v",cmd=True);c("no_write",p,raw,st)
-        c("consume_seed",ui,seed);c("tap_tab",ui,"Actual.md");c("mode",ui,"live",visible)
-        c("history_empty",ui,run,"actual-protected-no-history");c("no_write",p,raw,st)
-        return dict(clipboard_seed_preserved=True,selection_refused_cross_object=True,no_source_or_history=True)
+        key(ui,"x",cmd=True);c("idle",ui)
+        c("display",ui,"");c("selected",ui,[0,0]);assert not node(ui,"live-pending")
+        save(ui,p,"")
+        screen(ui,run,"actual-complete-image-cut-emptied-document")
+        c("tap_tab",ui,seed.name);c("mode",ui,"editor","KEEP")
+        ui.tap("input");key(ui,"End",cmd=True);key(ui,"v",cmd=True);c("idle",ui)
+        pasted=c("field",ui)["text"]
+        assert pasted.replace("\r\n","\n")==("KEEP"+raw).replace("\r\n","\n"),("clipboard did not retain complete Markdown",pasted)
+        key(ui,"z",cmd=True);c("display",ui,"KEEP");save(ui,seed,"KEEP")
+        c("tap_tab",ui,"Actual.md");c("mode",ui,"live","")
+        key(ui,"z",cmd=True);c("display",ui,visible);c("selected",ui,prior);save(ui,p,raw)
+        key(ui,"z",cmd=True,shift=True);c("display",ui,"");c("selected",ui,[0,0]);save(ui,p,"")
+        return dict(complete_document_cut_accepted=True,clipboard_kept_complete_markdown=pasted,one_undo_redo=True)
 
 def dense_narrow(binary,run):
     token="![A](assets/a.png)";table="| A | B |"+EOL+"| --- | --- |"+EOL+"| Same | Same |"+EOL

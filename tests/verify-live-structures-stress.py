@@ -558,16 +558,50 @@ def stress_external(binary,out,phase):
         return dict(phase=phase,commit_retained_locally=True,external_never_overwritten=True,reload_latest_inode=latest["inode"])
 
 
+def narrow_deep_list(binary,out):
+    """#175: after #111 a 41-level nested list stays a native semantic projection
+    even when the narrow viewport cannot fit the deepest indent. Width changes
+    must not turn it into a raw Markdown fallback. Source bytes stay exact."""
+    rows="\r\n".join(("  "*n)+"- row "+str(n) for n in range(41))
+    raw="# Intro\r\n\r\n"+rows+"\r\n\r\n**Tail**\r\n"
+    native="Intro\r\n\r\n"+"\r\n".join("row "+str(n) for n in range(41))+"\r\n\r\nTail\r\n"
+    target=out/"narrow-indent";target.mkdir();p=target/"Limits.md"
+    p.write_bytes(BOM+raw.encode());old=stamp(p)
+    def markers(ui):
+        return [n for n in ui.tree() if (n.get("key") or "").startswith("live-list-marker-") and n.get("opacity",1)>.5]
+    widths={}
+    with Inspector(binary,target/"host",[p],watching=False,autosave=True,
+                   size=(520,650),duration=120,scale=1,theme="light") as ui:
+        ui.rpc("hello",timeout=45);mode(ui,"live",native)
+        for label,size in (("narrow-520x650",None),("wide-1120x860",(1120,860)),("narrow-again-520x650",(520,650))):
+            if size:
+                r=ui.rpc("window.resize",{"width":size[0],"height":size[1],"awaitFrame":True},timeout=25)
+                assert r.get("presented"),("resize lacked presented-frame ACK",label,r)
+                idle(ui)
+            display(ui,native)
+            assert not node(ui,"live-source-hint"),("deep nested list fell back to raw Markdown",label)
+            assert not node(ui,"live-pending")
+            found=until(lambda:markers(ui) or None,"native list markers not presented")
+            screenshot(ui,target/(label+".png"))
+            widths[label]=dict(viewport=viewport(ui)["rect"],visible_list_markers=len(found))
+        key(ui,"s",cmd=True);idle(ui);preserved_disk(p,raw,old)
+        assert not snapshots(target),"presentational layout created document history"
+        mode(ui,"editor",raw);preserved_disk(p,raw,old)
+        mode(ui,"live",native);assert not node(ui,"live-source-hint")
+        assert not snapshots(target)
+    return dict(source_sha256=hashlib.sha256(p.read_bytes()).hexdigest(),nested_levels=41,
+                native_projection_across_widths=widths,raw_fallback=False)
+
+
+
 def fallback_limits(binary,out):
     """Limits preserve *entire* source roots, without hiding their marker bytes."""
     layouts={
-        # 41 real nested items; deepest requested native hanging indent exceeds
-        # even the entire test window. No guessed or partially aligned controls.
-        "narrow-indent": ("\r\n".join(("  "*n)+"- row "+str(n) for n in range(41)),(520,650)),
         # Bounded node budget, below the independent 256 KiB document ceiling.
         "row-budget": ("\r\n".join(f"- [ ] task {n:04d}" for n in range(2049)),(900,720)),
     }
     out.mkdir();proof={}
+    proof["narrow-indent"]=narrow_deep_list(binary,out)
     for name,(rows,size) in layouts.items():
         target=out/name;target.mkdir();p=target/"Limits.md"
         raw="# Intro\r\n\r\n"+rows+"\r\n\r\n**Tail**\r\n"

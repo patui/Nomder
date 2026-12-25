@@ -100,8 +100,22 @@ def mode(ui, name, expected=None):
     ui.tap(f"mode-{name}")
     if expected is not None:
         display(ui, expected)
-    else:
+    elif name == "preview":
+        # Preview is the read-only view: readiness means no editable input.
         until(lambda: not node(ui, "input"), f"mode-{name}: source/live input remained exposed")
+    else:
+        # #165: expected=None on an editable mode (Source/Live/Split) only means
+        # "no particular display string is required" (e.g. native table cells
+        # own their text). Wait for the requested mode's own projection and its
+        # active input instead of treating a missing string as read-only.
+        projection = {"live": "live-viewport", "editor": "gutter-numbers", "split": "gutter-numbers"}.get(name)
+        def editable_ready():
+            if projection and not node(ui, projection):
+                return None
+            if name == "live" and node(ui, "gutter-numbers"):
+                return None
+            return node(ui, "input")
+        until(editable_ready, f"mode-{name}: editable {name} input/projection not presented")
 
 
 def tap_x_y(ui, x, y):
