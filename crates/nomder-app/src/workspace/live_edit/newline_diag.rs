@@ -32,10 +32,19 @@ pub(super) struct Snapshot{
 }
 impl Snapshot{
     pub(super) fn read(d:&Document)->Self{
-        let s=d.editor();let l=d.live.as_ref();
+        Self::read_parts(d.editor(),d.live.as_ref())
+    }
+    pub(super) fn read_parts(s:&rune::TextEdit,l:Option<&super::Surface>)->Self{
         Self{model:s.model_id(),rev:s.content_revision(),bytes:s.text.len()as u64,source:[s.anchor as u64,s.focus as u64],
             field:l.map_or(0,|l|l.field.model_id()),field_rev:l.map_or(0,|l|l.field.content_revision()),
             visible:l.map_or([0;2],|l|[l.field.anchor as u64,l.field.focus as u64]),epoch:l.map_or(0,|l|l.input_epoch)}
+    }
+}
+impl Snapshot{
+    pub(super) fn input_before(mut self,l:&super::Surface)->Self{
+        self.field_rev=l.field_revision;
+        self.visible=[l.before.0 as u64,l.before.1 as u64];
+        self
     }
 }
 fn kind(k:LineBreakKind)->&'static str{match k{LineBreakKind::Plain=>"plain",LineBreakKind::Shift=>"shift",LineBreakKind::ListContinue=>"list_continue",LineBreakKind::ListExit=>"list_exit",LineBreakKind::QuoteContinue=>"quote_continue",LineBreakKind::QuoteExit=>"quote_exit"}}
@@ -103,4 +112,54 @@ pub(super) fn source_escape(before:Snapshot,after:Snapshot,opened:bool){
     let mut fields=state(before,after).to_vec();
     fields.extend([("outcome",V::Code(if exact{"opened_exact_selection"}else{"not_exact"})),("target_mode",V::Code("source"))]);
     app_log::log(if exact{Level::Info}else{Level::Warn},"live_input","source_escape",&fields);
+}
+
+/// Key auto-repeat is bounded: the first event, every normal discrete
+/// gesture and each distinct refusal are logged; equivalent held-key repeats
+/// sample at most at 8Hz. State-changing initial/failure paths are never
+/// inferred from subsequent UI state.
+thread_local!{static DELETE_REPEAT:RefCell<Option<(u64,&'static str,Outcome,Instant,u64)>>=const{RefCell::new(None)};}
+pub(super) fn deletion(before:Snapshot,after:Snapshot,gesture:&'static str,range:Option<(usize,usize)>,outcome:Outcome,start:Instant,repeat:bool){
+    let suppressed=DELETE_REPEAT.with(|cell|{
+        let mut slot=cell.borrow_mut();let now=Instant::now();
+        if repeat&&let Some((model,op,result,last,count))=slot.as_mut()
+            &&*model==before.model&&*op==gesture&&*result==outcome
+            &&now.saturating_duration_since(*last)<Duration::from_millis(125){
+            *count=count.saturating_add(1);return None
+        }
+        let skipped=slot.take().filter(|(model,op,result,..)|*model==before.model&&*op==gesture&&*result==outcome)
+            .map_or(0,|(_,_,_,_,count)|count);
+        *slot=Some((before.model,gesture,outcome,now,0));Some(skipped)
+    });
+    let Some(suppressed)=suppressed else{return};
+    if outcome!=Outcome::Accepted&&!emit(before,gesture,outcome){return}
+    let mut fields=state(before,after).to_vec();
+    fields.extend([("gesture",V::Code(gesture)),("outcome",V::Code(outcome.code())),
+        ("visible_anchor_after",V::Count(after.visible[0])),("visible_focus_after",V::Count(after.visible[1])),
+        ("has_intent_range",V::Flag(range.is_some())),
+        ("intent_range_start",V::Count(range.map_or(0,|r|r.0)as u64)),
+        ("intent_range_end",V::Count(range.map_or(0,|r|r.1)as u64)),
+        ("repeat",V::Flag(repeat)),("coalesced_repeats",V::Count(suppressed)),
+        ("elapsed_us",V::Count(start.elapsed().as_micros().min(u64::MAX as u128)as u64))]);
+    app_log::log(outcome.level(),"live_input","delete_intent",&fields);
+}
+pub(super) fn pending(before:Snapshot,after:Snapshot,cause:Option<rune::InputCause>,recovery_unavailable:bool){
+    use rune::InputCause as C;
+    let route=match cause{Some(C::Delete)=>"delete",Some(C::Typed)=>"typed",Some(C::LineBreak)=>"line_break",
+        Some(C::Paste)=>"paste",Some(C::ImeCommit)=>"ime_commit",Some(C::Drop)=>"drop",Some(C::Cut)=>"cut",_=>"other"};
+    if !emit(before,"pending_created",Outcome::Pending){return}
+    let mut fields=state(before,after).to_vec();
+    fields.extend([("route",V::Code(route)),("outcome",V::Code("pending_created")),("recovery_unavailable",V::Flag(recovery_unavailable))]);
+    app_log::log(Level::Warn,"live_input","recovery",&fields);
+}
+pub(super) fn recovery(before:Snapshot,action:&'static str,accepted:bool){
+    let mut fields=state(before,before).to_vec();
+    fields.extend([("action",V::Code(action)),("outcome",V::Code(if accepted{"accepted"}else{"stale"}))]);
+    app_log::log(if accepted{Level::Info}else{Level::Warn},"live_input","recovery",&fields);
+}
+pub(super) fn mode_guard(before:Snapshot,mode:&'static str,reason:&'static str){
+    if !emit(before,mode,Outcome::Pending){return}
+    let mut fields=state(before,before).to_vec();
+    fields.extend([("target_mode",V::Code(mode)),("outcome",V::Code("blocked")),("reason",V::Code(reason))]);
+    app_log::log(Level::Warn,"live_input","mode_guard",&fields);
 }

@@ -473,19 +473,18 @@ def main():
  if not starts or len(starts)!=len(stderr)or not all(a.expected_version in l.read_text(errors="ignore")for l in starts)or not all("lvp_icd.json"in l.read_text(errors="ignore")or"libvulkan_lvp"in l.read_text(errors="ignore")for l in stderr):
   failed["startup"]="actual version or Vulkan proof missing"
  events=[]; prohibited=[]
+ log_schema=runpy.run_path(str(Path(__file__).with_name("live-input-log-schema.py")))["issues"]
  for log in starts:
   for line in log.read_text(errors="ignore").splitlines():
    try:r=json.loads(line)
    except ValueError:continue
    if r.get("target")!="live_input":continue
    f=r.get("fields",{});events.append(dict(event=r.get("event"),fields=f))
-   # An allowlist is stronger than searching recognizable fixture text:
-   # any unknown field or non-enumerated string is a privacy failure.
-   numeric={"model","field_model","field_rev","input_epoch","source_rev_before","source_rev_after","source_bytes_before","source_bytes_after","source_anchor_before","source_focus_before","visible_anchor_before","visible_focus_before","source_anchor_after","source_focus_after","visible_anchor_after","visible_focus_after","elapsed_us","payload_bytes"}
-   strings={"mode":{"live"},"target_mode":{"source"},"gesture":{"plain","shift"},"route":{"none","plain","shift","list_continue","list_exit","quote_continue","quote_exit","code","exact_eol_payload"},"eol":{"none","lf","crlf"},"operation":{"undo","redo"},"outcome":{"accepted","selection_only","noop","ime_deferred","ime_cancelled","ime_guard","pending","external_conflict","modal","limit","boundary","structural","stale","commit_refused","opened_exact_selection","not_exact"}}
-   for k,v in f.items():
-    if not ((k in numeric and type(v)is int and v>=0)or (k in strings and isinstance(v,str)and v in strings[k])):prohibited.append((k,v))
- if prohibited:failed["privacy"]="line_break diagnostics included private payload fields"
+   # Live input has several certified operations now. Validate each exact
+   # event schema rather than allowing only the previous newline union.
+   violations=log_schema(r)
+   if violations:prohibited.extend(violations)
+ if prohibited:failed["privacy"]="live_input diagnostics violated closed field schema"
  counts=Counter((e["event"],e["fields"].get("outcome"),e["fields"].get("route"))for e in events)
  (a.out/"result.json").write_text(json.dumps(dict(elf_sha=a.elf_sha,version=a.expected_version,groups=ok,failures=failed,actual_startups=len(starts),live_input_events=events,event_counts=[[*k,v]for k,v in counts.items()]),ensure_ascii=False,indent=2)+"\n")
  print("actual native group count",len(ok),"failures",len(failed),"real startup records",len(starts),"privacy violations",len(prohibited),flush=True)

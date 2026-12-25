@@ -28,6 +28,7 @@ impl Projection {
             || !identical_rows
             || self.runs != next.runs
             || self.hidden != next.hidden
+            || self.inline_marks != next.inline_marks
             || self.raw_blocks != next.raw_blocks
             || self.items != next.items
             || self.code_blocks != next.code_blocks

@@ -1,0 +1,216 @@
+//! Explicit deletion intent. All source bytes outside the authorized visible
+//! range and proven complete paired inline markers are preserved.
+use super::{candidate, intersects, map_pos, map_span, valid_endpoint, Projection, Refusal, Splice, StructuralChange, StructuralEdit};
+use crate::live_edit::{InlineMark, LineKind, Run};
+use std::{collections::BTreeSet, ops::Range};
+
+impl Projection {
+    /// A real original selection is distinct from the actual native deletion
+    /// range (e.g. a collapsed caret with a Ctrl+Backspace word command). Never
+    /// expand the original selection stored by canonical Undo.
+    pub fn delete_intent(
+        &self, raw: &str, original: (usize, usize), range: Range<usize>,
+        command: StructuralEdit, caret_join: bool,
+    ) -> Result<Option<StructuralChange>, Refusal> {
+        if !matches!(command, StructuralEdit::Backspace | StructuralEdit::Delete | StructuralEdit::Cut) {
+            return Err(Refusal::Structural);
+        }
+        let (lo,hi)=(original.0.min(original.1),original.0.max(original.1));
+        if range.start>range.end
+            || ![lo,hi,range.start,range.end].into_iter().all(|at|valid_endpoint(&self.visible,at))
+            || (lo!=hi && range!=(lo..hi))
+            || (lo==hi && match command {
+                StructuralEdit::Backspace => range.end!=lo,
+                StructuralEdit::Delete => range.start!=lo,
+                StructuralEdit::Cut => !range.is_empty() || range.start!=lo,
+                _=>true,
+            }){return Err(Refusal::Boundary)}
+        self.require_current(raw)?;
+        let source_before=self.source_selection(original.0,original.1)?;
+        if !valid_endpoint(raw,source_before.0)||!valid_endpoint(raw,source_before.1){return Err(Refusal::Boundary)}
+        // The existing plain collapsed gesture (Backspace at a paragraph/list
+        // boundary) already owns an explicitly certified join. A word deletion
+        // is not that gesture: its exact expanded range gets inspected below.
+        if caret_join || lo!=hi {
+            if let Some(mut ch)=self.structural_edit(raw,original,command)? {
+                ch.source_before=source_before;
+                return Ok(Some(ch));
+            }
+        }
+        if range.is_empty(){return Ok(None)}
+        let directed=if command==StructuralEdit::Backspace && lo==hi {(range.end,range.start)}
+            else if lo!=hi{original}else{(range.start,range.end)};
+        if lo==hi && !caret_join && self.visible[range.clone()].contains(['\r','\n']) {
+            if let Some(mut ch)=self.structural_edit(raw,directed,command)? {
+                ch.source_before=source_before;
+                return Ok(Some(ch));
+            }
+        }
+        let mut proposed=self.visible.clone();
+        proposed.replace_range(range.clone(),"");
+        // First preserve all previously certified literal, plain and partial
+        // rich edits. The input plan is independent of how range was selected.
+        if let Ok(change)=self.plan(raw,directed,&proposed,range.start) {
+            let mut want=raw.to_owned();
+            want.replace_range(change.source,&change.replacement);
+            let at=change.next.caret(range.start)?;
+            if change.next.source_selection(range.start,range.start)?!=(at,at)
+                || change.next.to_display(at)!=range.start{
+                return Err(Refusal::Structural)
+            }
+            return Ok(Some(StructuralChange {
+                expected:raw.to_owned(),source_before,candidate:want,
+                source_after:(at,at),next:change.next,
+            }))
+        }
+        // Rich removal is not a permissive fallback on arbitrary syntax:
+        // single physical row, no raw/code/object crossing, and at least one
+        // fully contained previously parser-certified paired inline mark.
+        self.delete_complete_inline(raw, original, range, &proposed).map(Some)
+    }
+
+    fn delete_complete_inline(
+        &self, raw:&str, original:(usize,usize), range:Range<usize>, proposed:&str,
+    )->Result<StructuralChange,Refusal>{
+        let (a,b)=(range.start,range.end);
+        if a==b||self.visible[range.clone()].contains(['\r','\n'])
+            ||self.touches_embedded_object(a,b)||self.code_selection(a,b)?.is_some()
+            ||self.raw_blocks.iter().any(|r|intersects(&r.range,&range)){
+            return Err(Refusal::Structural)
+        }
+        let mut complete=BTreeSet::new();
+        let mut marker_ranges=Vec::new();
+        for (i,m) in self.inline_marks.iter().enumerate(){
+            let l=self.to_display(m.source.start);
+            let r=self.to_display(m.source.end);
+            if l>=r{return Err(Refusal::Structural)}
+            if a<=l&&r<=b{
+                complete.insert(i);
+                marker_ranges.extend([m.open.clone(),m.close.clone()]);
+            }
+        }
+        if complete.is_empty(){return Err(Refusal::Structural)}
+        let mut slices=Vec::new();
+        let (mut src,mut vis,mut total)=(0usize,0usize,0usize);
+        let mut direct=|s:Range<usize>,v:Range<usize>|->Result<(),Refusal>{
+            if s.len()!=v.len()||raw.get(s.clone())!=self.visible.get(v.clone()){
+                return Err(Refusal::Structural)
+            }
+            let l=range.start.max(v.start);let r=range.end.min(v.end);
+            if l<r{
+                let begin=s.start+l-v.start;let end=s.start+r-v.start;
+                slices.push(begin..end);total+=r-l;
+            }
+            Ok(())
+        };
+        for h in &self.hidden{
+            if h.source.start<src||h.at<vis{return Err(Refusal::Structural)}
+            direct(src..h.source.start,vis..h.at)?;
+            src=h.source.end;vis=h.at;
+        }
+        direct(src..raw.len(),vis..self.visible.len())?;
+        if total!=range.len(){return Err(Refusal::Structural)}
+        slices.extend(marker_ranges.iter().cloned());
+        slices.sort_unstable_by_key(|r|(r.start,r.end));
+        let mut merged:Vec<Range<usize>>=Vec::new();
+        for r in slices{
+            let text=raw.get(r.clone()).ok_or(Refusal::Boundary)?;
+            if r.is_empty()||text.contains(['\r','\n']){return Err(Refusal::Structural)}
+            if let Some(last)=merged.last_mut(){
+                if r.start<last.end{return Err(Refusal::Structural)}
+                if last.end==r.start{last.end=r.end;continue}
+            }
+            merged.push(r);
+        }
+        let edits:Vec<_>=merged.into_iter().map(|source|Splice{source,insert:String::new()}).collect();
+        let first=edits.first().ok_or(Refusal::Structural)?.source.start;
+        let last=edits.last().ok_or(Refusal::Structural)?.source.end;
+        let root=self.roots.iter().position(|r|r.supported&&r.source.start<=first&&last<=r.source.end)
+            .ok_or(Refusal::Structural)?;
+        let want=candidate(raw,&edits)?;
+        let next=self.reproject(&want)?;
+        if next.visible!=proposed{return Err(Refusal::Structural)}
+        let display=|p:usize|if p<=a{p}else if p>=b{p-(b-a)}else{a};
+        // Concealed delimiters of every other feature retain byte spelling and
+        // order, with exact translated source and display coordinates.
+        let mut expected_hidden=Vec::new();
+        for h in &self.hidden{
+            if marker_ranges.contains(&h.source){continue}
+            let s=map_span(&edits,&h.source).ok_or(Refusal::Structural)?;
+            if raw.get(h.source.clone())!=want.get(s.clone()){return Err(Refusal::Structural)}
+            expected_hidden.push(crate::live_edit::Hidden{source:s,at:display(h.at),open:h.open});
+        }
+        if expected_hidden!=next.hidden{return Err(Refusal::Structural)}
+        let mut expected_marks=Vec::new();
+        for (i,m) in self.inline_marks.iter().enumerate(){
+            if complete.contains(&i){continue}
+            let open=map_span(&edits,&m.open).ok_or(Refusal::Structural)?;
+            let close=map_span(&edits,&m.close).ok_or(Refusal::Structural)?;
+            expected_marks.push(InlineMark{source:open.start..close.end,open,close,style:m.style});
+        }
+        if expected_marks!=next.inline_marks{return Err(Refusal::Structural)}
+        let expected_runs:Vec<_>=self.runs.iter().filter_map(|r|{
+            let start=display(r.range.start);let end=display(r.range.end);
+            (start<end).then_some(Run{range:start..end,style:r.style})
+        }).collect();
+        if expected_runs!=next.runs{return Err(Refusal::Structural)}
+        let expected_raw:Vec<_>=self.raw_blocks.iter().map(|r|{
+            let mut n=r.clone();n.range=display(r.range.start)..display(r.range.end);n
+        }).collect();
+        if expected_raw!=next.raw_blocks||self.lines.len()!=next.lines.len(){return Err(Refusal::Structural)}
+        for (old,actual) in self.lines.iter().zip(&next.lines){
+            let mut expected=old.clone();
+            expected.prefix=map_span(&edits,&old.prefix).ok_or(Refusal::Structural)?;
+            expected.body_start=display(old.body_start);expected.body_end=display(old.body_end);
+            if let LineKind::Task{state,..}=&mut expected.kind{
+                *state=map_pos(&edits,*state,true).ok_or(Refusal::Structural)?;
+            }
+            if &expected!=actual{return Err(Refusal::Structural)}
+        }
+        self.verify_rich_delete_root(&want,&next,&edits,root)?;
+        self.verify_items(raw,&want,&next,&edits,&BTreeSet::new(),&[],None)?;
+        self.verify_table_regions(raw,&want,&next,&edits,None)?;
+        self.verify_image_regions(raw,&want,&next,&edits,None)?;
+        self.verify_body_regions(raw,&want,&next,&edits)?;
+        self.verify_code_regions(raw,&want,&next,&edits,None)?;
+        let caret=next.caret(a)?;
+        if next.to_display(caret)!=a||next.source_selection(a,a)?!=(caret,caret){
+            return Err(Refusal::Structural)
+        }
+        self.finish(raw,original,want,next,(caret,caret))
+    }
+
+    /// Deleting the complete first/last inline run of a soft multiline
+    /// paragraph can leave its original EOL as an unassigned blank line.
+    /// Preserve those bytes, and permit only whitespace-edge changes in this
+    /// affected paragraph's parser range; all other roots remain exact.
+    fn verify_rich_delete_root(&self,want:&str,next:&Projection,edits:&[Splice],index:usize)->Result<(),Refusal>{
+        if self.verify_roots(want,next,edits,index..index+1).is_ok(){return Ok(())}
+        let old=self.roots.get(index).ok_or(Refusal::Stale)?;
+        if old.kind!=super::RootKind::Paragraph||!old.supported||self.roots.len()!=next.roots.len(){
+            return Err(Refusal::Structural)
+        }
+        let mapped=map_pos(edits,old.source.start,false).ok_or(Refusal::Structural)?
+            ..map_pos(edits,old.source.end,true).ok_or(Refusal::Structural)?;
+        for (i,(r,n)) in self.roots.iter().zip(&next.roots).enumerate(){
+            if r.kind!=n.kind||r.supported!=n.supported{return Err(Refusal::Structural)}
+            if i!=index{
+                if map_span(edits,&r.source).as_ref()!=Some(&n.source){return Err(Refusal::Structural)}
+                continue
+            }
+            if n.source.start<mapped.start||n.source.end>mapped.end||n.source.start>n.source.end{
+                return Err(Refusal::Structural)
+            }
+            let left=want.get(mapped.start..n.source.start).ok_or(Refusal::Boundary)?;
+            let right=want.get(n.source.end..mapped.end).ok_or(Refusal::Boundary)?;
+            // These are already-existing bytes; no newline/indent insertion
+            // or unselected trimming is authorized by this proof.
+            if !left.bytes().chain(right.bytes()).all(|b|matches!(b,b' '|b'\t'|b'\r'|b'\n'))
+                || (!left.is_empty()&&!left.contains('\n'))
+                || (!right.is_empty()&&!right.contains('\n')){
+                return Err(Refusal::Structural)
+            }
+        }
+        Ok(())
+    }
+}

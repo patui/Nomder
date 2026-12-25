@@ -53,6 +53,7 @@ impl Projection {
         let mut masked_math=masked_math.into_iter().peekable();
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
         let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
+        let mut inline_marks = vec![];
         let mut tables = Vec::<super::TableObject>::new();
         let mut images = Vec::<super::ImageObject>::new();
         let mut math_objects=Vec::<super::MathObject>::new();
@@ -227,6 +228,7 @@ impl Projection {
                             codes.append(&mut block.codes);
                             hidden.append(&mut block.hidden);
                             styles.append(&mut block.styles);
+                            inline_marks.append(&mut block.inline_marks);
                             lines.append(&mut block.lines);
                         }
                         Err(kind) => raw_blocks.push(RawBlock {
@@ -266,6 +268,7 @@ impl Projection {
             code_blocks: vec![],
             raw_blocks: vec![],
             hidden: vec![],
+            inline_marks,
             runs: vec![],
             visible: String::with_capacity(source.len()),
         };

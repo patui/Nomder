@@ -1,6 +1,6 @@
 //! Certificate for a complete parser root. Source spelling is never regenerated.
 //! A line marker is a paint/hit target (not an editable or clipboard character).
-use super::{LineKind, ListItem, RawKind, Run, StructuralLine, Style};
+use super::{InlineMark, LineKind, ListItem, RawKind, Run, StructuralLine, Style};
 use crate::wysiwyg_projection::has_unmapped_spelling;
 use pulldown_cmark::{Event, HeadingLevel, LinkType, Tag, TagEnd};
 use std::ops::Range;
@@ -10,6 +10,7 @@ pub(super) type Token<'a> = (Event<'a>, Range<usize>);
 pub(super) struct Plan {
     pub hidden: Vec<(Range<usize>, bool)>,
     pub styles: Vec<Run>,
+    pub inline_marks: Vec<InlineMark>,
     pub lines: Vec<StructuralLine>,
     pub items: Vec<ListItem>,
     pub codes: Vec<super::CodeBlock>,
@@ -48,11 +49,12 @@ impl SourceLines {
     }
 }
 // Each accepted delimiter has been identified both grammatically and by its exact source bytes.
-fn pair(plan: &mut Plan, range: &Range<usize>, n: usize) {
-    plan.hidden.extend([
-        (range.start..range.start + n, true),
-        (range.end - n..range.end, false),
-    ]);
+fn paired(plan: &mut Plan, range: &Range<usize>, open: Range<usize>, close: Range<usize>, style: Style) {
+    plan.hidden.extend([(open.clone(), true), (close.clone(), false)]);
+    plan.inline_marks.push(InlineMark { source: range.clone(), open, close, style });
+}
+fn pair(plan: &mut Plan, range: &Range<usize>, n: usize, style: Style) {
+    paired(plan, range, range.start..range.start + n, range.end - n..range.end, style);
 }
 fn row_line(
     src: &str,
@@ -173,7 +175,7 @@ pub(super) fn certified(
                     .iter()
                     .find(|&&v| raw.len() > 2 * v.len() && raw.starts_with(v) && raw.ends_with(v))
                     .ok_or(RawKind::Syntax)?;
-                pair(&mut p, r, m.len());
+                pair(&mut p, r, m.len(), style);
                 Some(style)
             }
             Event::Code(v) => {
@@ -185,7 +187,7 @@ pub(super) fn certified(
                 {
                     return Err(RawKind::Code);
                 }
-                pair(&mut p, r, n);
+                pair(&mut p, r, n, Style::Code);
                 Some(Style::Code)
             }
             Event::Start(Tag::Link {
@@ -201,10 +203,7 @@ pub(super) fn certified(
                 if split <= 1 || raw[1..split].contains(['[', ']']) {
                     return Err(RawKind::Link);
                 }
-                p.hidden.extend([
-                    (r.start..r.start + 1, true),
-                    (r.start + split..r.end, false),
-                ]);
+                paired(&mut p, r, r.start..r.start + 1, r.start + split..r.end, Style::Link);
                 Some(Style::Link)
             }
             Event::Start(Tag::BlockQuote(None)) if quote_root && r == root => None,

@@ -92,7 +92,7 @@ pub(super) struct Stamp {
     pub address:CellAddress,pub model:u64,pub revision:u64,pub epoch:u64,pub field_revision:u64,
     pub local:(usize,usize),pub source:(usize,usize),pub source_bytes:usize,pub visible_bytes:usize,
 }
-struct Aggregate {before:Stamp,after:Stamp,started:Instant,count:u64,conflict:bool}
+struct Aggregate {op:Operation,before:Stamp,after:Stamp,started:Instant,count:u64,conflict:bool}
 /// First actual accepted ordinary edit emits immediately. Continuous typing
 /// emits at most twice per second with the real initial/final certified
 /// selection and revision of aggregated transactions. Flush on discrete
@@ -103,10 +103,17 @@ impl Rate {
     pub fn input(&mut self,before:Stamp,after:Stamp,started:Instant,conflict:bool){
         self.input_at(before,after,started,conflict,Instant::now())
     }
+    pub fn delete_repeat(&mut self,before:Stamp,after:Stamp,started:Instant,conflict:bool){
+        self.add(Operation::Delete,before,after,started,conflict,Instant::now())
+    }
     fn input_at(&mut self,before:Stamp,after:Stamp,started:Instant,conflict:bool,now:Instant){
+        self.add(Operation::Input,before,after,started,conflict,now);
+    }
+    fn add(&mut self,op:Operation,before:Stamp,after:Stamp,started:Instant,conflict:bool,now:Instant){
+        if self.pending.as_ref().is_some_and(|a|a.op!=op){self.flush();}
         match self.pending.as_mut(){
             Some(a)=>{a.after=after;a.count=a.count.saturating_add(1);a.conflict|=conflict;}
-            None=>{self.pending=Some(Aggregate{before,after,started,count:1,conflict});}
+            None=>{self.pending=Some(Aggregate{op,before,after,started,count:1,conflict});}
         }
         if self.last.is_none_or(|t|now.saturating_duration_since(t)>=Duration::from_millis(500)){
             self.flush();
@@ -115,7 +122,7 @@ impl Rate {
     }
     pub fn flush(&mut self){
         if let Some(a)=self.pending.take(){
-            transaction(Operation::Input,Outcome::Accepted,a.before,a.after,a.started,a.count,a.conflict);
+            transaction(a.op,Outcome::Accepted,a.before,a.after,a.started,a.count,a.conflict);
         }
     }
 }
@@ -123,6 +130,11 @@ impl Drop for Rate{
     fn drop(&mut self){self.flush();}
 }
 
+pub(super) fn delete_intent(outcome:Outcome,before:Stamp,after:Stamp,started:Instant,conflict:bool,repeat:bool){
+    // Repeated exact failures are bounded; real discrete refusal is visible.
+    if repeat&&outcome!=Outcome::Accepted&&!notice_once(before.model,before.revision,before.address.table_start,outcome){return}
+    transaction(Operation::Delete,outcome,before,after,started,1,conflict)
+}
 pub(super) fn transaction(op:Operation,outcome:Outcome,before:Stamp,after:Stamp,started:Instant,counted:u64,conflict:bool){
     app_log::log(outcome.level(),"live_table","cell_transaction",&[
         ("operation",V::Code(op.code())),("outcome",V::Code(outcome.code())),("mode",V::Code("live")),

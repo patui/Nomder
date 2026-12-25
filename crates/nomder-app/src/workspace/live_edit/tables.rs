@@ -206,7 +206,8 @@ impl CellSurface {
 /// string. Verify the actual prior directed selection, every unchanged
 /// visible prefix/suffix byte, and the precise collapsed resulting caret.
 /// Paste, typing, IME and programmatic replacement never call the explicit
-/// rich deletion planner; ordinary collapsed deletion keeps its old policy.
+/// rich deletion planner. The broader pure-delete route uses exact_removed.
+#[cfg(test)]
 fn exact_selected_delete(
     original: &str,
     prior: (usize, usize),
@@ -288,6 +289,32 @@ impl Surface {
             .as_ref()
             .map(|c| input_key(c.lens.address))
             .unwrap_or_else(|| "input".into())
+    }
+    fn plan_cell_delete_intent(
+        &self,d:&Document,c:&CellSurface,range:std::ops::Range<usize>,
+    )->Result<Option<CellChange>,Refusal>{
+        let source=d.editor();
+        if !self.current(source)||!d.editable()||d.disk_changed||self.pending.is_some()
+            ||self.pending_cell.is_some()||self.field.is_composing()||c.field.is_composing()
+            ||c.field.has_extra_carets()||c.field_revision!=c.field.content_revision()
+            ||c.field.text!=c.lens.visible()||c.lens.is_verbatim(){
+            return Err(Refusal::Stale)
+        }
+        let prior=(c.field.anchor,c.field.focus);
+        let (lo,hi)=(prior.0.min(prior.1),prior.0.max(prior.1));
+        if range.start>range.end||(lo!=hi&&range!=(lo..hi))
+          ||(lo==hi&&lo!=range.start&&lo!=range.end){return Err(Refusal::Boundary)}
+        let before=self.view.cell_selection(&source.text,&c.lens,prior)?;
+        if before!=(source.anchor,source.focus)||before!=self.canonical_selection
+            ||self.view.cell_local_selection(&source.text,&c.lens,before)?!=prior{
+            return Err(Refusal::Stale)
+        }
+        if range.is_empty(){return Ok(None)}
+        let directed=if lo!=hi{prior}else if lo==range.end{(range.end,range.start)}
+            else{(range.start,range.end)};
+        let mut ch=self.view.plan_cell_delete(&source.text,&c.lens,directed)?;
+        if let Some(change)=ch.as_mut(){change.source_before=before;}
+        Ok(ch)
     }
     fn apply_cell_source(
         &mut self,
@@ -611,10 +638,12 @@ impl State {
         let Some(mut c)=l.cell.take()else{d.live=Some(l);return;};
         let started=std::time::Instant::now();
         let mut before=c.stamp(&l,d.editor());before.local=c.before;
-        let selected_delete = tx.input_cause() == Some(rune::InputCause::Delete)
-            && c.before.0 != c.before.1;
+        let pure_delete=if tx.input_cause()==Some(rune::InputCause::Delete)
+            && !c.field.is_composing() && c.pin.is_none(){
+            super::delete_intent::exact_removed(c.lens.visible(),c.before,&c.field.text,(c.field.anchor,c.field.focus))
+        }else{None};
         let operation=match tx.input_cause(){
-            Some(rune::InputCause::Delete) if selected_delete => Operation::Delete,
+            Some(rune::InputCause::Delete) => Operation::Delete,
             Some(rune::InputCause::ImeCommit)=>Operation::ImeCommit,
             Some(rune::InputCause::Paste)=>Operation::Paste,
             _=>Operation::Input,
@@ -629,16 +658,18 @@ impl State {
         if l.current(d.editor())&&!c.lens.is_verbatim()&&!c.field.is_composing()
             &&!c.field.has_extra_carets()&&l.pending_cell.is_none()&&(!d.disk_changed||local_conflict){
             let local_after = (c.field.anchor, c.field.focus);
-            let plan = if selected_delete {
-                if exact_selected_delete(c.lens.visible(), c.before, &c.field.text, local_after) {
-                    l.view.plan_cell_delete(&d.editor().text, &c.lens, c.before)
-                } else {
-                    // An unproved native delete event is not authority to
-                    // remove markers or to reinterpret this as replacement.
-                    Err(Refusal::Structural)
-                }
-            } else {
-                l.view.plan_cell(&d.editor().text, &c.lens, c.before, &c.field.text, local_after)
+            let plan = if let Some(range)=pure_delete.clone(){
+                let selection=c.before;
+                c.field.replace_text(c.lens.visible());
+                c.field.set_selection(selection.0,selection.1);
+                c.finish();
+                l.plan_cell_delete_intent(d,&c,range)
+            }else if operation==Operation::Delete{
+                // No permission to infer Rich plain deletion from unknown
+                // native mutation. Preserve the actual attempted payload.
+                Err(Refusal::Structural)
+            }else{
+                l.view.plan_cell(&d.editor().text,&c.lens,c.before,&c.field.text,local_after)
             };
             match plan {
                 Ok(Some(ch))=>{applied=l.apply_cell_source(d.editor_mut(),&mut c,ch);outcome=if applied{Outcome::Accepted}else{Outcome::Stale};}
@@ -665,13 +696,28 @@ impl State {
                 tx.instant();
             }
         }else{
-            let attempted=c.field.text.clone();
-            Self::cell_refuse(&mut l,&mut c,attempted);
+            if pure_delete.is_some(){
+                // A true removal generates no new text that needs recovery.
+                // Restore the original certified cell and directed selection,
+                // retaining other guards (including real external conflicts).
+                let selection=c.before;
+                c.field.replace_text(c.lens.visible());
+                c.field.set_selection(selection.0,selection.1);
+                c.finish();
+                l.input_epoch=l.input_epoch.wrapping_add(1);
+                l.rows.invalidate();
+            }else{
+                let attempted=c.field.text.clone();
+                Self::cell_refuse(&mut l,&mut c,attempted);
+            }
             let after=c.stamp(&l,d.editor());c.diag_rate.flush();
             diag::transaction(operation,outcome,before,after,started,1,d.disk_changed);
+            let key=input_key(c.lens.address);
             l.cell=Some(c);d.live=Some(l);
-            self.status=if same_origin&&!can_recover{"Local recovery unavailable. The cell edit was not applied; copy or discard the attempted text."}
+            self.status=if pure_delete.is_some(){"Cannot safely delete this table cell range. Your Markdown is unchanged. Use Source for this structure."}
+              else if same_origin&&!can_recover{"Local recovery unavailable. The cell edit was not applied; copy or discard the attempted text."}
               else{"The cell edit would change protected Markdown. Copy or discard the attempted cell text, or edit in Source."}.into();
+            if pure_delete.is_some(){tx.focus(&key,false);}
         }
     }
     pub(crate) fn live_cell_paste(
@@ -838,6 +884,40 @@ impl State {
         }
         tx.focus(&key,false);
     }
+    fn live_cell_delete_key(&mut self,target:CellTarget,ev:&KeyEvent,tx:&mut Tx)->bool{
+        let started=std::time::Instant::now();
+        let Some(d)=self.active_doc_mut().filter(|d|target.matches(d))else{return true};
+        let Some(mut l)=d.live.take()else{return true};
+        let Some(mut c)=l.cell.take()else{d.live=Some(l);return true};
+        let before=c.stamp(&l,d.editor());
+        let outcome=if d.disk_changed{Outcome::ExternalConflict}
+            else if l.pending_cell.is_some()||l.pending.is_some(){Outcome::Pending}
+            else{match super::delete_intent::native_request(&c.field,ev,tx.key_platform()){
+                Err(e)=>e.into(),
+                Ok(request)=>match l.plan_cell_delete_intent(d,&c,request.range){
+                    Ok(Some(ch))=>if l.apply_cell_source(d.editor_mut(),&mut c,ch){Outcome::Accepted}else{Outcome::Stale},
+                    Ok(None)=>Outcome::Noop,
+                    Err(e)=>e.into(),
+                }
+            }};
+        let after=c.stamp(&l,d.editor());
+        if tx.key_repeat()&&outcome==Outcome::Accepted{
+            c.diag_rate.delete_repeat(before,after,started,d.disk_changed);
+        }else{
+            c.diag_rate.flush();
+            diag::delete_intent(outcome,before,after,started,d.disk_changed,tx.key_repeat());
+        }
+        let key=input_key(c.lens.address);
+        l.cell=Some(c);d.live=Some(l);
+        match outcome{
+            Outcome::Accepted=>{self.status.clear();tx.instant();self.finish_live_source_commit(target.outer.doc,false,tx);tx.focus(&key,false);}
+            Outcome::Noop=>{self.status.clear();}
+            _=>self.status=if outcome==Outcome::Pending{"Review the unapplied cell edit above before deleting."}
+                else if outcome==Outcome::ExternalConflict{"Resolve the external change before deleting cell text. Your Markdown is unchanged."}
+                else{"Cannot safely delete this table cell range. Your Markdown is unchanged. Use Source for this structure."}.into()
+        }
+        true
+    }
     pub(crate) fn live_cell_key(&mut self, target: CellTarget, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let Some(d) = self.active_doc().filter(|d| target.matches(d)) else {
             return true;
@@ -888,6 +968,9 @@ impl State {
                 return true;
             }
         }
+        if super::delete_intent::key_command(ev,tx.key_platform()).is_some(){
+            return self.live_cell_delete_key(target,ev,tx);
+        }
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.logo {
             return false;
         }
@@ -932,6 +1015,9 @@ impl State {
             .and_then(|d| d.live.as_ref())
             .and_then(|l| l.pending_cell.as_ref())
         {
+            if let Some(d)=self.active_doc()&&let Some(l)=d.live.as_ref()&&let Some(c)=l.cell.as_ref(){
+                diag::structural(c.lens.address,l.source_model,l.source_revision,l.source_revision,l.canonical_selection,"copy_pending_requested",Outcome::Accepted,std::time::Instant::now());
+            }
             tx.copy(text.clone())
         }
     }

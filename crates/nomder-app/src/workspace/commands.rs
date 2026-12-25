@@ -342,7 +342,12 @@ impl State {
             self.status = READ_ONLY.into();
             return;
         }
-        if d.live_guarded() || (d.resident() && d.editor().is_composing()) {
+        if let Some((notice,focus))=d.live_switch_guard(mode){
+            self.status=notice.into();
+            if let Some(key)=focus{tx.focus(key,true);}
+            return;
+        }
+        if d.resident() && d.editor().is_composing() {
             self.status="Finish the current input before switching views.".into(); return;
         }
         if mode==Mode::Live && !d.supports_live() {self.status="Live Edit currently supports documents up to 256 KiB.".into();return}

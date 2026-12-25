@@ -7,6 +7,7 @@ use nomder_core::live_edit::{
 use rune::{Key, KeyEvent, TextEdit, Tx};
 mod tables;
 mod newline_diag;
+mod delete_intent;
 mod images;
 mod body;
 pub(crate) use body::{BodyDraftState,BodyTarget,MathTarget,draft_body_key};
@@ -498,6 +499,19 @@ impl Document {
         self.live.as_ref().is_some_and(|l| l.guarded())
     }
 
+    pub(crate) fn live_switch_guard(&self,mode:Mode)->Option<(&'static str,Option<&'static str>)>{
+        let l=self.live.as_ref()?;
+        let (reason,notice,focus)=if l.pending.is_some(){
+            ("pending","Review the unapplied edit above before switching views.",Some("live-copy-pending"))
+        }else if l.pending_cell.is_some(){
+            ("pending_cell","Review the unapplied table cell above before switching views.",Some("live-cell-copy-pending"))
+        }else if l.field.is_composing()||l.cell_guarded(){
+            ("ime_active","Finish or cancel the current input composition before switching views.",None)
+        }else{return None};
+        newline_diag::mode_guard(newline_diag::Snapshot::read(self),crate::op_log::mode_name(mode),reason);
+        Some((notice,focus))
+    }
+
     pub(crate) fn live_cell_guarded(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.cell_guarded())
     }
@@ -766,7 +780,7 @@ impl State {
         let d = self.active_doc_mut().filter(|d| target.matches(d))?;
         let mut l = d.live.take()?;
         // The normal copy path must not run after any cut decision.
-        l.input_epoch += 1;
+        l.input_epoch = l.input_epoch.wrapping_add(1);
         if !l.current(d.editor()) || l.guarded() || l.cell.is_some() || !l.field.has_any_selection()
         {
             d.live = Some(l);
@@ -777,33 +791,27 @@ impl State {
             self.status = "Finish composing before cutting. Your clipboard is unchanged.".into();
             return None;
         }
-        let sel = (l.field.anchor, l.field.focus);
         let (a, b) = l.field.range();
         let copied = l.field.selected().to_owned();
-        let mut proposed = l.field.text.clone();
-        proposed.replace_range(a..b, "");
-        let structural = l.structural_plan(d, StructuralEdit::Cut);
-        let accepted = match structural {
-            Ok(Some(change)) => l.apply_structural_source(d.editor_mut(), change),
-            Ok(None) => {
-                let accepted = l
-                    .plan_input(d, sel, &proposed, a, false)
-                    .is_some_and(|change| {
-                        l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(a))
-                    });
-                if accepted {
-                    l.field.insert("");
-                    l.finish_field();
-                }
-                accepted
-            }
-            Err(_) => false,
+        let started=std::time::Instant::now();
+        let before=newline_diag::Snapshot::read_parts(d.editor(),Some(&l));
+        let request=delete_intent::DeleteRequest{range:a..b,command:StructuralEdit::Cut,caret_join:false,gesture:"cut"};
+        let outcome=match l.delete_plan(d,&request){
+            Ok(Some(change))=>if l.apply_structural_source(d.editor_mut(),change){
+                newline_diag::Outcome::Accepted
+            }else{newline_diag::Outcome::CommitRefused},
+            Ok(None)=>newline_diag::Outcome::Noop,
+            Err(reason)=>reason.into(),
         };
+        let accepted=outcome==newline_diag::Outcome::Accepted;
+        newline_diag::deletion(before,newline_diag::Snapshot::read_parts(d.editor(),Some(&l)),"cut",Some((a,b)),outcome,started,false);
         if accepted {
             d.live = Some(l);
             self.status.clear();
+            tx.instant();
             self.note_source_change(target.doc, tx);
             tx.copy(copied);
+            tx.focus("input",false);
         } else {
             // Do not touch the field: its identity, selection, and native focus
             // must survive the refused cut. There is no pending typed data.
@@ -909,6 +917,7 @@ impl State {
             l.pending = Some(proposed);
             d.live = Some(l);
             newline_diag::exact_paste(before,Snapshot::read(d),content.len(),if d.disk_changed{O::Conflict}else{O::Structural},started);
+            newline_diag::pending(before,Snapshot::read(d),Some(rune::InputCause::Paste),false);
             self.status = "Live Edit kept the original Markdown. Review the unapplied edit.".into();
         }
         true
@@ -919,13 +928,32 @@ impl State {
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
             return;
         };
+        let before_event=newline_diag::Snapshot::read(d);
         let Some(mut l) = d.live.take() else { return };
+        let before_event=before_event.input_before(&l);
         if l.field.text == l.view.visible {
             l.conflict_ime = None;
             l.field_revision = l.field.content_revision();
             l.field.clear_history();
             d.live = Some(l);
             return;
+        }
+        if tx.input_cause()==Some(rune::InputCause::Delete)
+            && !l.field.is_composing() && l.conflict_ime.is_none() && l.cell.is_none()
+            && let Some(range)=delete_intent::exact_removed(&l.view.visible,l.before,&l.field.text,(l.field.anchor,l.field.focus)){
+            let started=std::time::Instant::now();
+            let cmd=if l.before.0==l.before.1&&range.end==l.before.0{
+                StructuralEdit::Backspace
+            }else{StructuralEdit::Delete};
+            let request=delete_intent::DeleteRequest{range,command:cmd,caret_join:false,gesture:"native_delete"};
+            l.restore_delete_field();
+            let origin=InputTarget{doc:target.doc,field:l.field.model_id(),epoch:l.input_epoch};
+            let outcome=if d.disk_changed{Err(newline_diag::Outcome::Conflict)}
+                else{l.delete_plan(d,&request).map_err(newline_diag::Outcome::from)};
+            d.live=Some(l);
+            self.commit_live_delete(origin,"native_delete",Some((request.range.start,request.range.end)),before_event,outcome,started,tx);
+            tx.focus("input",false);
+            return
         }
         let pin = l.conflict_ime.take();
         let same_origin_ime = d.disk_changed
@@ -957,11 +985,30 @@ impl State {
             l.pending = Some(proposed);
             d.live = Some(l);
         }
+        newline_diag::pending(before_event,newline_diag::Snapshot::read(d),tx.input_cause(),
+            same_origin_ime&&!can_recover);
         self.status = if same_origin_ime && !can_recover {
             "Local recovery is unavailable. Your input was not applied. Copy the attempted version before discarding it."
         } else {
             "Live Edit kept the original Markdown. Review the unapplied edit."
         }.into();
+    }
+    pub(crate) fn copy_pending_live(&mut self,target:InputTarget,tx:&mut Tx){
+        if let Some(d)=self.active_doc().filter(|d|target.matches(d))
+            && let Some(p)=d.live.as_ref().and_then(|l|l.pending.as_ref()){
+            newline_diag::recovery(newline_diag::Snapshot::read(d),"copy_attempt_requested",true);
+            tx.copy(p.clone());
+        }
+    }
+    pub(crate) fn discard_pending_live(&mut self,target:InputTarget,tx:&mut Tx){
+        if let Some(d)=self.active_doc_mut().filter(|d|target.matches(d))
+            && let Some(l)=d.live.as_mut()
+            && l.pending.take().is_some(){
+            let before=newline_diag::Snapshot::read(d);
+            newline_diag::recovery(before,"discard_attempt",true);
+            self.status.clear();
+            tx.focus("input",false);
+        }
     }
     fn finish_live_source_commit(&mut self, doc: u64, local_conflict_commit: bool, tx: &mut Tx) {
         self.note_source_change(doc, tx);
@@ -992,7 +1039,8 @@ impl State {
         ev: &KeyEvent,
         tx: &mut Tx,
     ) -> Option<bool> {
-        // Ctrl+Tab and Alt/Command navigation are not structural commands.
+        // Delete/Backspace have their own unified intent route above. Ctrl+Tab
+        // and Alt/Command navigation are not indent or line-break commands.
         if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt || ev.mods.logo {
             return None;
         }
@@ -1009,8 +1057,6 @@ impl State {
         }
         let command = match ev.key {
             Key::Enter => StructuralEdit::Enter,
-            Key::Backspace if !ev.mods.shift => StructuralEdit::Backspace,
-            Key::Delete if !ev.mods.shift => StructuralEdit::Delete,
             Key::Tab if ev.mods.shift => StructuralEdit::Outdent,
             Key::Tab => StructuralEdit::Indent,
             _ => return None,
@@ -1123,6 +1169,9 @@ impl State {
                     return true;
                 }
             }
+        }
+        if let Some(handled)=self.live_delete_key(target,ev,tx){
+            return handled;
         }
         if let Some(handled) = self.live_structural_key(target, ev, tx) {
             return handled;
