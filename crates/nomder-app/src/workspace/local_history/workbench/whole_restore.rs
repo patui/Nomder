@@ -28,7 +28,8 @@ impl State {
             ||!self.history.live(&screen.binding)||doc.id!=screen.binding.tab
             ||doc.path.as_ref()!=Some(&screen.binding.path)||!doc.resident()||!doc.editable()
             ||doc.disk_changed||doc.live_guarded()||doc.editor().is_secure()
-            ||doc.preview_revision!=screen.revision||doc.editor().content_revision()!=proof.generation {
+            ||doc.editor().is_composing()||doc.preview_revision!=screen.revision
+            ||working_stamp(doc)!=screen.working||proof.working.verify(source_stamp(doc)).is_err() {
             return Err("The document, selection, or working copy changed.".into());
         }
         Ok(proof.clone())
@@ -40,20 +41,58 @@ impl State {
         }
         let proof=self.history_restore_selection(stamp,part)?;
         let d=self.docs.iter().find(|d|d.id==r.tab).ok_or("The tab is closed.")?;
-        let generation=d.editor().content_revision();
+        let generation=proof.working.revision.0;
         let n=self.history.service()?.prepare_restore(&r.path,proof.doc,r.open.clone(),generation,
                 proof.source,proof.target,Text{text:&d.editor().text,bom:d.bom},
                 Text{text:&d.saved,bom:d.bom},Ready::MAX_BYTES).map_err(|e|e.to_string())?;
         self.history.pending.insert(n,Intent::RestoreEdit(r.clone(),stamp.clone(),part));
-        let w=&mut self.history.workbench;w.preparing=Some(n);w.model.restore=RestoreStage::Protecting;
+        let w=&mut self.history.workbench;
+        w.preparing=Some(PendingReceipt::new(RequestId(n), EffectOwner {
+            source: proof.working,
+            route: RestoreOwner { route: stamp.clone(), confirmation: w.model.confirmation },
+            field: None,
+        }));
+        w.model.restore=RestoreStage::Protecting;
+        app_log!(Level::Info, "history_contract", "request_issued",
+            "request" => Value::Count(n),
+            "doc_id" => Value::Count(proof.working.document.0),
+            "model" => Value::Count(proof.working.generation.0),
+            "revision" => Value::Count(proof.working.revision.0));
         tx.wake_after(Duration::from_millis(12));Ok(())
     }
     pub(in super::super) fn complete_history_restore(&mut self,r:&Live,stamp:Stamp,part:Option<u64>,ticket:u64,
              prepared:Result<PreparedRestore,String>,tx:&mut Tx)->bool{
         let w=&self.history.workbench;
-        if w.preparing!=Some(ticket)||w.model.part!=part||w.model.restore!=RestoreStage::Protecting||!stamp.same(&w.model.compare_stamp()){
-            return false; // A delayed result cannot re-open a closed screen or affect a later request.
+        let route_current=w.model.part==part&&w.model.restore==RestoreStage::Protecting
+            &&stamp.same(&w.model.compare_stamp());
+        let active=if route_current {
+            self.active_doc().and_then(source_stamp).map(|source| EffectOwner {
+                source,
+                route: RestoreOwner { route: w.model.compare_stamp(), confirmation: w.model.confirmation },
+                field: None,
+            })
+        } else { None };
+        let w=&mut self.history.workbench;
+        let outcome=match w.preparing.as_mut() {
+            Some(pending)=>pending.consume(RequestId(ticket),active.as_ref()),
+            None=>Err(ReceiptError::AlreadyConsumed),
+        };
+        app_log!(Level::Info, "history_contract", "receipt",
+            "request" => Value::Count(ticket),
+            "outcome" => Value::Code(receipt_code(outcome)));
+        match outcome {
+            Err(ReceiptError::WrongRequest | ReceiptError::AlreadyConsumed)=>return false,
+            Err(ReceiptError::OwnerChanged)=>{
+                w.preparing=None;
+                if route_current {
+                    self.history_restore_error("The restore request no longer owns this working copy.".into());
+                    return true
+                }
+                return false
+            }
+            Ok(())=>w.preparing=None,
         }
+        let w=&self.history.workbench;
         let result=(||{
             let proof=self.history_restore_selection(&stamp,part)?;
             let protected=prepared?;
@@ -80,15 +119,30 @@ impl State {
             }
             if next.len()+usize::from(d.bom)*3>Ready::MAX_BYTES{return Err("The restored version would exceed the interactive size limit.".into());}
             if next==d.editor().text{return Err("The working copy already matches that version.".into())}
-            Ok((backup,next))
+            Ok((backup,next,proof.working))
         })();
         match result{
-            Err(e)=>self.history_restore_error(e),
-            Ok((backup,next))=>{
+            Err(e)=>{log_restore_apply(ticket,"safety_refused");self.history_restore_error(e)},
+            Ok((backup,next,working))=>{
                 self.leave_history(tx);
                 if !self.active_doc().is_some_and(|d|d.mode.editor()) {self.request_mode(Mode::Editor,tx);}
-                let d=self.active_doc_mut().expect("synchronous validated tab");
-                d.editor_mut().replace_text_recorded(next); // one native Undo/Redo transaction
+                let Some(d)=self.active_doc_mut() else {
+                    self.status="Restore not applied: The document closed.".into();
+                    log_restore_apply(ticket,"no_document");
+                    return true
+                };
+                let Ok(editor)=restore_editor(d,working) else {
+                    self.status="Restore not applied: The working copy changed.".into();
+                    log_restore_apply(ticket,"authority_changed");
+                    return true
+                };
+                editor.replace_text_recorded(next); // one native Undo/Redo transaction
+                if editor.content_revision()==working.revision.0 {
+                    self.status="Restore not applied: The editor did not change.".into();
+                    log_restore_apply(ticket,"no_change");
+                    return true
+                }
+                log_restore_apply(ticket,"applied");
                 if let Some(delay)=d.edit_preview(std::time::Instant::now()){tx.wake_after(delay);}else{self.search_index=None;}
                 self.note_edit(r.tab,tx);tx.focus("input",false);
                 let what=if part.is_some(){"Selected change"}else{"Version"};
@@ -97,4 +151,10 @@ impl State {
         }
         true
     }
+}
+
+fn log_restore_apply(ticket: u64, outcome: &'static str) {
+    app_log!(Level::Info, "history_contract", "apply",
+        "request" => Value::Count(ticket),
+        "outcome" => Value::Code(outcome));
 }
