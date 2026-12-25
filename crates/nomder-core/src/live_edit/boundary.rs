@@ -14,6 +14,7 @@ mod blank_trim;
 mod unwrap;
 mod newline;
 mod delete;
+mod cross_block_delete;
 pub use newline::{LineBreak, LineBreakKind, LineEnding};
 mod proof;
 mod table_commands;
