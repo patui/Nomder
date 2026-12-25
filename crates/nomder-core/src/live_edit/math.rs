@@ -1,6 +1,7 @@
 //! Lossless certification of complete, top-level display formulas.  The native
 //! Markdown renderer receives the original spelling, never regenerated TeX.
 use super::{Projection, Refusal};
+use super::body_object::{normalize_draft, valid_chars};
 use super::structures::{SourceLines, Token};
 use crate::wysiwyg_projection::editing_options;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -21,35 +22,12 @@ pub enum MathProjectionReason { Native, Context, Spelling, Limits, Verbatim }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MathDiagnostic { pub offset: usize, pub bytes: usize, pub reason: MathProjectionReason }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MathObject {
-    /// Exact addressed source token; offsets only, never formula-text identity.
-    pub source: Range<usize>,
-    pub kind: MathKind,
-    pub anchor: usize,
-    pub display_row: usize,
-    pub(super) root: Range<usize>,
-    pub(super) hidden: Range<usize>,
-    pub(super) body: Range<usize>,
-    expected: String,
-}
-impl MathObject {
-    pub fn source_snapshot(&self) -> &str { &self.expected }
-    pub fn body_text(&self) -> &str {
-        &self.expected[self.body.start-self.hidden.start..self.body.end-self.hidden.start]
-    }
-    pub fn body_source(&self) -> Range<usize> { self.body.clone() }
-    pub(super) fn opener(&self) -> &str { &self.expected[..self.body.start-self.hidden.start] }
-    pub(super) fn closer(&self) -> &str { &self.expected[self.body.end-self.hidden.start..] }
-}
+/// Math retains its existing public type and exact field API.
+pub type MathObject = super::body_object::BodyObject<MathKind>;
 
 fn horizontal(s: &str) -> bool { s.bytes().all(|b| matches!(b, b' '|b'\t')) }
 fn leading(s: &str) -> bool { s.len() <= 3 && s.bytes().all(|b| b == b' ') }
-fn valid_chars(s: &str) -> bool {
-    !s.chars().any(|c| (c.is_control() && !matches!(c, '\r'|'\n'|'\t')) ||
-        matches!(c, '\u{feff}'|'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
-        && !s.as_bytes().iter().enumerate().any(|(i,b)| *b==b'\r' && s.as_bytes().get(i+1)!=Some(&b'\n'))
-}
+
 fn eol_len_at_end(s: &str) -> usize {
     if s.ends_with("\r\n") {2} else if s.ends_with('\n') {1} else {0}
 }
@@ -194,15 +172,7 @@ pub(super) fn suspected_display_ranges(src:&str)->Vec<Range<usize>>{
 /// Newly authored LF becomes CRLF only when the exact original draft/body
 /// and reserved delimiter separators had no lone LF. Mixed spellings remain.
 pub fn draft_body(original:&str, draft:&str, prefer_crlf:bool)->Result<String,Refusal>{
-    if !valid_chars(draft){return Err(Refusal::Structural)}
-    let uniform=original.as_bytes().iter().enumerate().all(|(i,&b)|b!=b'\n'||i>0&&original.as_bytes()[i-1]==b'\r');
-    let result=if prefer_crlf&&uniform{
-        let mut out=String::with_capacity(draft.len());let mut previous='\0';
-        for c in draft.chars(){if c=='\n'&&previous!='\r'{out.push('\r')}out.push(c);previous=c}
-        out
-    }else{draft.to_owned()};
-    if result.len()>MAX_MATH_BODY{return Err(Refusal::Limit)}
-    Ok(result)
+    normalize_draft(original, draft, prefer_crlf, MAX_MATH_BODY)
 }
 impl MathObject{
     pub fn draft_text(&self,draft:&str)->Result<String,Refusal>{

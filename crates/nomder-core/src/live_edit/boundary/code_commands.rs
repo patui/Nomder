@@ -219,7 +219,7 @@ impl Projection {
         self.verify_code_regions(raw, &want, &next, &edits, Some(index))?;
         self.verify_table_regions(raw, &want, &next, &edits, None)?;
         self.verify_image_regions(raw,&want,&next,&edits,None)?;
-        self.verify_math_regions(raw,&want,&next,&edits)?;
+        self.verify_body_regions(raw,&want,&next,&edits)?;
         let mapped = (next.to_display(after.0), next.to_display(after.1));
         if next.source_selection(mapped.0, mapped.1).ok() != Some(after) {
             return Err(Refusal::Structural);

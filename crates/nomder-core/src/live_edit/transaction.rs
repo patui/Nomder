@@ -140,7 +140,7 @@ impl Projection {
         }];
         self.verify_table_regions(raw, &candidate, &next, &edits, None)?;
         self.verify_image_regions(raw,&candidate,&next,&edits,None)?;
-        self.verify_math_regions(raw,&candidate,&next,&edits)?;
+        self.verify_body_regions(raw,&candidate,&next,&edits)?;
         if !self.code_blocks.is_empty() || !next.code_blocks.is_empty() {
             self.verify_code_regions(raw, &candidate, &next, &edits, code)?;
         }

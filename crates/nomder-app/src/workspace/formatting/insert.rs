@@ -96,7 +96,7 @@ impl State {
         self.formatting.menu=None;self.formatting.notice=None;
     }
     pub(crate) fn dismiss_source_insert(&mut self) {
-        self.dismiss_live_math_draft();
+        self.dismiss_live_body_draft();
         let form = &mut self.formatting.insert;
         if form.dialog.take().is_some() {
             form.label = TextEdit::default();
@@ -174,7 +174,14 @@ impl State {
         let editor=doc.editor();
         if doc.disk_changed{self.formatting.notice=Some((target.id,"Resolve this document's disk change before inserting."));tx.focus("input",false);return}
         if editor.is_secure()||editor.is_rich(){return}
-        if kind==insert::BlockTemplate::Math&&doc.mode==crate::workspace::Mode::Live{self.begin_live_math_insert(tx);return}
+        if doc.mode==crate::workspace::Mode::Live {
+            let class=match kind {
+                insert::BlockTemplate::Math=>Some(nomder_core::live_edit::BodyClass::Math),
+                insert::BlockTemplate::Mermaid=>Some(nomder_core::live_edit::BodyClass::Mermaid),
+                _=>None,
+            };
+            if let Some(class)=class{self.begin_live_body_insert(class,tx);return}
+        }
         match insert::template(&editor.text,target.caret,kind){
             Ok(patch)=>self.apply_format_patch(target,patch,tx),
             Err(error)=>self.insert_notice(target.id,error,tx),

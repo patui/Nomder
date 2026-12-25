@@ -127,7 +127,7 @@ impl Projection{
         self.verify_code_regions(raw,want,next,edits,None)?;
         self.verify_table_regions(raw,want,next,edits,None)?;
         self.verify_image_regions(raw,want,next,edits,Some(start))?;
-        self.verify_math_regions(raw,want,next,edits)?;
+        self.verify_body_regions(raw,want,next,edits)?;
         let mut hidden=next.hidden.iter();
         for a in &self.hidden{
             if a.source==old.hidden{

@@ -118,3 +118,15 @@ EOL，一次原文撤销/重做；无效 TeX 保持真实原始源码回退，�
 有界不含内容的代次/事件。混合行内、嵌套或未认证语法保持源码，不把
 W3c2b 行内原生公式、W3c3 Mermaid 或 W4 完整整合验收当作已完成。
 真实桌面验收入口 tests/verify-live-math.py。
+
+### W3c3 — 独立 Mermaid 原生编辑
+
+原生场景复用固定 Rune 的公开 Mermaid 支持、canonical source 的 shared
+BodyObject 证书及唯一私有草稿输入事务。仅顶层 closed bare mermaid 围栏：
+真实图形、原样源码的 Edit/Source/Remove、Enter、空白槽 Insert、严格
+IME/外部更新/Undo/Redo；真实 layout/zoom/scroll/fallback、其他对象精确身份；
+不可证明 Markdown 语法明确保留，native renderer 仅其支持子集，并不保证
+所有 Mermaid 语句均解析。专项实际验收入口 `tests/verify-live-mermaid.py`，
+与 W3c2a 以及前期共享真实门禁并行纳入本阶段验收。W3c2b 行内原生公式、
+未认证 inline/media/转换映射及 W4 产品级整合仍另行推进；不借数据保护
+回退冒称完整 WYSIWYG。

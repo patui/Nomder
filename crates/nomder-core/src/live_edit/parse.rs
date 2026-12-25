@@ -56,6 +56,9 @@ impl Projection {
         let mut tables = Vec::<super::TableObject>::new();
         let mut images = Vec::<super::ImageObject>::new();
         let mut math_objects=Vec::<super::MathObject>::new();
+        let mut diagram_objects = Vec::<super::DiagramObject>::new();
+        let mut diagram_diagnostics = Vec::new();
+        let mut diagram_diagnostics_omitted = 0usize;
         let mut math_diagnostics=Vec::new();
         let mut math_diagnostics_omitted=0usize;
         let mut image_diagnostics=Vec::new();
@@ -122,6 +125,29 @@ impl Projection {
                 }
                 let force_math_raw=unproved_math_range||formula_tokens&&matches!(tokens[0].0,
                     Event::Start(Tag::Paragraph|Tag::CodeBlock(_)));
+                use super::{DiagramDiagnostic, DiagramProjectionReason as DiagramWhy, MAX_DIAGRAM_DIAGNOSTICS};
+                let diagram_token = super::diagram::diagram_token(&tokens);
+                let mut diagram = None;
+                if diagram_token {
+                    let result = if !matches!(row_mode, super::RowMode::Native) {
+                        Err(DiagramWhy::Verbatim)
+                    } else if diagram_objects.len() >= super::MAX_DIAGRAM_OBJECTS {
+                        Err(DiagramWhy::Limits)
+                    } else {
+                        super::diagram::certified(source, &rows, &tokens)
+                    };
+                    let reason = match result {
+                        Ok(d) => { diagram = Some(d); DiagramWhy::Native }
+                        Err(reason) => reason,
+                    };
+                    if diagram_diagnostics.len() < MAX_DIAGRAM_DIAGNOSTICS {
+                        diagram_diagnostics.push(DiagramDiagnostic {
+                            offset: source_range.start, bytes: source_range.len(), reason,
+                        });
+                    } else {
+                        diagram_diagnostics_omitted += 1;
+                    }
+                }
                 use super::{TableDiagnostic,TableProjectionReason as Why,MAX_TABLE_DIAGNOSTICS};
                 let mut table=None;
                 if let Event::Start(Tag::Table(align))=&tokens[0].0 {
@@ -155,6 +181,14 @@ impl Projection {
                     math_objects.push(m);
                 } else if force_math_raw {
                     raw_blocks.push(RawBlock{range:source_range.clone(),kind:RawKind::Math});
+                } else if let Some(d) = diagram {
+                    supported = true;
+                    hidden.push((d.hidden.clone(), true));
+                    diagram_objects.push(d);
+                } else if diagram_token {
+                    // A nested/unclosed/ambiguous diagram fence must not be
+                    // mistaken for editable native code or inner structure.
+                    raw_blocks.push(RawBlock { range: source_range.clone(), kind: RawKind::Mermaid });
                 } else if let Some(i)=image{
                     supported=true;
                     hidden.push((i.hidden.clone(),true));
@@ -217,6 +251,9 @@ impl Projection {
             tables: vec![],
             images:vec![],
             math_objects:vec![],
+            diagram_objects: vec![],
+            diagram_diagnostics,
+            diagram_diagnostics_omitted,
             math_diagnostics,
             math_diagnostics_omitted,
             image_diagnostics,
@@ -322,6 +359,22 @@ impl Projection {
                 return Err(Refusal::Structural)
             }
             p.math_objects.push(m);
+        }
+        for mut d in diagram_objects {
+            d.anchor = p.to_display(d.hidden.start);
+            d.display_row = display_rows.row(d.anchor);
+            let b = display_rows.bounds(&p.visible, d.display_row);
+            if b.start != d.anchor || b.end != d.anchor
+                || p.lines.iter().any(|l| l.display_row == d.display_row)
+                || p.code_blocks.iter().any(|c| c.display_rows.contains(&d.display_row))
+                || p.tables.iter().any(|t| t.display_row == d.display_row)
+                || p.images.iter().any(|i| i.display_row == d.display_row)
+                || p.math_objects.iter().any(|m| m.display_row == d.display_row)
+                || p.diagram_objects.last().is_some_and(|old| old.display_row >= d.display_row)
+            {
+                return Err(Refusal::Structural);
+            }
+            p.diagram_objects.push(d);
         }
         for block in raw_blocks {
             let a = p.to_display(block.range.start);

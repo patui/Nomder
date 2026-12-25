@@ -8,7 +8,7 @@ use std::ops::Range;
 mod code_commands;
 mod indentation;
 mod image_commands;
-mod math_commands;
+mod body_commands;
 mod joins;
 mod proof;
 mod table_commands;

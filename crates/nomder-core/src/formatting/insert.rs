@@ -257,6 +257,23 @@ pub(crate) fn live_math_formula(source:&str,selection:[usize;2],draft:&str)->Res
     Ok(Patch{range,replacement,selection:[start;2]})
 }
 
+/// Live-only Mermaid insertion with an explicit private draft. Same blank
+/// slot and EOL policy as formula objects; prove the entire new fence.
+pub(crate) fn live_mermaid_diagram(source:&str, selection:[usize;2], draft:&str) -> Result<Patch,Error> {
+    let (range,eol,leading) = blank_block_slot(source,selection)?;
+    let body = crate::live_edit::diagram_draft_body("",draft,eol=="\r\n").map_err(|e|
+        if e==crate::live_edit::Refusal::Limit {Error::TooLarge} else {Error::Context})?;
+    let start=range.start+leading.len();
+    let fence=char::from(96).to_string().repeat(3);
+    let token=format!("{fence}mermaid{eol}{body}{eol}{fence}");
+    let replacement=format!("{leading}{token}{eol}");
+    let probe=candidate(source,&range,&replacement);
+    let view=crate::live_edit::Projection::parse(&probe).map_err(|_|Error::Context)?;
+    let obj=view.diagram(start).ok_or(Error::Context)?;
+    if obj.source!=(start..start+token.len())||obj.body_text()!=body{return Err(Error::Context)}
+    Ok(Patch{range,replacement,selection:[start;2]})
+}
+
 /// Insert a small top-level native Markdown template at a blank cursor line.
 /// Never rewrite existing blocks; verify the parser sees the intended node.
 pub fn template(source:&str,selection:[usize;2],kind:BlockTemplate)->Result<Patch,Error>{

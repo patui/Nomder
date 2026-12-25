@@ -2,13 +2,14 @@
 //! Every accepted edit is a single exact-range transaction in the existing source editor.
 use super::{Document, Mode, State};
 use nomder_core::live_edit::{
-    Change, MAX_SOURCE_BYTES, Projection, Refusal, StructuralChange, StructuralEdit,
+    BodyClass, Change, MAX_SOURCE_BYTES, Projection, Refusal, StructuralChange, StructuralEdit,
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
 mod tables;
 mod images;
-mod math;
-pub(crate) use math::{MathDraftState,MathTarget};
+mod body;
+pub(crate) use body::{BodyDraftState,BodyTarget,MathTarget,draft_body_key};
+pub(crate) mod diagram_diag;
 pub(crate) mod math_diag;
 pub(crate) use images::ImageTarget;
 pub(crate) mod image_diag;
@@ -51,7 +52,7 @@ impl InputTarget {
 enum AnchorPermission {
     Mapped,
     Image(usize),
-    Math(usize),
+    Body(BodyClass,usize),
 }
 enum SelectionAfter {
     Caret(usize),
@@ -77,6 +78,7 @@ pub(crate) struct Surface {
     pub(crate) rows: crate::ui::live_rows::RowState,
     pub(crate) image_layout:crate::ui::live_images::LayoutState,
     pub(crate) math_layout:crate::ui::live_math::LayoutState,
+    pub(crate) diagram_layout:crate::ui::live_mermaid::LayoutState,
     pub(crate) field: TextEdit,
     pub(crate) cell: Option<tables::CellSurface>,
     pub(crate) pending_cell: Option<String>,
@@ -99,6 +101,7 @@ impl Surface {
         table_diag::projection(&view,source.model_id(),source.content_revision(),source.text.len(),"entry",started);
         image_diag::projection(&view,source.model_id(),source.content_revision(),started);
         math_diag::projection(&view,source.model_id(),source.content_revision(),started);
+        diagram_diag::projection(&view,source.model_id(),source.content_revision(),started);
         let cell = tables::CellSurface::from_selection(&view, source, None);
         let mut field = TextEdit::new(&view.visible);
         let before = (
@@ -111,6 +114,7 @@ impl Surface {
             rows: Default::default(),
             image_layout:Default::default(),
             math_layout:Default::default(),
+            diagram_layout:Default::default(),
             field_revision: field.content_revision(),
             field,
             cell,
@@ -256,7 +260,8 @@ impl Surface {
         let object_anchor=match permit{
             AnchorPermission::Mapped=>false,
             AnchorPermission::Image(at)=>source_after==(at,at)&&next.image_anchor_selection(source_after),
-            AnchorPermission::Math(at)=>source_after==(at,at)&&next.math_anchor_selection(source_after),
+            AnchorPermission::Body(BodyClass::Math,at)=>source_after==(at,at)&&next.math_anchor_selection(source_after),
+            AnchorPermission::Body(BodyClass::Mermaid,at)=>source_after==(at,at)&&next.diagram_anchor_selection(source_after),
         };
         if next.source_selection(after.0, after.1).ok() != Some(source_after)&&!object_anchor {
             return false;
@@ -500,6 +505,7 @@ impl Document {
             table_diag::projection(&view,source.model_id(),revision,source.text.len(),"refresh",projection_started);
             image_diag::projection(&view,source.model_id(),revision,projection_started);
             math_diag::projection(&view,source.model_id(),revision,projection_started);
+            diagram_diag::projection(&view,source.model_id(),revision,projection_started);
             let visible = (view.to_display(selection.0), view.to_display(selection.1));
             let return_main = self.live.as_ref().and_then(|l| l.cell_return_main());
             let cell = tables::CellSurface::from_selection(&view, source, return_main);
@@ -614,7 +620,7 @@ impl State {
         }
     }
     pub(crate) fn live_input(&mut self, target: InputTarget) -> Option<&mut TextEdit> {
-        if self.math_draft().is_some(){return None}
+        if self.body_draft().is_some(){return None}
         let d = self.active_doc_mut().filter(|d| target.matches(d))?;
         if !d.live.as_ref().is_some_and(|s| s.current(d.editor())) {
             return None;
@@ -622,7 +628,7 @@ impl State {
         d.live.as_mut()?.input()
     }
     pub(crate) fn live_selection(&mut self, target: InputTarget) {
-        if self.math_draft().is_some(){return}
+        if self.body_draft().is_some(){return}
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
             return;
         };
@@ -653,7 +659,7 @@ impl State {
         cut: bool,
         tx: &mut Tx,
     ) -> Option<rune::ClipboardContent> {
-        if self.math_draft().is_some(){return None}
+        if self.body_draft().is_some(){return None}
         // A native child currently owns composition/recovery. Do not retire
         // its exact input epoch because the outer clipboard path was invoked;
         // the outer accessor is unavailable and its anchor is collapsed.
@@ -736,7 +742,7 @@ impl State {
         c: &rune::ClipboardContent,
         tx: &mut Tx,
     ) -> bool {
-        if self.math_draft().is_some(){return true}
+        if self.body_draft().is_some(){return true}
         let Some(d) = self.active_doc().filter(|d| target.matches(d)) else {
             return true;
         };
@@ -821,7 +827,7 @@ impl State {
         true
     }
     pub(crate) fn live_changed(&mut self, target: InputTarget, tx: &mut Tx) {
-        if self.math_draft().is_some(){return}
+        if self.body_draft().is_some(){return}
         let can_recover = self.autosave && self.drafts.is_some();
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
             return;
@@ -969,7 +975,7 @@ impl State {
         ev: &KeyEvent,
         tx: &mut Tx,
     ) -> bool {
-        if self.math_draft().is_some(){return true}
+        if self.body_draft().is_some(){return true}
         if let Some(l) = self
             .active_doc()
             .filter(|d| target.matches(d))
@@ -1002,7 +1008,11 @@ impl State {
                 }
                 if let Some(m)=l.view.math_objects.iter().find(|m|m.anchor==l.field.focus)
                     &&let Some(d)=self.active_doc()&&let Some(address)=MathTarget::bind(d,m){
-                    self.begin_live_math_edit(address,tx);return true
+                    self.begin_live_body_edit(address,tx);return true
+                }
+                if let Some(m)=l.view.diagram_objects.iter().find(|m|m.anchor==l.field.focus)
+                    &&let Some(d)=self.active_doc()&&let Some(address)=BodyTarget::bind_diagram(d,m){
+                    self.begin_live_body_edit(address,tx);return true
                 }
                 if let Some(t) = l.view.tables.iter().find(|t| t.anchor == l.field.focus) {
                     let a = nomder_core::live_edit::CellAddress {
@@ -1021,7 +1031,7 @@ impl State {
         self.live_key(target, ev, tx)
     }
     pub(crate) fn live_key(&mut self, target: InputTarget, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.math_draft().is_some(){return true}
+        if self.body_draft().is_some(){return true}
         let redo = match ev.edit_command() {
             Some('z') => ev.mods.shift,
             Some('y') if !cfg!(target_os = "macos") => true,
@@ -1067,6 +1077,7 @@ impl State {
             .unwrap_or_default();
         let previous_images:Vec<String>=d.live.as_ref().map(|l|l.view.images.iter().map(|i|i.source_snapshot().to_owned()).collect()).unwrap_or_default();
         let previous_math:Vec<String>=d.live.as_ref().map(|l|l.view.math_objects.iter().map(|m|m.source_snapshot().to_owned()).collect()).unwrap_or_default();
+        let previous_diagrams:Vec<String>=d.live.as_ref().map(|l|l.view.diagram_objects.iter().map(|m|m.source_snapshot().to_owned()).collect()).unwrap_or_default();
         if redo {
             d.editor_mut().redo()
         } else {
@@ -1094,7 +1105,12 @@ impl State {
             if !previous_math.is_empty()||d.live.as_ref().is_some_and(|l|!l.view.math_objects.is_empty()){
                 math_diag::history(redo,model,rev,d.editor().content_revision(),previous_math.len(),math_changed);
             }
-            if table_changed||image_changed||math_changed {
+            let diagram_changed=d.live.as_ref().map_or(!previous_diagrams.is_empty(),|l|
+                !l.view.diagram_objects.iter().map(|m|m.source_snapshot()).eq(previous_diagrams.iter().map(String::as_str)));
+            if !previous_diagrams.is_empty()||d.live.as_ref().is_some_and(|l|!l.view.diagram_objects.is_empty()){
+                diagram_diag::history(redo,model,rev,d.editor().content_revision(),previous_diagrams.len(),diagram_changed);
+            }
+            if table_changed||image_changed||math_changed||diagram_changed {
                 tx.instant();
             }
             let key = d
@@ -1113,3 +1129,6 @@ impl State {
 mod image_proof_tests;
 #[cfg(test)]
 mod math_proof_tests;
+
+#[cfg(test)]
+mod diagram_proof_tests;

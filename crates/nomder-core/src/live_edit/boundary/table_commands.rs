@@ -132,7 +132,7 @@ impl Projection {
         if !self.equivalent_outer_coordinates(&next){return Err(Refusal::Structural)}
         self.verify_table_regions(raw,&want,&next,edits,Some(lens.address))?;
         self.verify_image_regions(raw,&want,&next,edits,None)?;
-        self.verify_math_regions(raw,&want,&next,edits)?;
+        self.verify_body_regions(raw,&want,&next,edits)?;
         self.verify_code_regions(raw,&want,&next,edits,None)?;
         let i=self.roots.iter().position(|r|r.source.start==lens.address.table_start).ok_or(Refusal::Stale)?;
         self.verify_roots(&want,&next,edits,i..i+1)?;

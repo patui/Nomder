@@ -361,3 +361,43 @@ edited, rendered or used as a second model. Reprojection repeats this proof
 for every edit. Tests cover native table structure and rich-cell changes
 between duplicate formulas, a table-shaped TeX body, and refusal with a
 remaining unproved transformed math region.
+
+## W3c3 — 独立 Mermaid 原生可编辑对象
+
+复用 W3c2a 一次 canonical source 事务的设计：`BodyObject<K>` 包含相同的
+source/root/hidden/body 实际范围、原始分隔及对象锚点，`MathObject` 仍使用既有
+公式证书，`DiagramObject` 仅认证顶层独立、闭合、无缩进、bare mermaid 围栏。
+语言大小写、水平空白、围栏字符/长度、原始正文与 EOL 都以真实源码范围校验，
+不由绘制结果反推。保留现有 256 KiB Live 文档限制；每个 Mermaid body 最多
+64 KiB，至多 16 个原生 Mermaid 对象，原生 Rune 自有 parser/layout 上限不变。
+属性、嵌套、未闭合、含危险字符/过大等不能证明的围栏保留完整源码，不误作
+native code 或可交互对象。
+
+- 唯一的 shared body modal/transaction 处理公式和 Mermaid。每个对象仍有
+  class-specific 证书和真实锚点；仅 UI 文案、初始模板、对应 parser 证明和
+  typed diagnostic 分流。Edit diagram、Source、Remove、对象行 Enter 和空行
+  toolbar Insert diagram 操作私有原生 multiline 草稿。输入法组合、取消、无
+  改动、外部替换或失权旧票据不写 canonical Markdown / history；草稿撤销不
+  进入原文历史。Apply 必须验证原分隔、旧/新 source/selection epoch、全部其他
+  根、隐藏范围与所有未触及公式、图片、代码、表格、任务和 Mermaid 原始字节。
+  普通格式/剪贴板/Find/Replace/跨对象输入不拥有隐藏源码能力。一条原文事务和
+  方向选择 Undo/Redo；显式 Source 准确选择围栏 token，不改变隐藏模式偏好。
+- 同固定 Rune public `mermaid::try_drawing`，真实原生 scene/文本路径/板式，
+  按 Live 实测内容宽度、主题、字体/缩放、返回的真实尺寸以原生
+  `line_widget_auto` 对象呈现；太宽时独立原生横向滚动。固定 Rune native
+  diagram 是同步、有界的 scene cache，而非自建 async worker、WebView、新
+  renderer 或网络。状态/实际尺寸变化进入布局证书，使过时 task/cell 几何不
+  授权新对象。Native renderer 允许跳过无法识别的行，因此图形可绘制仅证明
+  支持的场景；不声明完整 Mermaid spec 验证。无可绘制元素或超出 Rune 深度、
+  项目、布局复杂度限制等提供明确有限类别与**原始完整围栏**回退，继续可
+  原生编辑，不保留上一版本图形冒充新状态。
+- typed `live_mermaid` local projection/render/command/history 仅有限枚举、
+  临时 model/revision、源偏移/长度、对象序位、尺寸数值、耗时。原生错误可能
+  包含用户源文本，因此仅映射静态有限类别；日志不包含 diagram、URL、文件名、
+  路径、剪贴板、IME 内容。以对象、原因、状态和实际几何去重；同源无变化不刷
+  日志，连续 resize 同状态尺寸变化最多每 250ms 记录一次。不新增 logger 或外传。
+- 原生门禁 `tests/verify-live-mermaid.py` 旧版实际 Preview 真实图形 vs Live
+  无图形对照，真实绘制中的 native label 节点及像素，并检查独立重复对象、原始
+  source、真实输入/IME、失败、Undo/Redo、暗色缩放/宽图、首呈现布局、真实
+  表格/图片/公式/代码/任务等共存。该阶段只是独立 Mermaid；未认证行内混合对象、
+  转义/实体变换、W3c2b 行内公式，以及 W4 完整产品级整合仍需独立证据。

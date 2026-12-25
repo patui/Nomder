@@ -238,7 +238,7 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // application shortcut can act on the same path.
     if s.folders.trash_running { return true; }
     // The modal owns the keyboard, not the document or application shortcuts.
-    if s.insertion_dialog().is_some() || s.math_draft().is_some() || s.folders.create_dialog_open() || s.folders.trash.is_some() { return false; }
+    if s.insertion_dialog().is_some() || s.body_draft().is_some() || s.folders.create_dialog_open() || s.folders.trash.is_some() { return false; }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
     if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {

@@ -42,6 +42,7 @@ pub enum RawKind {
     Quote,
     Html,
     Math,
+    Mermaid,
     Rule,
     Gap,
     Syntax,
@@ -58,6 +59,9 @@ pub struct Projection {
     pub tables: Vec<TableObject>,
     pub images: Vec<ImageObject>,
     pub math_objects: Vec<MathObject>,
+    pub diagram_objects: Vec<DiagramObject>,
+    pub diagram_diagnostics: Vec<DiagramDiagnostic>,
+    pub diagram_diagnostics_omitted: usize,
     pub math_diagnostics: Vec<MathDiagnostic>,
     pub math_diagnostics_omitted: usize,
     pub image_diagnostics: Vec<ImageDiagnostic>,
@@ -202,6 +206,10 @@ pub struct StructuralChange {
 mod boundary;
 mod table;
 mod image;
+mod body_object;
+pub use body_object::{BodyClass, BodyObject};
+mod diagram;
+pub use diagram::{DiagramDiagnostic, DiagramKind, DiagramObject, DiagramProjectionReason, MAX_DIAGRAM_BODY, MAX_DIAGRAM_OBJECTS, MAX_DIAGRAM_DIAGNOSTICS, diagram_draft_body};
 mod math;
 pub use math::{MathObject,MathKind,MathDiagnostic,MathProjectionReason,MAX_MATH_BODY,MAX_MATH_OBJECTS,MAX_MATH_DIAGNOSTICS,draft_body};
 pub use image::{ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
@@ -233,3 +241,6 @@ mod code_tests;
 mod image_tests;
 #[cfg(test)]
 mod math_tests;
+
+#[cfg(test)]
+mod diagram_tests;

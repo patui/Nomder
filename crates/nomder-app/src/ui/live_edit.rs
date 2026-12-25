@@ -74,6 +74,7 @@ fn source_label(kind: RawKind) -> &'static str {
         RawKind::Quote => "Quote",
         RawKind::Html => "HTML",
         RawKind::Math => "Math",
+        RawKind::Mermaid => "Mermaid",
         RawKind::Rule => "Horizontal rule",
         RawKind::Gap => "Markdown source",
         RawKind::Syntax => "Markdown syntax",
@@ -368,6 +369,7 @@ pub(super) fn pane(
     let field = super::live_tables::attach(s, k, target, base, field);
     let field=super::live_images::attach(s,k,target,base,field);
     let field=super::live_math::attach(s,k,target,base,field);
+    let field=super::live_mermaid::attach(s,k,target,base,field);
     let mut pane = pane.child(super::live_rows::chrome(s, k, target, size, field));
     if !l.view.tables.is_empty() {
         let mut hint = row()
