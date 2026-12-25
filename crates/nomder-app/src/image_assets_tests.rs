@@ -970,3 +970,193 @@ fn dropped_assets_with_hash_or_percent_names_are_copied_to_sanitized_names() {
     expected.sort();
     assert_eq!(names(&assets(&doc)), expected);
 }
+
+// ---- Live Edit image file drop and clipboard PNG paste ----
+
+fn live_mode(rt: &mut Runtime<State>) {
+    rt.click("mode-live");
+    settle(rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Live);
+}
+
+fn live_caret(rt: &mut Runtime<State>, at: usize) {
+    rt.update(|s, _| {
+        let d = s.active_doc_mut().unwrap();
+        d.editor_mut().set_selection(at, at);
+        d.sync_live();
+    });
+    settle(rt);
+}
+
+fn png_file(dir: &Fixture, name: &str) -> PathBuf {
+    let p = dir.file(name, "");
+    fs::write(&p, PNG).unwrap();
+    p
+}
+
+#[test]
+fn live_edit_drop_on_blank_line_inserts_native_image_and_single_step_undo() {
+    let f = Fixture::new();
+    let raw = "Before\n\nAfter\n";
+    let doc = f.file("live-blank.md", raw);
+    let pics = Fixture::new();
+    let a = png_file(&pics, "Photo One.png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    live_mode(&mut rt);
+    live_caret(&mut rt, "Before\n".len());
+    rt.drop_files(vec![a], Some((500., 300.)));
+    settle(&mut rt);
+    let link = format!("![Photo One](<assets/{}>)", hashed("Photo One", PNG, "png"));
+    let want = format!("Before\n\n{link}\n\nAfter\n");
+    assert_eq!(source(&rt), want, "status: {}", rt.state.status);
+    assert_eq!(names(&assets(&doc)), [hashed("Photo One", PNG, "png")]);
+    let d = rt.state.active_doc().unwrap();
+    assert!(!d.pending_live());
+    assert_eq!(d.live.as_ref().unwrap().view.images.len(), 1, "inserted image renders natively");
+    chord(&mut rt, 'z', false);
+    assert_eq!(source(&rt), raw, "single undo restores the source");
+    chord(&mut rt, 'z', true);
+    assert_eq!(source(&rt), want, "redo restores the insertion");
+}
+
+#[test]
+fn live_edit_drop_in_paragraph_inserts_inline_image_and_undoes() {
+    let f = Fixture::new();
+    let raw = "Hello world\n";
+    let doc = f.file("live-para.md", raw);
+    let pics = Fixture::new();
+    let a = png_file(&pics, "pic.png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    live_mode(&mut rt);
+    live_caret(&mut rt, 5);
+    rt.drop_files(vec![a], Some((500., 300.)));
+    settle(&mut rt);
+    let link = format!("![pic](assets/{})", hashed("pic", PNG, "png"));
+    let want = format!("Hello{link} world\n");
+    assert_eq!(source(&rt), want, "status: {}", rt.state.status);
+    assert_eq!(names(&assets(&doc)).len(), 1);
+    chord(&mut rt, 'z', false);
+    assert_eq!(source(&rt), raw);
+}
+
+#[test]
+fn live_edit_drop_in_empty_list_item_inserts_image() {
+    let f = Fixture::new();
+    let raw = "- one\n- \n- three\n";
+    let doc = f.file("live-list.md", raw);
+    let pics = Fixture::new();
+    let a = png_file(&pics, "pic.png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    live_mode(&mut rt);
+    live_caret(&mut rt, raw.find("- \n").unwrap() + 2);
+    rt.drop_files(vec![a], Some((500., 300.)));
+    settle(&mut rt);
+    let link = format!("![pic](assets/{})", hashed("pic", PNG, "png"));
+    assert_eq!(source(&rt), format!("- one\n- {link}\n- three\n"), "status: {}", rt.state.status);
+    chord(&mut rt, 'z', false);
+    assert_eq!(source(&rt), raw);
+}
+
+#[test]
+fn live_edit_drop_in_unsafe_contexts_refuses_without_writing_assets() {
+    for (raw, at) in [
+        ("```\ncode\n```\n", 5usize),
+        ("| A | B |\n| --- | --- |\n| x | y |\n", 3usize),
+        ("Text ![a](assets/a.png) end\n", 9usize),
+    ] {
+        let f = Fixture::new();
+        let doc = f.file("live-unsafe.md", raw);
+        let pics = Fixture::new();
+        let a = png_file(&pics, "pic.png");
+        let mut rt = runtime(std::slice::from_ref(&doc));
+        live_mode(&mut rt);
+        live_caret(&mut rt, at);
+        rt.drop_files(vec![a], Some((500., 300.)));
+        settle(&mut rt);
+        assert_eq!(source(&rt), raw, "{raw:?} at {at}: {}", rt.state.status);
+        assert!(!assets(&doc).exists(), "{raw:?} at {at}: no assets written; status {}", rt.state.status);
+        assert!(rt.state.status.contains("No assets were written"), "{raw:?}: {}", rt.state.status);
+        image_paste(&mut rt);
+        assert_eq!(source(&rt), raw, "paste {raw:?} at {at}: {}", rt.state.status);
+        assert!(!assets(&doc).exists(), "paste {raw:?} at {at}: no assets written");
+    }
+}
+
+#[test]
+fn live_edit_clipboard_png_paste_saves_asset_inserts_and_undoes() {
+    let f = Fixture::new();
+    let raw = "Before\n\nAfter\n";
+    let doc = f.file("live-paste.md", raw);
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    live_mode(&mut rt);
+    live_caret(&mut rt, "Before\n".len());
+    image_paste(&mut rt);
+    let link = format!("![](assets/{})", hashed("pasted", PNG, "png"));
+    let want = format!("Before\n\n{link}\n\nAfter\n");
+    assert_eq!(source(&rt), want, "status: {}", rt.state.status);
+    assert_eq!(names(&assets(&doc)), [hashed("pasted", PNG, "png")]);
+    assert_eq!(rt.state.active_doc().unwrap().live.as_ref().unwrap().view.images.len(), 1);
+    chord(&mut rt, 'z', false);
+    assert_eq!(source(&rt), raw);
+    chord(&mut rt, 'z', true);
+    assert_eq!(source(&rt), want);
+}
+
+#[test]
+fn live_edit_unsaved_document_still_refuses_images() {
+    let mut rt = runtime(&[]);
+    chord(&mut rt, 'n', false);
+    settle(&mut rt);
+    live_mode(&mut rt);
+    image_paste(&mut rt);
+    assert!(rt.state.status.contains("Save this document first"), "{}", rt.state.status);
+}
+
+#[test]
+fn live_edit_multiple_dropped_images_on_blank_line_render_and_undo_together() {
+    let f = Fixture::new();
+    let raw = "Before\r\n\r\nAfter\r\n";
+    let doc = f.file("live-multi.md", raw);
+    let pics = Fixture::new();
+    let a = png_file(&pics, "one.png");
+    let b = pics.file("two.jpg", "");
+    fs::write(&b, b"jpeg-bytes").unwrap();
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    live_mode(&mut rt);
+    live_caret(&mut rt, "Before\r\n".len());
+    rt.drop_files(vec![a, b], Some((500., 300.)));
+    settle(&mut rt);
+    let la = format!("![one](assets/{})", hashed("one", PNG, "png"));
+    let lb = format!("![two](assets/{})", hashed("two", b"jpeg-bytes", "jpg"));
+    let want = format!("Before\r\n\r\n{la}\r\n\r\n{lb}\r\n\r\nAfter\r\n");
+    assert_eq!(source(&rt), want, "status: {}", rt.state.status);
+    assert_eq!(rt.state.active_doc().unwrap().live.as_ref().unwrap().view.images.len(), 2);
+    chord(&mut rt, 'z', false);
+    assert_eq!(source(&rt), raw);
+}
+
+#[test]
+fn live_edit_image_insertion_diagnostics_are_content_free() {
+    let f = Fixture::new();
+    let raw = "Before\n\nAfter\n";
+    let doc = f.file("live-diag.md", raw);
+    let pics = Fixture::new();
+    let a = png_file(&pics, "secret-name.png");
+    let mut rt = runtime(std::slice::from_ref(&doc));
+    live_mode(&mut rt);
+    live_caret(&mut rt, "Before\n".len());
+    let start = crate::app_log::captured().len();
+    rt.drop_files(vec![a], Some((500., 300.)));
+    settle(&mut rt);
+    live_caret(&mut rt, 2);
+    image_paste(&mut rt);
+    let logs: Vec<String> = crate::app_log::captured()
+        .into_iter()
+        .skip(start)
+        .filter(|l| l.contains("image_assets"))
+        .collect();
+    assert!(logs.iter().any(|l| l.contains("accepted")), "{logs:?}");
+    for l in &logs {
+        assert!(!l.contains("secret-name") && !l.contains("Before") && !l.contains("live-diag"), "{l}");
+    }
+}

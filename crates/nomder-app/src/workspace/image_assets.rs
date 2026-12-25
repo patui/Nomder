@@ -356,6 +356,274 @@ pub(crate) fn store_pasted_png(doc_dir: &Path, png: &[u8]) -> Result<String, Str
     Ok(format!("{ASSETS}/{name}"))
 }
 
+/// Planned document-relative destination of a dropped image, without writing.
+/// Mirrors `store_dropped_image`.
+fn planned_dropped_image(doc_dir: &Path, source: &Path) -> Result<String, String> {
+    if !is_image_path(source) {
+        return Err("Not a supported image.".into());
+    }
+    if let Some(relative) = existing_asset(doc_dir, source) {
+        return Ok(relative);
+    }
+    let bytes = read_image(source)?;
+    let file_name = source
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image");
+    let (stem, ext) = match file_name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, e.to_ascii_lowercase()),
+        _ => (file_name, "png".to_owned()),
+    };
+    let name = planned_name(&doc_dir.join(ASSETS), &sanitize_stem(stem), &ext, &bytes);
+    Ok(format!("{ASSETS}/{name}"))
+}
+
+/// Planned `assets/pasted-<8hex>[-n].png` destination, without writing.
+fn planned_pasted_png(doc_dir: &Path, png: &[u8]) -> Result<String, String> {
+    if png.len() as u64 > MAX_BYTES {
+        return Err("The clipboard image is larger than 16 MiB.".into());
+    }
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("The clipboard image is not a valid PNG.".into());
+    }
+    let name = planned_name(&doc_dir.join(ASSETS), "pasted", "png", png);
+    Ok(format!("{ASSETS}/{name}"))
+}
+
+/// One image link to insert: its Markdown spelling and the unescaped Alt text.
+struct Link {
+    markdown: String,
+    alt: String,
+    relative: String,
+}
+
+/// A certified Live Edit insertion: exact source range, replacement and caret.
+struct LivePlan {
+    range: std::ops::Range<usize>,
+    replacement: String,
+    caret: usize,
+    revision: u64,
+}
+
+struct LiveRefusal {
+    code: &'static str,
+    message: String,
+}
+
+const LIVE_UNSAFE: &str = "Place the Live Edit caret in plain text, on an empty line or in an empty list item to insert images. No assets were written.";
+const LIVE_PENDING: &str = "Finish or review the current Live Edit input before adding images. No assets were written.";
+
+fn live_refusal(code: &'static str, message: &str) -> LiveRefusal {
+    LiveRefusal {
+        code,
+        message: message.to_owned(),
+    }
+}
+
+/// Validate the exact Live Edit source insertion point for `links` before any
+/// asset is written. Uses the same Live Edit image planner as the Insert image
+/// dialog (`live_image_reference`) and the embedded-object boundary checks of
+/// explicit format patches.
+fn plan_live_insertion(s: &State, links: &[Link]) -> Result<LivePlan, LiveRefusal> {
+    use nomder_core::formatting::insert::{self, Destination, Error, Kind};
+    let Some(d) = s.active_doc() else {
+        return Err(live_refusal("no_document", "Open a Markdown document before adding images."));
+    };
+    if d.live_guarded() || d.live_cell_guarded() {
+        return Err(live_refusal("pending_or_ime", LIVE_PENDING));
+    }
+    if d.live.as_ref().is_some_and(|l| l.cell.is_some()) {
+        return Err(live_refusal(
+            "table_cell",
+            "Leave the table cell and place the caret in plain text to insert images in Live Edit. No assets were written.",
+        ));
+    }
+    if !d.mapped_live_selection() {
+        return Err(live_refusal("unmapped", LIVE_PENDING));
+    }
+    if d.live_code_selection() {
+        return Err(live_refusal("code", LIVE_UNSAFE));
+    }
+    if s.active_modal().is_some()
+        || s.history.workbench.open()
+        || s.file_picker_is_open()
+        || s.folders.trash_running
+        || s.tab_rename.is_some()
+        || s.history.naming.is_some()
+        || s.tab_picker.is_open()
+    {
+        return Err(live_refusal(
+            "dialog",
+            "Close the open dialog before adding images. No assets were written.",
+        ));
+    }
+    if d.disk_changed {
+        return Err(live_refusal(
+            "disk_changed",
+            "Resolve this document's disk change before adding images. No assets were written.",
+        ));
+    }
+    let editor = d.editor();
+    if editor.has_extra_carets() {
+        return Err(live_refusal("multi_caret", LIVE_UNSAFE));
+    }
+    let source = editor.text.as_str();
+    let caret = [editor.anchor, editor.focus];
+    let context = |e: Error| match e {
+        Error::TooLarge => live_refusal(
+            "too_large",
+            "This document or selection is too large to insert images here. No assets were written.",
+        ),
+        _ => live_refusal("context", LIVE_UNSAFE),
+    };
+    let first = &links[0];
+    let destination = Destination::parse(&first.relative).map_err(context)?;
+    let plan = insert::live_image_reference(source, caret, &first.alt, &destination).map_err(context)?;
+    let token = insert::reference(source, caret, Kind::Image, &first.alt, &destination)
+        .map_err(context)?
+        .replacement;
+    let blank_slot = plan.replacement != token;
+    let eol = if source.contains("\r\n") { "\r\n" } else { "\n" };
+    let replacement = if blank_slot {
+        // Keep the certified blank-block separators; each image gets its own
+        // paragraph so Live Edit renders it as a native image.
+        let joined = links
+            .iter()
+            .map(|l| l.markdown.as_str())
+            .collect::<Vec<_>>()
+            .join(&format!("{eol}{eol}"));
+        if plan.replacement.contains(&token) {
+            plan.replacement.replacen(&token, &joined, 1)
+        } else {
+            return Err(live_refusal("context", LIVE_UNSAFE));
+        }
+    } else if links.len() == 1 {
+        first.markdown.clone()
+    } else {
+        links
+            .iter()
+            .map(|l| l.markdown.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let range = plan.range.clone();
+    let live = d.live.as_ref().expect("mapped live selection");
+    if !live
+        .view
+        .preserves_images_for_explicit_patch(source, range.clone(), &replacement)
+        || !live
+            .view
+            .preserves_body_objects_for_explicit_patch(source, range.clone(), &replacement)
+    {
+        return Err(live_refusal(
+            "embedded_boundary",
+            "Inserting here would change an embedded image or formula boundary. Use Source; no assets were written.",
+        ));
+    }
+    let caret_after = range.start + replacement.len();
+    let mut probe = source.to_owned();
+    probe.replace_range(range.clone(), &replacement);
+    if !probe.is_char_boundary(caret_after) {
+        return Err(live_refusal("boundary", LIVE_UNSAFE));
+    }
+    if blank_slot {
+        let view = nomder_core::live_edit::Projection::parse(&probe)
+            .map_err(|_| live_refusal("context", LIVE_UNSAFE))?;
+        let displayed = view.to_display(caret_after);
+        if view.source_selection(displayed, displayed).ok() != Some((caret_after, caret_after)) {
+            return Err(live_refusal("caret", LIVE_UNSAFE));
+        }
+    }
+    Ok(LivePlan {
+        range,
+        replacement,
+        caret: caret_after,
+        revision: editor.content_revision(),
+    })
+}
+
+/// Apply a certified Live Edit insertion as one exact, undoable source
+/// transaction, then re-project Live Edit.
+fn apply_live_plan(s: &mut State, id: u64, plan: LivePlan, tx: &mut Tx) -> bool {
+    let Some(doc) = s.docs.iter_mut().find(|d| d.id == id && d.editable()) else {
+        return false;
+    };
+    let editor = doc.editor_mut();
+    if editor.content_revision() != plan.revision {
+        return false;
+    }
+    let before = editor.content_revision();
+    let mut next = editor.text.clone();
+    next.replace_range(plan.range.clone(), &plan.replacement);
+    editor.undo_group(|edit| {
+        edit.replace_text_recorded(next);
+        edit.set_selection(plan.caret, plan.caret);
+    });
+    let changed = doc.editor().content_revision() != before;
+    if changed {
+        s.note_source_change(id, tx);
+    }
+    changed
+}
+
+#[derive(Clone, Copy)]
+enum AssetOp {
+    Drop,
+    Paste,
+}
+
+impl AssetOp {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Drop => "drop",
+            Self::Paste => "paste",
+        }
+    }
+}
+
+/// Content-free diagnostic for image file drops and clipboard image pastes.
+fn asset_diag(
+    s: &State,
+    op: AssetOp,
+    outcome: &'static str,
+    reason: &'static str,
+    images: usize,
+    written: usize,
+    started: std::time::Instant,
+) {
+    use crate::app_log::{Level, Value as V};
+    let doc = s.active_doc();
+    let mode = doc.map_or("none", |d| crate::op_log::mode_name(d.mode));
+    crate::app_log::log(
+        if matches!(outcome, "accepted") { Level::Info } else { Level::Warn },
+        "image_assets",
+        "insert",
+        &[
+            ("mode", V::Code(mode)),
+            ("operation", V::Code(op.code())),
+            ("outcome", V::Code(outcome)),
+            ("reason", V::Code(reason)),
+            ("images", V::Count(images as u64)),
+            ("assets_written", V::Count(written as u64)),
+            ("model", V::Count(doc.map_or(0, |d| d.editor().model_id()))),
+            (
+                "source_rev",
+                V::Count(doc.map_or(0, |d| d.editor().content_revision())),
+            ),
+            (
+                "elapsed_us",
+                V::Count(started.elapsed().as_micros().min(u64::MAX as u128) as u64),
+            ),
+        ],
+    );
+}
+
+fn count_assets(dir: &Path) -> usize {
+    fs::read_dir(dir.join(ASSETS))
+        .map(|rd| rd.filter_map(Result::ok).count())
+        .unwrap_or(0)
+}
+
 enum Target {
     Ready { id: u64, dir: PathBuf },
     Refused(String),
@@ -368,10 +636,8 @@ fn target(s: &State) -> Target {
     if !d.editable() {
         return Target::Refused("This large file is open read-only. Images were not added.".into());
     }
-    if d.mode == super::Mode::Live {
-        // Do not create an asset before the user chooses an exact source insertion point.
-        return Target::Refused("Use Source to insert image files. No assets were written.".into());
-    }
+    // Live Edit is allowed: the exact source insertion point is certified by
+    // `plan_live_insertion` before any asset file is written.
     let Some(dir) = d.path.as_deref().and_then(Path::parent) else {
         return Target::Refused(
             "Save this document first so images can be stored in an assets folder beside it."
@@ -432,10 +698,16 @@ fn summary(inserted: usize, errors: &[String]) -> String {
     msg
 }
 
+fn is_live(s: &State) -> bool {
+    s.active_doc()
+        .is_some_and(|d| d.mode == super::Mode::Live)
+}
+
 impl State {
     /// Root file-drop handler. Dropped images are saved beside the active document
     /// and linked; every other drop keeps the existing open-files behavior.
     pub(crate) fn drop_files(&mut self, files: &[PathBuf], tx: &mut Tx) {
+        let started = std::time::Instant::now();
         let (images, others): (Vec<PathBuf>, Vec<PathBuf>) =
             files.iter().cloned().partition(|p| is_image_path(p));
         if images.is_empty() {
@@ -449,9 +721,104 @@ impl State {
                     self.open(&others);
                     self.reveal_active_tab(tx);
                 }
+                asset_diag(self, AssetOp::Drop, "refused", "target", images.len(), 0, started);
                 self.status = reason;
             }
+            Target::Ready { id, dir } if is_live(self) => {
+                let before = count_assets(&dir);
+                let mut links = Vec::new();
+                let mut errors = Vec::new();
+                let mut planned_sources: Vec<PathBuf> = Vec::new();
+                for image in &images {
+                    match planned_dropped_image(&dir, image) {
+
+                        Ok(relative) => links.push(Link {
+                            markdown: image_markdown(
+                                &markdown_alt(&default_image_alt(image)),
+                                &relative,
+                            ),
+                            alt: default_image_alt(image),
+                            relative,
+                        }),
+                        Err(e) => errors.push(e),
+                    }
+                    if links.len() > planned_sources.len() {
+                        planned_sources.push(image.clone());
+                    }
+                }
+                if links.is_empty() {
+                    asset_diag(self, AssetOp::Drop, "failed", "unreadable", images.len(), 0, started);
+                    self.status = summary(0, &errors);
+                    return;
+                }
+                // Certify the Live Edit insertion point before writing anything.
+                let plan = match plan_live_insertion(self, &links) {
+                    Ok(plan) => plan,
+                    Err(refusal) => {
+                        if !others.is_empty() {
+                            self.open(&others);
+                            self.reveal_active_tab(tx);
+                        }
+                        asset_diag(self, AssetOp::Drop, "refused", refusal.code, images.len(), 0, started);
+                        self.status = refusal.message;
+                        return;
+                    }
+                };
+                let mut stored = Vec::new();
+                for image in planned_sources.iter() {
+                    match store_dropped_image(&dir, image) {
+                        Ok(relative) => stored.push(Link {
+                            markdown: image_markdown(
+                                &markdown_alt(&default_image_alt(image)),
+                                &relative,
+                            ),
+                            alt: default_image_alt(image),
+                            relative,
+                        }),
+                        Err(e) => errors.push(e),
+                    }
+                }
+                let written = count_assets(&dir).saturating_sub(before);
+                let plan = if stored
+                    .iter()
+                    .map(|l| &l.relative)
+                    .eq(links.iter().map(|l| &l.relative))
+                {
+                    Ok(plan)
+                } else if stored.is_empty() {
+                    Err(live_refusal("store_failed", ""))
+                } else {
+                    // The stored name differs from the planned one (rare race):
+                    // certify the actual spelling before editing.
+                    plan_live_insertion(self, &stored)
+                };
+                let inserted = match plan {
+                    Ok(plan) if !stored.is_empty() => {
+                        if apply_live_plan(self, id, plan, tx) {
+                            stored.len()
+                        } else {
+                            0
+                        }
+                    }
+                    _ => 0,
+                };
+                if !others.is_empty() {
+                    self.open(&others);
+                    self.reveal_active_tab(tx);
+                }
+                asset_diag(
+                    self,
+                    AssetOp::Drop,
+                    if inserted > 0 { "accepted" } else { "failed" },
+                    if inserted > 0 { "inserted" } else { "not_inserted" },
+                    images.len(),
+                    written,
+                    started,
+                );
+                self.status = summary(inserted, &errors);
+            }
             Target::Ready { id, dir } => {
+                let before = count_assets(&dir);
                 let mut links = Vec::new();
                 let mut errors = Vec::new();
                 for image in &images {
@@ -472,6 +839,16 @@ impl State {
                     self.open(&others);
                     self.reveal_active_tab(tx);
                 }
+                let written = count_assets(&dir).saturating_sub(before);
+                asset_diag(
+                    self,
+                    AssetOp::Drop,
+                    if inserted > 0 { "accepted" } else { "failed" },
+                    if inserted > 0 { "inserted" } else { "not_inserted" },
+                    images.len(),
+                    written,
+                    started,
+                );
                 self.status = summary(inserted, &errors);
             }
         }
@@ -494,15 +871,84 @@ impl State {
         if self.active_doc().is_none_or(|d| d.id != id) {
             return false;
         }
+        let started = std::time::Instant::now();
         match target(self) {
-            Target::Refused(reason) => self.status = reason,
+            Target::Refused(reason) => {
+                asset_diag(self, AssetOp::Paste, "refused", "target", 1, 0, started);
+                self.status = reason;
+            }
+            Target::Ready { id, dir } if is_live(self) => {
+                let before = count_assets(&dir);
+                let planned = match planned_pasted_png(&dir, image.png()) {
+                    Ok(relative) => relative,
+                    Err(e) => {
+                        asset_diag(self, AssetOp::Paste, "failed", "invalid_image", 1, 0, started);
+                        self.status = e;
+                        tx.focus("input", false);
+                        return true;
+                    }
+                };
+                let link = |relative: &str| Link {
+                    markdown: image_markdown("", relative),
+                    alt: String::new(),
+                    relative: relative.to_owned(),
+                };
+                let plan = match plan_live_insertion(self, &[link(&planned)]) {
+                    Ok(plan) => plan,
+                    Err(refusal) => {
+                        asset_diag(self, AssetOp::Paste, "refused", refusal.code, 1, 0, started);
+                        self.status = refusal.message;
+                        tx.focus("input", false);
+                        return true;
+                    }
+                };
+                match store_pasted_png(&dir, image.png()) {
+                    Ok(relative) => {
+                        let plan = if relative == planned {
+                            Ok(plan)
+                        } else {
+                            plan_live_insertion(self, &[link(&relative)])
+                        };
+                        let inserted = plan.is_ok_and(|plan| apply_live_plan(self, id, plan, tx));
+                        let written = count_assets(&dir).saturating_sub(before);
+                        asset_diag(
+                            self,
+                            AssetOp::Paste,
+                            if inserted { "accepted" } else { "failed" },
+                            if inserted { "inserted" } else { "not_inserted" },
+                            1,
+                            written,
+                            started,
+                        );
+                        self.status = summary(usize::from(inserted), &[]);
+                    }
+                    Err(e) => {
+                        asset_diag(self, AssetOp::Paste, "failed", "store_failed", 1, 0, started);
+                        self.status = e;
+                    }
+                }
+            }
             Target::Ready { id, dir } => {
+                let before = count_assets(&dir);
                 match store_pasted_png(&dir, image.png()) {
                     Ok(relative) => {
                         let inserted = insert_links(self, id, &[image_markdown("", &relative)], tx);
+                        let written = count_assets(&dir).saturating_sub(before);
+                        asset_diag(
+                            self,
+                            AssetOp::Paste,
+                            if inserted { "accepted" } else { "failed" },
+                            if inserted { "inserted" } else { "not_inserted" },
+                            1,
+                            written,
+                            started,
+                        );
                         self.status = summary(usize::from(inserted), &[]);
                     }
-                    Err(e) => self.status = e,
+                    Err(e) => {
+                        asset_diag(self, AssetOp::Paste, "failed", "store_failed", 1, 0, started);
+                        self.status = e;
+                    }
                 }
             }
         }
