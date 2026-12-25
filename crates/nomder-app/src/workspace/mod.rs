@@ -13,6 +13,7 @@ mod image_assets;
 mod file_watch;
 pub(crate) mod folder_tree;
 pub(crate) mod formatting;
+pub(crate) mod modal;
 #[cfg(feature = "table-structure-edit")]
 pub(crate) mod table_edit;
 mod pinned;
@@ -148,6 +149,7 @@ pub(crate) struct State {
     pub(crate) diagram_zoom: rune_kit::ZoomPan,
     pub(crate) diagram_size: [f32; 2],
     pub(crate) viewing_diagram: Option<String>,
+    pub(crate) modal: modal::ModalHost,
     pub(crate) preview_search: preview_search::PreviewSearch,
     pub(crate) last_check: Instant,
     pub(crate) file_watch: Option<file_watch::FileWatch>,
@@ -224,6 +226,7 @@ impl Default for State {
             diagram_zoom: rune_kit::ZoomPan::new(),
             diagram_size: [0., 0.],
             viewing_diagram: None,
+            modal: Default::default(),
             preview_search: Default::default(),
             last_check: Instant::now(),
             file_watch: None,
