@@ -23,13 +23,13 @@ pub(super) fn trigger(k: &Kit, spec: Spec, enabled: bool, id: u64, s: &State, ov
             if let Some(serial) = opened { s.close_table_grid_from_popover(serial, DismissReason::OutsideClick); }
         });
     if let (Some(serial), Some(picker)) = (opened, s.table_grid_picker()) {
-        popover = popover.child(grid(k, serial, picker.hover));
+        popover = popover.child(grid(k, serial, picker.hover, s.table_grid_limits()));
     }
     popover.build(k, overlays)
 }
 
-fn grid(k: &Kit, serial: u64, hover: Option<(usize, usize)>) -> El {
-    let (cols, rows) = table_grid::grid_size(hover);
+fn grid(k: &Kit, serial: u64, hover: Option<(usize, usize)>, limit: (usize, usize)) -> El {
+    let (cols, rows) = table_grid::grid_size(hover, limit);
     let accent = k.c.bg_accent;
     let idle_border = k.c.border_base;
     let idle_fill = k.c.layer_02;

@@ -144,7 +144,7 @@ impl Projection {
     )->Result<Option<CellChange>,Refusal>{
         self.require_current(raw)?;
         let source_before=self.cell_selection(raw,lens,local_before)?;
-        if lens.is_verbatim()||proposed.contains(['\r','\n','|'])
+        if lens.is_verbatim()||proposed.contains(['\r','\n'])
             ||!proposed.is_char_boundary(local_after.0)||!proposed.is_char_boundary(local_after.1){
             return Err(Refusal::Structural)
         }
@@ -171,12 +171,15 @@ impl Projection {
         if start>end||!before.is_char_boundary(start)||!before.is_char_boundary(end)
           ||!proposed.is_char_boundary(start)||!proposed.is_char_boundary(after)
           ||before.get(..start)!=proposed.get(..start)||before.get(end..)!=proposed.get(after..)
-          ||lens.map.hidden.iter().any(|h|start<h.at&&h.at<end){
+          ||lens.map.hidden.iter().any(|h|!h.escape&&start<h.at&&h.at<end){
             return Err(Refusal::Structural)
         }
         let(mut sa,mut sb)=self.cell_selection(raw,lens,(start,end))?;
         if sa>sb{return Err(Refusal::Structural)}
         let insert=proposed.get(start..after).ok_or(Refusal::Boundary)?.to_owned();
+        // A newly typed pipe is certified (escaped) by literal_cell_input.
+        // Pipes already present as escaped literal pipes stay in the proposal.
+        if insert.contains('|') { return Err(Refusal::Structural) }
         // Whitespace typed at the right edge of a concealed inline span exits it.
         if start==end && sa==sb {
             let exit=self.cell_inline_exit_insertion(lens,sa,&insert);

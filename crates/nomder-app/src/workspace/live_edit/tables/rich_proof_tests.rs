@@ -80,7 +80,7 @@ fn direct_format_add_remove_and_placeholder(){
 }
 #[test]
 fn unsupported_transforms_and_event_shapes_remain_source(){
-    for body in ["a\\|b","&amp;","&#x4e2d;","` x `","<https://example.com>","[text][ref]","![alt](x.png)","<em>x</em>","$x$"]{
+    for body in ["&amp;","&#x4e2d;","` x `","<https://example.com>","[text][ref]","![alt](x.png)","<em>x</em>","$x$"]{
         let mut raw=fixture(body);if body=="[text][ref]"{raw.push_str("\r\n[ref]: ./url.md\r\n")}
         let v=p(&raw);
         assert!(v.tables.is_empty(),"{body}: {:?}",v.table_diagnostics);

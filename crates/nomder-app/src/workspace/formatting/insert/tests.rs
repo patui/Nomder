@@ -202,3 +202,65 @@ fn table_button_opens_grid_picker_and_inserts_one_undoable_table() {
     rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().redo());
     assert!(rt.state.active_doc().unwrap().editor().text.contains("|---|---|---|---|---|---|"));
 }
+
+#[test]
+fn issue_166_live_edit_table_grid_picker_respects_native_limits() {
+    use crate::workspace::formatting::table_grid::grid_size;
+    let fixture = Fixture::new();
+    // Live Edit: the picker stops at the native 16-column limit, and every
+    // offered size inserts a table that renders natively.
+    let path = fixture.file("live-grid.md", "Before\n\n");
+    let mut rt = crate::app::build().with_state(State::default())
+        .headless_runtime((1440., 900.), rune::Env::new(false, 1.0));
+    rt.update(|s, _| s.open(&[path.clone()])); rt.frame(0.);
+    rt.click("mode-live"); settle(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(8));
+    rt.click("format-table"); settle(&mut rt);
+    assert!(rt.state.table_grid_picker().is_some());
+    assert_eq!(rt.state.table_grid_limits(), (16, 20));
+    let serial = rt.state.table_grid_picker().unwrap().serial;
+    rt.update(|s, tx| s.hover_table_grid(serial, Some((20, 2)))); settle(&mut rt);
+    assert_eq!(rt.state.table_grid_picker().unwrap().hover, None, "columns past the native limit are not offered");
+    rt.update(|s, tx| s.hover_table_grid(serial, Some((16, 2)))); settle(&mut rt);
+    assert_eq!(rt.state.table_grid_picker().unwrap().hover, Some((16, 2)));
+    assert_eq!(grid_size(Some((16, 2)), rt.state.table_grid_limits()), (16, 10));
+    assert!(rt.find("table-grid-cell-16-2").is_some());
+    assert!(rt.find("table-grid-cell-17-2").is_none(), "no 17th column in Live Edit");
+    // A direct confirmation beyond the native limit is refused without editing.
+    rt.update(|s, tx| s.confirm_table_grid(serial, 17, 2, tx)); settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "Before\n\n");
+    rt.click("format-table"); settle(&mut rt);
+    let serial = rt.state.table_grid_picker().unwrap().serial;
+    for (cols, rows) in [(16, 2), (16, 20), (1, 20), (3, 3)] {
+        let path = fixture.file(&format!("live-grid-{cols}-{rows}.md"), "Before\n\n");
+        rt.update(|s, _| s.open(&[path.clone()])); settle(&mut rt);
+        rt.click("mode-live"); settle(&mut rt);
+        rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(8));
+        rt.click("format-table"); settle(&mut rt);
+        let serial = rt.state.table_grid_picker().unwrap().serial;
+        rt.update(|s, tx| s.confirm_table_grid(serial, cols, rows, tx)); settle(&mut rt);
+        let d = rt.state.active_doc().unwrap();
+        let pipes = d.editor().text.lines().next_back().unwrap_or("").matches('|').count();
+        assert!(d.editor().text.contains('|'), "{cols}x{rows} inserted: {:?}", d.editor().text);
+        let live = d.live.as_ref().unwrap();
+        assert_eq!(live.view.tables.len(), 1, "{cols}x{rows} must render natively: {:?} pipes={pipes}", live.view.table_diagnostics);
+        assert_eq!(live.view.tables[0].raw.alignment.len(), cols);
+    }
+    let _ = serial;
+
+    // Source and Split keep the larger 20-column picker range.
+    for mode in ["mode-editor", "mode-split"] {
+        let path = fixture.file(&format!("wide-{mode}.md"), "Before\n\n");
+        rt.update(|s, _| s.open(&[path.clone()])); settle(&mut rt);
+        if rt.find(mode).is_some() { rt.click(mode); settle(&mut rt); }
+        rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(8));
+        rt.click("format-table"); settle(&mut rt);
+        assert_eq!(rt.state.table_grid_limits(), (20, 20), "{mode}");
+        let serial = rt.state.table_grid_picker().unwrap().serial;
+        rt.update(|s, tx| s.confirm_table_grid(serial, 20, 2, tx)); settle(&mut rt);
+        let text = rt.state.active_doc().unwrap().editor().text.clone();
+        assert_eq!(text.lines().filter(|l| l.starts_with('|')).next().unwrap().matches('|').count(), 21, "{mode}: {text:?}");
+        rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, "Before\n\n");
+    }
+}
