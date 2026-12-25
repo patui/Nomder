@@ -1,0 +1,343 @@
+diff --git a/crates/rune-host/src/platform/win32/frame.rs b/crates/rune-host/src/platform/win32/frame.rs
+index 69ce5644..3682aee1 100644
+--- a/crates/rune-host/src/platform/win32/frame.rs
++++ b/crates/rune-host/src/platform/win32/frame.rs
+@@ -28,6 +28,7 @@
+ #![allow(unsafe_code)]
+ 
+ use std::cell::{Cell, RefCell};
++use std::time::{Duration, Instant};
+ use std::rc::Rc;
+ 
+ use rune_win32::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+@@ -74,11 +75,108 @@ use procedure::handle_message;
+ /// native slop never maximizes or restores the window.
+ #[doc(hidden)] pub struct CaptionDoubleClickGuard {
+     #[doc(hidden)] pub last_allows: Cell<bool>,
++    /// Debounce state machine for `HTCAPTION` `WM_NCLBUTTONDBLCLK` maximize/restore toggles.
++    #[doc(hidden)] pub toggle: Cell<CaptionToggleGuard>,
++    /// When the last allowed caption double-click toggle completed (diagnostics only).
++    #[doc(hidden)] pub last_toggle_end: Cell<Option<Instant>>,
++}
++
++/// Cooldown after a caption double-click maximize/restore during which another
++/// `HTCAPTION` `WM_NCLBUTTONDBLCLK` is dropped, so rapid clicks or mouse switch bounce
++/// cannot maximize and immediately restore the window. Matches the intent of the
++/// macOS/Linux `TitlebarPress` `Toggling` / `Settled { until }` guard.
++#[doc(hidden)] pub const CAPTION_DOUBLE_CLICK_COOLDOWN: Duration = Duration::from_millis(300);
++
++/// Pure debounce state machine guarding native caption double-click zoom on Windows.
++///
++/// `Idle` -> (allowed double-click) `Toggling` -> (native toggle finished)
++/// `Settled { until }` -> (after `until`) treated as `Idle` again.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++#[doc(hidden)] pub enum CaptionToggleGuard {
++    /// No toggle in flight and no cooldown pending.
++    #[default]
++    Idle,
++    /// A native caption double-click maximize/restore is being dispatched.
++    Toggling,
++    /// The last toggle finished; double-clicks strictly before `until` are dropped.
++    Settled { until: Instant },
++}
++
++/// Why a caption double-click was dropped by [`CaptionToggleGuard`].
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[doc(hidden)] pub enum CaptionToggleSuppression {
++    /// Another toggle is still being dispatched (re-entrant or nested message).
++    Toggling,
++    /// Inside the cooldown after the previous toggle finished.
++    Cooldown,
++}
++
++impl CaptionToggleSuppression {
++    #[doc(hidden)] pub fn reason(self) -> &'static str {
++        match self {
++            CaptionToggleSuppression::Toggling => "toggling",
++            CaptionToggleSuppression::Cooldown => "cooldown",
++        }
++    }
++}
++
++impl CaptionToggleGuard {
++    /// Pure transition for an incoming `HTCAPTION` double-click at `now`: returns the next
++    /// state and, when the double-click must be dropped, why.
++    #[doc(hidden)] pub fn admit(self, now: Instant) -> (Self, Option<CaptionToggleSuppression>) {
++        match self {
++            CaptionToggleGuard::Toggling => (self, Some(CaptionToggleSuppression::Toggling)),
++            CaptionToggleGuard::Settled { until } if now < until => {
++                (self, Some(CaptionToggleSuppression::Cooldown))
++            }
++            CaptionToggleGuard::Idle | CaptionToggleGuard::Settled { .. } => (CaptionToggleGuard::Toggling, None),
++        }
++    }
++
++    /// Pure transition when an allowed native toggle finished at `now`.
++    #[doc(hidden)] pub fn finish(self, now: Instant, cooldown: Duration) -> Self {
++        let until = now.checked_add(cooldown).unwrap_or(now);
++        match self {
++            // A nested toggle may already have settled later; never shorten the cooldown.
++            CaptionToggleGuard::Settled { until: prev } => CaptionToggleGuard::Settled { until: until.max(prev) },
++            CaptionToggleGuard::Idle | CaptionToggleGuard::Toggling => CaptionToggleGuard::Settled { until },
++        }
++    }
+ }
+ 
+ impl CaptionDoubleClickGuard {
+     #[doc(hidden)] pub fn new() -> Self {
+-        Self { last_allows: Cell::new(true) }
++        Self {
++            last_allows: Cell::new(true),
++            toggle: Cell::new(CaptionToggleGuard::Idle),
++            last_toggle_end: Cell::new(None),
++        }
++    }
++
++    /// Admits or drops an `HTCAPTION` double-click that `DragOnly` suppression already let
++    /// through. On admit the guard enters `Toggling`; the caller must pair it with
++    /// [`Self::finish_toggle`] once the native toggle returns.
++    #[doc(hidden)] pub fn admit_toggle(&self, now: Instant) -> Result<(), (CaptionToggleSuppression, Option<u64>)> {
++        let (next, suppressed) = self.toggle.get().admit(now);
++        self.toggle.set(next);
++        match suppressed {
++            None => Ok(()),
++            Some(reason) => {
++                let elapsed = self.last_toggle_end.get().map(|end| now.saturating_duration_since(end).as_millis() as u64);
++                Err((reason, elapsed))
++            }
++        }
++    }
++
++    /// Records that the admitted native toggle finished at `now`; starts the cooldown.
++    #[doc(hidden)] pub fn finish_toggle(&self, now: Instant) {
++        self.toggle.set(self.toggle.get().finish(now, CAPTION_DOUBLE_CLICK_COOLDOWN));
++        self.last_toggle_end.set(Some(now));
++    }
++
++    /// Focus loss or window destruction: back to `Idle` so the guard can never wedge.
++    #[doc(hidden)] pub fn reset_toggle(&self) {
++        self.toggle.set(CaptionToggleGuard::Idle);
+     }
+ 
+     #[doc(hidden)] pub fn note_nc_down(&self, wparam: WPARAM, dpi: u32, point: POINT, drag_hits: &[DragHit]) {
+@@ -231,6 +329,7 @@ impl Win32ChromeHook for CustomFrameHook {
+     }
+ 
+     fn on_ncdestroy(&self, hwnd: isize) {
++        self.0.caption_dblclk.reset_toggle();
+         FRAMED.with(|f| f.borrow_mut().retain(|&h| h != hwnd as usize));
+     }
+ }
+@@ -281,9 +380,15 @@ impl Win32ChromeHook for DragRegionsHook {
+                 {
+                     return 0;
+                 }
++                WM_NCLBUTTONDBLCLK if wparam == HTCAPTION as WPARAM => {
++                    // `DragOnly` suppression above already ran and let this double-click through.
++                    return caption_double_click_toggle(&state.caption_dblclk, "drag_regions", next);
++                }
+                 WM_LBUTTONDOWN => {
+                     state.caption_dblclk.note_client_down();
+                 }
++                WM_KILLFOCUS => state.caption_dblclk.reset_toggle(),
++                WM_ACTIVATE if wparam & 0xFFFF == WA_INACTIVE as WPARAM => state.caption_dblclk.reset_toggle(),
+                 // Borderless windows do not open a blocking system menu from `DefWindowProc`.
+                 WM_NCRBUTTONUP if wparam == HTCAPTION as WPARAM => return 0,
+                 _ => {}
+@@ -291,6 +396,38 @@ impl Win32ChromeHook for DragRegionsHook {
+         }
+         next.call()
+     }
++
++    fn on_ncdestroy(&self, _hwnd: isize) {
++        self.0.caption_dblclk.reset_toggle();
++    }
++}
++
++/// Runs an admitted `HTCAPTION` `WM_NCLBUTTONDBLCLK` through the debounce state machine:
++/// drops it (returning 0 without `DefWindowProcW`) while a toggle is in flight or within
++/// [`CAPTION_DOUBLE_CLICK_COOLDOWN`] after the previous one, otherwise brackets the native
++/// maximize/restore with `Toggling` and `Settled { until: now + 300 ms }`.
++#[doc(hidden)] pub fn caption_double_click_toggle(
++    guard: &CaptionDoubleClickGuard,
++    source: &'static str,
++    next: &mut Win32Next<'_>,
++) -> LRESULT {
++    if let Err((reason, elapsed)) = guard.admit_toggle(Instant::now()) {
++        eprintln!(
++            "rune: {{"event":"titlebar_dblclick_suppressed","source":"{source}","reason":"{}","elapsed_ms":{}}}",
++            reason.reason(),
++            elapsed.map_or_else(|| "null".to_owned(), |ms| ms.to_string()),
++        );
++        return 0;
++    }
++    // Finish even if the native toggle unwinds, so the guard cannot stay in `Toggling`.
++    struct Finish<'a>(&'a CaptionDoubleClickGuard);
++    impl Drop for Finish<'_> {
++        fn drop(&mut self) {
++            self.0.finish_toggle(Instant::now());
++        }
++    }
++    let _finish = Finish(guard);
++    next.call()
+ }
+ 
+ /// Sizes `window`'s client area to `size` points, as `request_inner_size` would for a window
+diff --git a/crates/rune-host/src/platform/win32/frame/procedure.rs b/crates/rune-host/src/platform/win32/frame/procedure.rs
+index 11e4103a..31bfecab 100644
+--- a/crates/rune-host/src/platform/win32/frame/procedure.rs
++++ b/crates/rune-host/src/platform/win32/frame/procedure.rs
+@@ -122,9 +122,18 @@ const MK_LBUTTON: WPARAM = 0x0001;
+             {
+                 return 0;
+             }
++            // Debounce native caption double-click maximize/restore: a second
++            // `HTCAPTION` `WM_NCLBUTTONDBLCLK` while the previous toggle is in flight or within
++            // 300 ms after it is dropped, so rapid clicks or mouse bounce cannot maximize and
++            // immediately restore. `DragOnly` suppression above keeps priority.
++            WM_NCLBUTTONDBLCLK if wparam == HTCAPTION as WPARAM => {
++                return super::caption_double_click_toggle(&state.caption_dblclk, "custom_frame", next);
++            }
+             WM_LBUTTONDOWN => {
+                 state.caption_dblclk.note_client_down();
+             }
++            WM_KILLFOCUS => state.caption_dblclk.reset_toggle(),
++            WM_ACTIVATE if wparam & 0xFFFF == WA_INACTIVE as WPARAM => state.caption_dblclk.reset_toggle(),
+             WM_LBUTTONUP if let CaptionState::Pressed { button, .. } = state.caption.get() => {
+                 state.release(hwnd, button, caption_hit(state, hwnd, client_point(lparam)) == Some(button));
+                 return 0;
+diff --git a/crates/rune/src/platform/win32/frame_tests.rs b/crates/rune/src/platform/win32/frame_tests.rs
+index db668b77..0018a626 100644
+--- a/crates/rune/src/platform/win32/frame_tests.rs
++++ b/crates/rune/src/platform/win32/frame_tests.rs
+@@ -831,3 +831,130 @@ mod live_hwnd_tests {
+         );
+     }
+ }
++
++// Windows caption double-click debounce state machine (`Idle` -> `Toggling` -> `Settled`).
++mod caption_toggle_debounce {
++    use super::*;
++    use std::time::{Duration, Instant};
++
++    const COOLDOWN: Duration = Duration::from_millis(300);
++
++    fn ms(base: Instant, ms: u64) -> Instant {
++        base + Duration::from_millis(ms)
++    }
++
++    /// One `HTCAPTION` double-click that `DragOnly` suppression let through: returns whether the
++    /// native maximize/restore is allowed. An allowed toggle "finishes" at the same instant.
++    fn double_click(guard: &CaptionDoubleClickGuard, now: Instant) -> bool {
++        match guard.admit_toggle(now) {
++            Ok(()) => {
++                guard.finish_toggle(now);
++                true
++            }
++            Err(_) => false,
++        }
++    }
++
++    #[test]
++    fn normal_double_click_toggles_and_settles_for_300ms() {
++        assert_eq!(CAPTION_DOUBLE_CLICK_COOLDOWN, COOLDOWN);
++        let t0 = Instant::now();
++        let guard = CaptionDoubleClickGuard::new();
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Idle);
++        assert_eq!(CaptionToggleGuard::Idle.admit(t0), (CaptionToggleGuard::Toggling, None));
++        assert!(guard.admit_toggle(t0).is_ok(), "first double-click is allowed");
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Toggling);
++        guard.finish_toggle(ms(t0, 5));
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Settled { until: ms(t0, 305) });
++    }
++
++    #[test]
++    fn rapid_second_double_click_within_300ms_is_suppressed() {
++        let t0 = Instant::now();
++        let guard = CaptionDoubleClickGuard::new();
++        assert!(double_click(&guard, t0));
++        for at in [1, 50, 150, 299] {
++            assert_eq!(
++                guard.admit_toggle(ms(t0, at)),
++                Err((CaptionToggleSuppression::Cooldown, Some(at))),
++                "double-click {at} ms after the toggle must be dropped",
++            );
++        }
++        // A suppressed double-click neither restarts nor extends the cooldown.
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Settled { until: ms(t0, 300) });
++        assert!(!double_click(&guard, ms(t0, 299)));
++    }
++
++    #[test]
++    fn double_click_while_toggle_in_flight_is_suppressed() {
++        let t0 = Instant::now();
++        let guard = CaptionDoubleClickGuard::new();
++        assert!(guard.admit_toggle(t0).is_ok());
++        assert_eq!(guard.admit_toggle(ms(t0, 1)), Err((CaptionToggleSuppression::Toggling, None)));
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Toggling);
++        guard.finish_toggle(ms(t0, 20));
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Settled { until: ms(t0, 320) });
++    }
++
++    #[test]
++    fn double_click_after_300ms_is_allowed_again() {
++        let t0 = Instant::now();
++        let guard = CaptionDoubleClickGuard::new();
++        assert!(double_click(&guard, t0));
++        assert!(!double_click(&guard, ms(t0, 299)));
++        // `now == until` is no longer inside the cooldown.
++        assert!(double_click(&guard, ms(t0, 300)), "double-click exactly at 300 ms toggles again");
++        assert!(!double_click(&guard, ms(t0, 450)));
++        assert!(double_click(&guard, ms(t0, 600)));
++        assert!(double_click(&guard, ms(t0, 5_000)), "long idle behaves like Idle");
++    }
++
++    #[test]
++    fn focus_loss_or_destroy_resets_to_idle() {
++        let t0 = Instant::now();
++        let guard = CaptionDoubleClickGuard::new();
++        assert!(double_click(&guard, t0));
++        assert!(!double_click(&guard, ms(t0, 100)));
++        guard.reset_toggle(); // WM_KILLFOCUS / WM_ACTIVATE(WA_INACTIVE) / WM_NCDESTROY
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Idle);
++        assert!(double_click(&guard, ms(t0, 120)), "after reset the next double-click toggles");
++
++        // A guard stuck in `Toggling` is released by the reset too.
++        let stuck = CaptionDoubleClickGuard::new();
++        assert!(stuck.admit_toggle(t0).is_ok());
++        stuck.reset_toggle();
++        assert_eq!(stuck.toggle.get(), CaptionToggleGuard::Idle);
++        assert!(stuck.admit_toggle(ms(t0, 1)).is_ok());
++    }
++
++    #[test]
++    fn drag_only_suppression_is_unchanged_and_takes_priority() {
++        let hits = [
++            DragHit { rect: [0.0, 0.0, 300.0, 36.0], drag: true, double_click: false },
++            DragHit { rect: [300.0, 0.0, 800.0, 36.0], drag: true, double_click: true },
++        ];
++        let only_pt = POINT { x: 150, y: 18 };
++        let drag_pt = POINT { x: 450, y: 18 };
++        let t0 = Instant::now();
++
++        // Existing DragOnly semantics, untouched by the debounce state.
++        let guard = CaptionDoubleClickGuard::new();
++        guard.note_nc_down(HTCAPTION as WPARAM, 96, only_pt, &hits);
++        assert!(guard.should_suppress_dblclk(HTCAPTION as WPARAM, 96, only_pt, &hits));
++        assert_eq!(guard.toggle.get(), CaptionToggleGuard::Idle, "DragOnly suppression never starts a cooldown");
++        guard.note_nc_down(HTCAPTION as WPARAM, 96, only_pt, &hits);
++        assert!(guard.should_suppress_dblclk(HTCAPTION as WPARAM, 96, drag_pt, &hits), "cross-region DragOnly -> Drag still suppressed");
++        guard.note_nc_down(HTCAPTION as WPARAM, 96, drag_pt, &hits);
++        assert!(!guard.should_suppress_dblclk(HTCAPTION as WPARAM, 96, drag_pt, &hits), "window_drag double-click still reaches the debounce");
++
++        // Debounce cooldown does not change what DragOnly reports.
++        assert!(double_click(&guard, t0));
++        guard.note_nc_down(HTCAPTION as WPARAM, 96, drag_pt, &hits);
++        assert!(!guard.should_suppress_dblclk(HTCAPTION as WPARAM, 96, drag_pt, &hits));
++        assert!(!double_click(&guard, ms(t0, 100)), "but the debounce drops the rapid repeat");
++        guard.note_nc_down(HTCAPTION as WPARAM, 96, only_pt, &hits);
++        assert!(guard.should_suppress_dblclk(HTCAPTION as WPARAM, 96, only_pt, &hits));
++        // Non-caption double-clicks are never DragOnly-suppressed.
++        assert!(!guard.should_suppress_dblclk(HTTOP as WPARAM, 96, POINT { x: 299, y: 2 }, &hits));
++    }
++}

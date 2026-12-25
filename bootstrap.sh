@@ -177,6 +177,17 @@ for ((i=0; i<table_count; i++)); do
     [[ "$blob" == "$before" ]] || refuse "modified table source $path"
   fi
 done
+# Windows titlebar double-click guard: a follow-up patch over files the released lock
+# never touched. An existing checkout already carrying the table overlay still receives it.
+titlebar_guard_pending=""
+if [[ "$table_present" -eq "$table_count" && -n "$pending" ]] &&
+   [[ -z "$(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u | grep -Fxv -- rune-win32-titlebar-dblclick-guard.patch)" ]]; then
+  if printf '%s\n' "$ready" | grep -Fxq -- rune-win32-titlebar-dblclick-guard.patch; then
+    refuse 'only part of rune-win32-titlebar-dblclick-guard.patch is applied'
+  fi
+  titlebar_guard_pending=1
+  pending=""
+fi
 if [[ "$table_present" -eq "$table_count" && -n "$pending$upgrade$table_upgrade$static_window_upgrade" ]]; then
   refuse 'table overlay with incomplete prerequisite patches'
 fi
@@ -214,6 +225,10 @@ fi
 if [[ "$(rune hash-object --path=crates/rune-kit-core/src/markdown/table.rs crates/rune-kit-core/src/markdown/table.rs)" == 781e0a963ca0814325551e2ede377feadad1eae1 ]]; then
   rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-empty-table-cells.patch"
   rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-empty-table-cells.patch"
+fi
+if [[ -n "$titlebar_guard_pending" ]]; then
+  rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-win32-titlebar-dblclick-guard.patch"
+  rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-win32-titlebar-dblclick-guard.patch"
 fi
 # Check the prerequisite before applying the overlay, then check the complete
 # final lock (including exact untracked content and the complete status set).
