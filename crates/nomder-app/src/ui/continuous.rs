@@ -111,9 +111,9 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
         .label("Continuous Markdown preview")
         .w_full()
         .min_w(0.)
-        .px(27.)
-        .pt(26.)
-        .pb(32.)
+        .px(super::preview::content_padding(false))
+        .pt(16.)
+        .pb(24.)
         .growth(GrowthSpec::default())
         .virtual_rows(
             units.len(),
