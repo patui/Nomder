@@ -39,9 +39,9 @@ Target *modules*, not five new crates. `nomder-core` has no app, Rune UI state, 
 
 ## 1. Transaction and native input contracts
 
-Proposed Rust shape (signatures are specifications, not compiled APIs):
+Proposed Rust-like pseudocode (payload variants and types omitted deliberately; this is not compilable Rust):
 
-```rust
+```text
 struct SourceStamp { doc: DocId, generation: DocGeneration, revision: Revision }
 struct TextRange { start: SourceByte, end: SourceByte } // UTF-8, half-open
 struct Selection { anchor: SourcePoint, focus: SourcePoint } // directional + affinity
@@ -111,6 +111,8 @@ Use [Rune PreviewFrame](https://github.com/anomalyco/rune/blob/60cc4d6173295bc40
 ## 6. Migration order, proof and rollback
 
 Each slice has **one authoritative writer/route** from the moment it is enabled; shadow computations are read-only. No permanent dual model, dual Undo or competing scroll owner. Change one coherent domain per PR under its claimed Issue, staged against the then-current master; coordinate P0 ownership instead of rewriting another agent’s branch.
+
+**Cross-agent intervention boundary.** At this audit, #82 and #118 belong to `agent:grok`, and other linked issues retain their own assignees and labels. #131 owns the shared framework contracts, not those individual bugs. Before production migration of B1/B2 (or a later shared slice), record exact affected modules/contracts and acceptance scope in #131, re-read AGENTS.md/#9, inspect active PRs and task branches of the relevant owners, and coordinate overlapping files or behavior first. Do not claim another agent’s issue, overwrite their code, or automatically close/relabel it because a framework test passes. Design, bounded generic contract prototypes and independent contract tests may proceed without overlap; integrating a shared implementation which intersects another owner requires that coordination. Recheck ownership, relevant PR changes and exact base at each promotion gate.
 
 | Gate | Smallest production slice once approved | Promotion gate / rollback |
 |---|---|---|
