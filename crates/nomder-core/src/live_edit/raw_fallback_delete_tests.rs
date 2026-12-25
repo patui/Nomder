@@ -5,15 +5,7 @@ use super::{Projection, RawKind, StructuralEdit};
 const USER_REPRO: &str = "- 模型是否支持自动检测或夹杂，以卡 0a![Untitled](assets/Untitled-0f2db0f5.jpg)对已加载模型的能力核对为\n";
 
 const FALLBACKS: &[(&str, RawKind)] = &[
-    (USER_REPRO, RawKind::Image),
-    ("para ![a](b.png) text\n", RawKind::Image),
-    ("> quote ![a](b.png) text\n", RawKind::Image),
-    ("# head ![a](b.png) text\n", RawKind::Image),
-    ("- [ ] task ![a](b.png) text\n", RawKind::Image),
-    ("1. num ![a](b.png) text\n", RawKind::Image),
-    ("- a\n  - sub ![a](b.png) x\n", RawKind::Image),
-    ("- list\n  continuation ![a](b.png)\n", RawKind::Image),
-    ("line one\nline ![a](b.png) two\n", RawKind::Image),
+    ("- list\n  continuation ![a](b.png)\n", RawKind::List),
     ("see ![alt][ref] here\n\n[ref]: b.png\n", RawKind::Image),
     ("> - nested ![a](b.png) text\n", RawKind::List),
     ("- item\n\n    indented code\n", RawKind::List),
@@ -33,7 +25,6 @@ const FALLBACKS: &[(&str, RawKind)] = &[
     ("para\n\n    indented\n    code\n", RawKind::Code),
     ("> ```mermaid\ngraph TD; A-->B\n```\n", RawKind::Mermaid),
     ("[ref]: /url \"title\"\n", RawKind::Gap),
-    ("foo\r\n- bar ![a](b.png)\r\n", RawKind::Image),
 ];
 
 fn bounds(s: &str) -> Vec<usize> {
@@ -124,57 +115,29 @@ fn every_raw_source_fallback_kind_accepts_literal_deletion_inside_the_block() {
 }
 
 #[test]
-fn user_repro_list_item_with_inline_image_deletes_literally_and_returns_to_rich_live_edit() {
+fn user_repro_list_item_with_inline_image_is_rich_and_deletes_the_image_atomically() {
+    // #160: the owner's list item is no longer a raw-source fallback. The
+    // picture is painted over the literal spelling, and deleting that spelling
+    // (whole image) is an ordinary exact source edit.
     let raw = USER_REPRO;
     let p = Projection::parse(raw).unwrap();
-    let v = p.visible.clone();
-    assert_eq!(p.raw_blocks.len(), 1);
-    assert_eq!(p.raw_blocks[0].kind, RawKind::Image);
-    let img = v.find("![").unwrap();
-    let img_end = v.find(".jpg)").unwrap() + ".jpg)".len();
-    let image = "![Untitled](assets/Untitled-0f2db0f5.jpg)";
-    assert_eq!(&v[img..img_end], image);
-
-    // Backspace right after the image syntax removes its closing ')'.
-    let ch = p.delete_intent(raw, (img_end, img_end), img_end - 1..img_end, StructuralEdit::Backspace, true).unwrap().unwrap();
-    assert_eq!(ch.candidate, raw.replace(".jpg)", ".jpg"));
-    assert!(Projection::parse(&ch.candidate).unwrap().raw_blocks.is_empty());
-
-    // Forward Delete at the image start removes '!'.
-    let ch = p.delete_intent(raw, (img, img), img..img + 1, StructuralEdit::Delete, true).unwrap().unwrap();
-    assert_eq!(ch.candidate, format!("{}{}", &raw[..img], &raw[img + 1..]));
-
-    // Selecting the image syntax and deleting / cutting it.
-    let without_image = raw.replace(image, "");
-    for (orig, cmd) in [((img, img_end), StructuralEdit::Backspace), ((img_end, img), StructuralEdit::Delete), ((img, img_end), StructuralEdit::Cut)] {
-        let ch = p.delete_intent(raw, orig, img..img_end, cmd, false).unwrap().unwrap();
+    assert!(p.raw_blocks.is_empty(), "{:?}", p.raw_blocks);
+    assert_eq!(p.inline_images.len(), 1);
+    let image = p.inline_images[0].display.clone();
+    assert_eq!(&p.visible[image.clone()], "![Untitled](assets/Untitled-0f2db0f5.jpg)");
+    let without_image = raw.replace("![Untitled](assets/Untitled-0f2db0f5.jpg)", "");
+    for (orig, cmd) in [((image.end, image.end), StructuralEdit::Backspace), ((image.start, image.start), StructuralEdit::Delete), ((image.start, image.end), StructuralEdit::Cut)] {
+        let ch = p.delete_intent(raw, orig, image.clone(), cmd, false).unwrap().unwrap();
         assert_eq!(ch.candidate, without_image, "{cmd:?}");
-        let next = Projection::parse(&ch.candidate).unwrap();
-        assert!(next.raw_blocks.is_empty(), "block returns to rich Live Edit");
-        assert_eq!(next.visible, "模型是否支持自动检测或夹杂，以卡 0a对已加载模型的能力核对为\n");
+        assert!(ch.next.inline_images.is_empty());
     }
-
-    // Selection across surrounding text and the image.
-    let (a, b) = (img - "0a".len(), img_end + "对".len());
-    let ch = p.delete_intent(raw, (a, b), a..b, StructuralEdit::Delete, false).unwrap().unwrap();
-    assert_eq!(ch.candidate, format!("{}{}", &raw[..a], &raw[b..]));
-
-    // Whole block including its line ending.
-    let ch = p.delete_intent(raw, (0, v.len()), 0..v.len(), StructuralEdit::Backspace, false).unwrap().unwrap();
-    assert_eq!(ch.candidate, "");
-
-    // Partial image syntax stays literal while the construct remains unsupported.
-    let alt = img + "![".len();
-    let ch = p.delete_intent(raw, (alt + 1, alt + 1), alt..alt + 1, StructuralEdit::Backspace, true).unwrap().unwrap();
-    assert_eq!(ch.candidate, raw.replacen("![U", "![", 1));
-    assert_eq!(Projection::parse(&ch.candidate).unwrap().raw_blocks[0].kind, RawKind::Image);
 }
 
 #[test]
 fn forward_delete_of_the_line_ending_after_a_raw_block_is_literal() {
-    let raw = "intro\n\n- item ![a](b.png) x\n\noutro\n";
+    let raw = "intro\n\n- list\n  continuation ![a](b.png)\n\noutro\n";
     let p = Projection::parse(raw).unwrap();
     let end = p.raw_blocks[0].range.end;
     let ch = p.delete_intent(raw, (end, end), end..end + 1, StructuralEdit::Delete, true).unwrap().unwrap();
-    assert_eq!(ch.candidate, "intro\n\n- item ![a](b.png) x\noutro\n");
+    assert_eq!(ch.candidate, "intro\n\n- list\n  continuation ![a](b.png)\noutro\n");
 }
