@@ -190,6 +190,12 @@ pub(super) fn certified(
                 pair(&mut p, r, n, Style::Code);
                 Some(Style::Code)
             }
+            // Inline images stay literal source text in the rich view; the app
+            // paints the decoded picture over that exact spelling (pill image).
+            Event::Start(Tag::Image {
+                link_type: LinkType::Inline,
+                ..
+            }) if raw.starts_with("![") => None,
             Event::Start(Tag::Link {
                 link_type: LinkType::Inline,
                 ..

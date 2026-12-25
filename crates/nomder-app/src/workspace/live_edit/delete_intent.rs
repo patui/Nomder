@@ -45,14 +45,26 @@ pub(super) fn key_command(ev:&KeyEvent,platform:KeyPlatform)->Option<StructuralE
 }
 pub(super) fn native_request(field:&TextEdit,ev:&KeyEvent,platform:KeyPlatform)->Result<DeleteRequest,Refusal>{
     let command=key_command(ev,platform).ok_or(Refusal::Structural)?;
-    if !field.is_plain()||field.is_secure()||field.is_rich()||field.has_display_transforms()
+    // Inline-image pills are presentation marks owned by Live Edit; they do not
+    // make the field rich. Any other mark keeps the existing refusal.
+    let pills_only=field.marks().iter().all(|m|matches!(&m.mark,rune::Mark::Pill(id) if id.starts_with("live-inline-image-")));
+    if (!field.is_plain()&&!pills_only)||field.is_secure()||field.is_rich()||field.has_display_transforms()
         ||field.has_extra_carets()||field.is_composing(){return Err(Refusal::Structural)}
     let prior=(field.anchor,field.focus);
     let mut probe=TextEdit::new(&field.text);
     probe.set_selection(prior.0,prior.1);
     if (probe.anchor,probe.focus)!=prior{return Err(Refusal::Boundary)}
     probe.key_in_on(ev,None,platform);
-    let range=exact_removed(&field.text,prior,&probe.text,(probe.anchor,probe.focus)).ok_or(Refusal::Structural)?;
+    let mut range=exact_removed(&field.text,prior,&probe.text,(probe.anchor,probe.focus)).ok_or(Refusal::Structural)?;
+    // An inline image is atomic: a deletion that touches its spelling removes
+    // the whole `![alt](destination)` token, like the pill the user sees.
+    for m in field.marks(){
+        if matches!(&m.mark,rune::Mark::Pill(id) if id.starts_with("live-inline-image-"))
+            && m.start<range.end.max(range.start+1) && range.start<m.end {
+            range.start=range.start.min(m.start);
+            range.end=range.end.max(m.end);
+        }
+    }
     let plain=!ev.mods.ctrl&&!ev.mods.cmd&&!ev.mods.alt&&!ev.mods.logo&&!ev.mods.shift;
     let gesture=match (command,plain){
         (StructuralEdit::Backspace,true)=>"backspace",

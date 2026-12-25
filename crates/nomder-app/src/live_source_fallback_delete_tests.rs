@@ -54,13 +54,16 @@ fn assert_ok(rt: &rune::Runtime<crate::workspace::State>, what: &str) {
 fn user_repro_backspace_and_delete_beside_the_inline_image_are_literal() {
     let img_end = USER_REPRO.find(IMAGE).unwrap() + IMAGE.len();
     let (_f, mut rt) = live(USER_REPRO);
-    assert!(raw_kinds(&rt) > 0, "repro is shown as raw Markdown source");
+    // #160: the repro is rich Live Edit and paints the inline image over its
+    // spelling. The painted image is atomic, so Backspace right after it
+    // removes the whole image reference.
+    assert_eq!(raw_kinds(&rt), 0, "repro renders as rich Live Edit");
+    assert_eq!(rt.state.active_doc().unwrap().live.as_ref().unwrap().view.inline_images.len(), 1);
     select_src(&mut rt, img_end, img_end);
     key(&mut rt, Key::Backspace);
     settle(&mut rt);
     assert_ok(&rt, "Backspace after image");
-    assert_eq!(src(&rt), USER_REPRO.replace(".jpg)", ".jpg"));
-    assert_eq!(raw_kinds(&rt), 0, "returns to rich Live Edit");
+    assert_eq!(src(&rt), USER_REPRO.replace(IMAGE, ""));
     undo(&mut rt);
     assert_eq!(src(&rt), USER_REPRO);
 
@@ -69,7 +72,7 @@ fn user_repro_backspace_and_delete_beside_the_inline_image_are_literal() {
     key(&mut rt, Key::Delete);
     settle(&mut rt);
     assert_ok(&rt, "Delete at image start");
-    assert_eq!(src(&rt), format!("{}{}", &USER_REPRO[..img], &USER_REPRO[img + 1..]));
+    assert_eq!(src(&rt), USER_REPRO.replace(IMAGE, ""));
     undo(&mut rt);
     assert_eq!(src(&rt), USER_REPRO);
 }
@@ -130,12 +133,7 @@ fn user_repro_repeated_backspace_from_the_end_empties_the_block_without_refusal(
 }
 
 const KINDS: &[&str] = &[
-    "para ![a](b.png) text\n",
-    "> quote ![a](b.png) text\n",
-    "# head ![a](b.png) text\n",
-    "- [ ] task ![a](b.png) text\n",
     "> - nested ![a](b.png) text\n",
-    "- a\n  - sub ![a](b.png) x\n",
     "text <b>html</b> end\n",
     "<div>\nblock\n</div>\n",
     "- item <span>x</span> y\n",

@@ -66,6 +66,8 @@ pub struct Projection {
     table_resolver: Option<TableResolver>,
     pub tables: Vec<TableObject>,
     pub images: Vec<ImageObject>,
+    /// Inline images painted over their literal spelling in rich blocks.
+    pub inline_images: Vec<InlineImage>,
     pub math_objects: Vec<MathObject>,
     pub diagram_objects: Vec<DiagramObject>,
     pub diagram_diagnostics: Vec<DiagramDiagnostic>,
@@ -221,7 +223,7 @@ mod diagram;
 pub use diagram::{DiagramDiagnostic, DiagramKind, DiagramObject, DiagramProjectionReason, MAX_DIAGRAM_BODY, MAX_DIAGRAM_OBJECTS, MAX_DIAGRAM_DIAGNOSTICS, diagram_draft_body};
 mod math;
 pub use math::{MathObject,MathKind,MathDiagnostic,MathProjectionReason,MAX_MATH_BODY,MAX_MATH_OBJECTS,MAX_MATH_DIAGNOSTICS,draft_body};
-pub use image::{ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
+pub use image::{InlineImage,ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
 mod inline_map;
 pub use boundary::{cell_literal::CellLiteral, CellChange, TableActionChange, LineBreak, LineBreakKind, LineEnding};
 pub use table::{

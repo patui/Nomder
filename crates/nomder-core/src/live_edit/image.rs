@@ -5,6 +5,7 @@ use std::ops::Range;
 
 pub const MAX_IMAGE_OBJECTS:usize=32;
 pub const MAX_IMAGE_DIAGNOSTICS:usize=64;
+pub const MAX_INLINE_IMAGES:usize=128;
 const MAX_ALT:usize=1024;
 const MAX_DEST:usize=2048;
 const MAX_TITLE:usize=1024;
@@ -142,6 +143,47 @@ pub(super) fn certified(src:&str,rows:&SourceLines,tokens:&[Token<'_>])->Result<
     if emitted!=alt||dest_url.as_ref()!=dest||title.as_ref()!=t{return Err(Why::Spelling)}
     Ok(ImageObject{source:range.clone(),root:root.clone(),hidden:row.clone(),alt_span,dest_span,angled:spell.angled,
         expected:src.get(row).ok_or(Why::Spelling)?.to_owned(),alt,destination:dest,title:t,anchor:0,display_row:0})
+}
+
+/// An inline image whose Markdown spelling stays literal visible text in a
+/// rich paragraph, list item or block quote. The app paints the decoded
+/// picture over `display`; source bytes are never rewritten by presentation.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct InlineImage {
+    /// Exact source spelling range of `![alt](destination)`.
+    pub source:Range<usize>,
+    /// Same spelling in Projection.visible coordinates.
+    pub display:Range<usize>,
+    pub alt:String,
+    pub destination:String,
+}
+
+/// Collect inline images that Preview lifts into pictures inside paragraphs,
+/// list items and block quotes. Headings and table cells show only alt text in
+/// Preview, raw-source blocks stay literal, and standalone block images keep
+/// their native widget, so none of those are reported here.
+pub(super) fn inline_images(src:&str,p:&Projection)->Vec<InlineImage>{
+    use pulldown_cmark::{LinkType,Parser};
+    let mut out=Vec::new();
+    for (event,range) in Parser::new_ext(src,crate::wysiwyg_projection::editing_options()).into_offset_iter(){
+        let Event::Start(Tag::Image{link_type:LinkType::Inline,dest_url,..})=event else{continue};
+        if out.len()>=MAX_INLINE_IMAGES{break}
+        let Some(raw)=src.get(range.clone()) else{continue};
+        if !raw.starts_with("![")||raw.contains(['\r','\n'])||dest_url.is_empty(){continue}
+        if p.images.iter().any(|i|i.source==range){continue}
+        let Some(root)=p.roots.iter().find(|r|r.source.start<=range.start&&range.end<=r.source.end) else{continue};
+        if !root.supported||!matches!(root.kind,super::RootKind::Paragraph|super::RootKind::List|super::RootKind::Other(super::RawKind::Quote)){continue}
+        let (start,end)=(p.to_display(range.start),p.to_display(range.end));
+        if start>=end||p.visible.get(start..end)!=Some(raw){continue}
+        if p.raw_blocks.iter().any(|b|b.range.start<end&&start<b.range.end){continue}
+        if p.code_blocks.iter().any(|c|c.visible.start<end&&start<c.visible.end){continue}
+        let alt={
+            let spell=spelling(raw);
+            spell.and_then(|s|punctuation_unescape(raw.get(s.alt)?)).unwrap_or_default()
+        };
+        out.push(InlineImage{source:range.clone(),display:start..end,alt,destination:dest_url.to_string()});
+    }
+    out
 }
 
 impl Projection {

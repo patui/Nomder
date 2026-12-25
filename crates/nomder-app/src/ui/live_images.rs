@@ -35,16 +35,19 @@ impl LayoutState{
 }
 fn https(s:&str)->bool{s.get(..8).is_some_and(|p|p.eq_ignore_ascii_case("https://"))}
 fn handle(s:&State,object:&ImageObject,local:Option<&PathBuf>,active_paths:&BTreeSet<PathBuf>)->(RenderState,Option<Image>){
-    if https(&object.destination){
+    handle_destination(s,&object.destination,local,active_paths)
+}
+fn handle_destination(s:&State,destination:&str,local:Option<&PathBuf>,active_paths:&BTreeSet<PathBuf>)->(RenderState,Option<Image>){
+    if https(destination){
         if !s.remote_images_enabled{return (RenderState::Disabled,None)}
-        let picture=super::preview::decode_image(s,&object.destination);
+        let picture=super::preview::decode_image(s,destination);
         return (picture.as_ref().map_or(RenderState::Loading,state),picture)
     }
     let Some(path)=local else{return (RenderState::Missing,None)};
     // Use the current preview-held handle map and exact existing image loader.
     // This stage does not add a cache, eviction policy or a network request.
     if let Some(image)=s.image_handles.borrow().get(path).cloned(){return (state(&image),Some(image))}
-    let Some(image)=super::preview::decode_image(s,&object.destination)else{return (RenderState::Missing,None)};
+    let Some(image)=super::preview::decode_image(s,destination)else{return (RenderState::Missing,None)};
     let mut held=s.image_handles.borrow_mut();
     if held.len()>=64&&!held.contains_key(path){
         // Match existing bounded preview retention. Native images are <=32;
@@ -108,6 +111,34 @@ pub(super) fn attach(s:&State,k:&Kit,input:InputTarget,base:TextStyle,mut field:
             field=field.line_widget_auto(i.anchor,text("Image unavailable during document refresh").font(k.ty.small).color(k.c.text_muted).wrap());
         }
     }
+    // Inline images: the spelling is an atomic pill (see Surface::sync_inline_image_pills)
+    // and the decoded picture is painted over it, like Preview's lifted image block.
+    let mut inline:BTreeMap<String,(RenderState,Option<Image>)>=BTreeMap::new();
+    let inline_locals:BTreeMap<usize,PathBuf>=d.path.as_ref().and_then(|p|p.parent()).map(|folder|
+        l.view.inline_images.iter().filter_map(|i|linked_image_in(folder,&i.destination).map(|p|(i.display.start,p))).collect()
+    ).unwrap_or_default();
+    let mut active_inline=active_paths.clone();
+    active_inline.extend(inline_locals.values().cloned());
+    for (ordinal,i) in l.view.inline_images.iter().enumerate(){
+        let(st,pic)=handle_destination(s,&i.destination,inline_locals.get(&i.display.start),&active_inline);
+        let _=ordinal;
+        observed.push(Presented{signature:Signature{start:usize::MAX-i.display.start,state:st,size:pic.as_ref().and_then(Image::size),id:pic.as_ref().map(Image::id)},handle:pic.clone()});
+        inline.insert(format!("live-inline-image-{}",i.display.start),(st,pic));
+    }
+    if !inline.is_empty(){
+        let inline=std::rc::Rc::new(inline);
+        field=field.pill_inline_image(move|id|{
+            let(st,pic)=inline.get(id)?;
+            if *st!=RenderState::Ready{return None}
+            let pic=pic.as_ref()?;
+            let [w,h]=pic.size()?;
+            if w==0||h==0{return None}
+            let (mut w,mut h)=(w as f32,h as f32);
+            if w>MAX_INLINE_WIDTH{h*=MAX_INLINE_WIDTH/w;w=MAX_INLINE_WIDTH}
+            Some(rune::InlineImage::new(pic.pixels().clone(),w,h,0.0))
+        });
+    }
     l.image_layout.observe(observed);
     field
 }
+const MAX_INLINE_WIDTH:f32=560.0;
