@@ -779,7 +779,17 @@ impl State {
         {
             return;
         }
-        if let Ok((a, b)) = l.view.source_selection(l.field.anchor, l.field.focus) {
+        // #148: a selection over (or caret on) an anchored widget row maps to
+        // the widget's whole hidden source, so Delete/Backspace/Cut can plan
+        // against the same canonical selection the user made.
+        let mapped = l.view.source_selection(l.field.anchor, l.field.focus).or_else(|e| {
+            if l.view.touches_embedded_object(l.field.anchor, l.field.focus) {
+                l.view.object_selection(l.field.anchor, l.field.focus)
+            } else {
+                Err(e)
+            }
+        });
+        if let Ok((a, b)) = mapped {
             d.editor_mut().set_selection(a, b);
             if let Some(l) = d.live.as_mut() {
                 l.canonical_selection = (a, b);
@@ -843,8 +853,19 @@ impl State {
         let started=std::time::Instant::now();
         let before=newline_diag::Snapshot::read_parts(d.editor(),Some(&l));
         let request=delete_intent::DeleteRequest{range:a..b,command:StructuralEdit::Cut,caret_join:false,gesture:"cut"};
+        // #148: a cut across widget rows (tables, images, math, diagrams,
+        // thematic breaks) carries their exact Markdown source, not the empty
+        // widget rows.
+        let spans_objects=l.view.touches_widget_row(a,b);
+        let mut copied=copied;
         let outcome=match l.delete_plan(d,&request){
-            Ok(Some(change))=>if l.apply_structural_source(d.editor_mut(),change){
+            Ok(Some(change))=>if {
+                if spans_objects{
+                    let (s,e)=(change.source_before.0.min(change.source_before.1),change.source_before.0.max(change.source_before.1));
+                    if let Some(text)=change.expected.get(s..e){copied=text.to_owned();}
+                }
+                l.apply_structural_source(d.editor_mut(),change)
+            }{
                 newline_diag::Outcome::Accepted
             }else{newline_diag::Outcome::CommitRefused},
             Ok(None)=>newline_diag::Outcome::Noop,
@@ -1442,3 +1463,5 @@ mod diagram_proof_tests;
 
 #[cfg(test)]
 mod projection_proof_tests;
+#[cfg(test)]
+mod all_widgets_delete_tests;

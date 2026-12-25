@@ -61,7 +61,18 @@ impl Projection {
         proposed: &str,
     ) -> Result<Option<StructuralChange>, Refusal> {
         let (a, b) = (range.start, range.end);
-        if a >= b || !self.visible[a..b].contains('\n') {
+        // A single-row explicit selection qualifies only when it wholly
+        // selects a heading's text (#148), so its ATX marker goes with it
+        // instead of leaving an unrenderable "# " behind. List/quote rows keep
+        // their prefix (their empty-item gestures are separate).
+        let owns_row = || {
+            original.0 != original.1
+                && self.hidden_at(a).filter(|h| h.open).any(|h| {
+                    !self.lines.iter().any(|l| l.prefix == h.source)
+                        && self.structural_prefix_body_end(raw, a, &h.source).is_some_and(|end| b >= end)
+                })
+        };
+        if a >= b || !(self.visible[a..b].contains('\n') || owns_row()) {
             return Ok(None);
         }
         // Only prose structure: paragraphs, headings, lists and quotes.

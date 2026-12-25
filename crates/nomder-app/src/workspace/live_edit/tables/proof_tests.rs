@@ -497,8 +497,13 @@ fn nested_cell_tab_duplicate_identity_and_refusal_preserve_source_clipboard() {
     cmd(&mut rt, 'a', false);
     cmd(&mut rt, 'c', false);
     assert_eq!(clipboard.content().unwrap().text(), "original clipboard");
+    // #148: Cut across the whole document (including the table widget) is
+    // one certified source transaction; the clipboard receives the exact
+    // Markdown, and one Undo restores the source byte-for-byte.
     cmd(&mut rt, 'x', false);
-    assert_eq!(clipboard.content().unwrap().text(), "original clipboard");
+    assert_eq!(clipboard.content().unwrap().text(), raw);
+    assert_eq!(&rt.state.active_doc().unwrap().editor().text, "");
+    cmd(&mut rt, 'z', false);
     assert_eq!(&rt.state.active_doc().unwrap().editor().text, &raw);
 }
 

@@ -26,7 +26,24 @@ impl Projection {
                 _=>true,
             }){return Err(Refusal::Boundary)}
         self.require_current(raw)?;
-        let source_before=self.source_selection(original.0,original.1)?;
+        // #148: a selection over (or a caret on) an anchored widget has no
+        // plain source mapping; the unified object planner owns it.
+        let source_before=match self.source_selection(original.0,original.1){
+            Ok(s)=>s,
+            Err(e)=>{
+                if !self.touches_embedded_object(lo,hi){return Err(e)}
+                let s=self.object_selection(original.0,original.1)?;
+                if !valid_endpoint(raw,s.0)||!valid_endpoint(raw,s.1){return Err(Refusal::Boundary)}
+                return if lo==hi{
+                    self.delete_adjacent_object(raw,original,s,range,command)?.map(Some).ok_or(Refusal::Structural)
+                }else{
+                    match self.delete_covered_objects(raw,original,s,range.clone(),false)?{
+                        Some(ch)=>Ok(Some(ch)),
+                        None=>self.delete_covered_objects(raw,original,s,range,true)?.map(Some).ok_or(Refusal::Structural),
+                    }
+                }
+            }
+        };
         if !valid_endpoint(raw,source_before.0)||!valid_endpoint(raw,source_before.1){return Err(Refusal::Boundary)}
         // #145: a collapsed Backspace/Delete inside an empty fenced code block
         // removes that empty fence.
@@ -34,6 +51,28 @@ impl Projection {
             && let Some(mut ch) = self.delete_empty_code_block(raw, original, range.clone(), command)?
         {
             ch.source_before = source_before;
+            return Ok(Some(ch));
+        }
+        // #148: Backspace right after / Delete right before an anchored
+        // widget (table, image, math, diagram, thematic break) deletes it.
+        if lo == hi
+            && let Some(ch) = self.delete_adjacent_object(raw, original, source_before, range.clone(), command)?
+        {
+            return Ok(Some(ch));
+        }
+        // #148: Backspace/Delete across the row break between two rows of
+        // one blockquote paragraph joins them (drops the next row's `>`).
+        if lo == hi
+            && let Some(ch) = self.delete_quote_join(raw, original, source_before, range.clone(), command)?
+        {
+            return Ok(Some(ch));
+        }
+        // #148: a selection fully covering any block object (code, table,
+        // image, math, diagram, HTML, indented code, thematic break), alone or
+        // with blank rows and adjacent prose, deletes it in one transaction.
+        if lo != hi
+            && let Some(ch) = self.delete_covered_objects(raw, original, source_before, range.clone(), false)?
+        {
             return Ok(Some(ch));
         }
         // The existing plain collapsed gesture (Backspace at a paragraph/list
@@ -64,15 +103,6 @@ impl Projection {
         }
         let mut proposed=self.visible.clone();
         proposed.replace_range(range.clone(),"");
-        // #145: a selection covering whole fenced code blocks removes those
-        // fences with the selected visible text, before an in-body plan can
-        // leave an empty fence behind.
-        if lo != hi
-            && let Some(mut ch) = self.delete_covered_code_blocks(raw, original, range.clone(), &proposed).unwrap_or(None)
-        {
-            ch.source_before = source_before;
-            return Ok(Some(ch));
-        }
         // First preserve all previously certified literal, plain and partial
         // rich edits. The input plan is independent of how range was selected.
         if let Ok(change)=self.plan(raw,directed,&proposed,range.start) {
@@ -88,22 +118,35 @@ impl Projection {
                 source_after:(at,at),next:change.next,
             }))
         }
-        // #110: whole-document or complete multi-root selection of supported
-        // Live Edit structure deletes through one certified source transaction.
-        if let Some(mut ch) = self.delete_complete_roots(raw, original, range.clone(), &proposed)? {
-            ch.source_before = source_before;
-            return Ok(Some(ch));
+        // #110 / #148: the remaining planners; if every one refuses, blank
+        // separator rows selected up to a widget row (e.g. a thematic break)
+        // select that widget rather than merging two blocks.
+        let rest = || -> Result<Option<StructuralChange>, Refusal> {
+            // #110: whole-document or complete multi-root selection of supported
+            // Live Edit structure deletes through one certified source transaction.
+            if let Some(mut ch) = self.delete_complete_roots(raw, original, range.clone(), &proposed)? {
+                ch.source_before = source_before;
+                return Ok(Some(ch));
+            }
+            // Contiguous cross-block selections (complete or partial outer blocks)
+            // delete their exact visible range through one certified splice.
+            if let Some(mut ch) = self.delete_cross_block(raw, original, range.clone(), &proposed)? {
+                ch.source_before = source_before;
+                return Ok(Some(ch));
+            }
+            // Rich removal is not a permissive fallback on arbitrary syntax:
+            // single physical row, no raw/code/object crossing, and at least one
+            // fully contained previously parser-certified paired inline mark.
+            self.delete_complete_inline(raw, original, range.clone(), &proposed).map(Some)
+        };
+        match rest() {
+            Ok(ch) => Ok(ch),
+            Err(e) if lo != hi => match self.delete_covered_objects(raw, original, source_before, range, true) {
+                Ok(Some(ch)) => Ok(Some(ch)),
+                _ => Err(e),
+            },
+            Err(e) => Err(e),
         }
-        // Contiguous cross-block selections (complete or partial outer blocks)
-        // delete their exact visible range through one certified splice.
-        if let Some(mut ch) = self.delete_cross_block(raw, original, range.clone(), &proposed)? {
-            ch.source_before = source_before;
-            return Ok(Some(ch));
-        }
-        // Rich removal is not a permissive fallback on arbitrary syntax:
-        // single physical row, no raw/code/object crossing, and at least one
-        // fully contained previously parser-certified paired inline mark.
-        self.delete_complete_inline(raw, original, range, &proposed).map(Some)
     }
 
     /// Select-all, or a selection that fully covers two or more adjacent
