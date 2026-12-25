@@ -1,5 +1,5 @@
 diff --git a/crates/rune-host/src/platform/win32/frame.rs b/crates/rune-host/src/platform/win32/frame.rs
-index 69ce5644..3682aee1 100644
+index 69ce5644..583b5a39 100644
 --- a/crates/rune-host/src/platform/win32/frame.rs
 +++ b/crates/rune-host/src/platform/win32/frame.rs
 @@ -28,6 +28,7 @@
@@ -165,7 +165,7 @@ index 69ce5644..3682aee1 100644
 +) -> LRESULT {
 +    if let Err((reason, elapsed)) = guard.admit_toggle(Instant::now()) {
 +        eprintln!(
-+            "rune: {{"event":"titlebar_dblclick_suppressed","source":"{source}","reason":"{}","elapsed_ms":{}}}",
++            "rune: {{\"event\":\"titlebar_dblclick_suppressed\",\"source\":\"{source}\",\"reason\":\"{}\",\"elapsed_ms\":{}}}",
 +            reason.reason(),
 +            elapsed.map_or_else(|| "null".to_owned(), |ms| ms.to_string()),
 +        );

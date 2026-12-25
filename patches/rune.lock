@@ -29,6 +29,6 @@ rune-static-window-shape.patch	crates/rune-kit-core/src/markdown/render.rs	7e67a
 rune-static-window-shape.patch	crates/rune-kit-core/src/markdown/render/blocks.rs	0d501d872e3f155366c5a51a0836e08ed31d6ac9	a49fcd59f21be40390a764a0639d813c90ab0de4
 rune-static-window-shape.patch	crates/rune-kit-core/src/markdown/render/blocks/copy.rs	508bea329edc55b2957c73a901320fc19b14704b	c2153ae2bbb9986bc23c0ec80bc54ee69d9b947a
 rune-static-window-shape.patch	crates/rune-kit-core/src/markdown/render/blocks/window.rs	aa1330a7f46dd9cad3b0ef9bcaf12b7f5e4d1fb6	018106a0ab5cf3941684926994c9451a9a1653a2
-rune-win32-titlebar-dblclick-guard.patch	crates/rune-host/src/platform/win32/frame.rs	69ce56440c8a5e45fdb8ccfcafb8ff1508d7590f	3682aee179c9dee39f59be905cd89b50f9312bde
+rune-win32-titlebar-dblclick-guard.patch	crates/rune-host/src/platform/win32/frame.rs	69ce56440c8a5e45fdb8ccfcafb8ff1508d7590f	583b5a39c80232c7ce2641a6b3662d75406ddd9b
 rune-win32-titlebar-dblclick-guard.patch	crates/rune-host/src/platform/win32/frame/procedure.rs	11e4103ac9cbfbf679b4351fffd5b86444350a4a	31bfecabd4447b633b750c18a738ba8c41e165e8
 rune-win32-titlebar-dblclick-guard.patch	crates/rune/src/platform/win32/frame_tests.rs	db668b77d8d7979515170e9b74462a19e23ff461	0018a6262ac402889c622d8c5705223b695e3a97
