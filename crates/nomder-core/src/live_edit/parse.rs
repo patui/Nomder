@@ -252,6 +252,7 @@ impl Projection {
             table_resolver,
             tables: vec![],
             images:vec![],
+            inline_images:vec![],
             math_objects:vec![],
             diagram_objects: vec![],
             diagram_diagnostics,
@@ -407,6 +408,7 @@ impl Projection {
                 });
             }
         }
+        p.inline_images=super::image::inline_images(source,&p);
         Ok(p)
     }
 }

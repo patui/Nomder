@@ -48,7 +48,6 @@ fn proven_inline_link_only_targets_label_no_url_reconstruction() {
     assert_eq!(actual, "Before [中好文](./docs/(a).md \"Title\") after\r\n");
     for s in [
         "[x][r]\n\n[r]: url",
-        "[x](url) ![image](a.png)",
         "> lazy\ncontinuation",
         "- item\n  wrapped",
         "> - list",
@@ -61,6 +60,12 @@ fn proven_inline_link_only_targets_label_no_url_reconstruction() {
         assert_eq!(v.visible, s, "{s}");
         assert!(!v.raw_blocks.is_empty(), "{s}");
     }
+    // An inline image no longer forces its paragraph to raw source: the link
+    // label renders and the image spelling stays literal for the inline picture.
+    let v = Projection::parse("[x](url) ![image](a.png)").unwrap();
+    assert_eq!(v.visible, "x ![image](a.png)");
+    assert!(v.raw_blocks.is_empty());
+    assert_eq!(v.inline_images.len(), 1);
 }
 #[test]
 fn directional_cjk_edits_and_cancel_safety_protect_prefixes() {

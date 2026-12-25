@@ -135,7 +135,7 @@ impl Surface {
             view.to_display(source.focus),
         );
         field.set_selection(before.0, before.1);
-        Some(Self {
+        let mut surface = Self {
             conflict_ime: None,
             rows: Default::default(),
             image_layout:Default::default(),
@@ -153,7 +153,9 @@ impl Surface {
             source_revision: source.content_revision(),
             before,
             canonical_selection: (source.anchor, source.focus),
-        })
+        };
+        surface.sync_inline_image_pills();
+        Some(surface)
     }
     pub(crate) fn guarded_for_ui(&self) -> bool {
         self.guarded()
@@ -509,7 +511,22 @@ impl Surface {
         }
         applied
     }
+    /// Mark each inline image spelling as an atomic pill so the field can paint
+    /// the decoded picture over it. Marks are presentation only: the field text
+    /// stays the exact visible projection.
+    fn sync_inline_image_pills(&mut self) {
+        let marks: Vec<rune::MarkRange> = if self.field.text == self.view.visible {
+            self.view.inline_images.iter()
+                .filter(|i| self.field.text.get(i.display.clone()).is_some())
+                .map(|i| rune::MarkRange::new(i.display.clone(), rune::Mark::Pill(format!("live-inline-image-{}", i.display.start))))
+                .collect()
+        } else { Vec::new() };
+        if self.field.marks() != marks.as_slice() {
+            self.field.set_marks(marks);
+        }
+    }
     fn finish_field(&mut self) {
+        self.sync_inline_image_pills();
         self.conflict_ime = None;
         self.line_break_escape=None;
         self.before = (self.field.anchor, self.field.focus);

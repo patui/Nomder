@@ -120,3 +120,53 @@ fn live_blank_line_image_insertion_certified_separators_exact(){
  let mut text="Before".to_owned();text.replace_range(patch.range,&patch.replacement);
  assert!(p(&text).images.is_empty());
 }
+
+#[test]
+fn inline_images_render_in_rich_paragraphs_lists_and_quotes(){
+    for raw in [
+        "Intro ![A](a.png) end\n",
+        "Paragraph text ![Untitled](assets/Untitled-0f2db0f5.jpg) after text.\n",
+        "- 模型是否支持自动检测或夹杂，以卡 0a![Untitled](assets/Untitled-0f2db0f5.jpg)对已加载模型的能力核对为\n",
+        "- ![A](a.png)\n",
+        "1. x ![A](./assets/a.png)\n",
+        "- [ ] x ![A](a.png)\n",
+        "> quote ![A](a.png) end\n",
+        "Dot ![A](./assets/a.png) x\n",
+        "Space ![pic](<assets/pic one.png>) x\n",
+        "CJK ![图片](assets/图片.png) x\n",
+        "![A](a.png)\n![B](b.png)\n",
+        "text ![A](a.png) and ![B](b.png)\n",
+    ]{
+        let v=p(raw);
+        assert!(v.raw_blocks.is_empty(),"{raw:?} {:?}",v.raw_blocks);
+        assert!(v.images.is_empty(),"{raw:?}");
+        assert!(!v.inline_images.is_empty(),"{raw:?}");
+        for i in &v.inline_images{
+            let shown=&v.visible[i.display.clone()];
+            assert_eq!(shown,&raw[i.source.clone()],"{raw:?}");
+            assert!(shown.starts_with("!["),"{shown:?}");
+        }
+    }
+    let v=p("text ![A](a.png) and ![B](<b c.png>)\n");
+    assert_eq!(v.inline_images.iter().map(|i|i.destination.as_str()).collect::<Vec<_>>(),["a.png","b c.png"]);
+    // Standalone block images keep their native widget and are not inline.
+    let v=p("![A](a.png)\n");
+    assert_eq!(v.images.len(),1);assert!(v.inline_images.is_empty());
+    // Preview shows only alt text for images in headings and table cells.
+    for raw in ["## head ![A](a.png)\n","| a | b |\n|---|---|\n| ![A](a.png) | c |\n","![A][r]\n\n[r]: a.png\n","```\n![A](a.png)\n```\n","`![A](a.png)`\n"]{
+        let v=p(raw);
+        assert!(v.inline_images.is_empty(),"{raw:?}");
+    }
+}
+
+#[test]
+fn inline_image_deletion_removes_literal_spelling_exactly(){
+    use super::StructuralEdit;
+    let raw="- item ![A](a.png) tail\n";
+    let v=p(raw);
+    let i=&v.inline_images[0];
+    let ch=v.delete_intent(raw,(i.display.end,i.display.end),i.display.clone(),StructuralEdit::Backspace,false).unwrap().unwrap();
+    assert_eq!(ch.candidate,"- item  tail\n");
+    assert!(ch.next.inline_images.is_empty());
+    assert!(ch.next.raw_blocks.is_empty());
+}
