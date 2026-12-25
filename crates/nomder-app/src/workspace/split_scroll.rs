@@ -25,8 +25,27 @@ pub(crate) struct EditorReflow {
 
 #[derive(Default)]
 pub(crate) struct PreviewGeometry {
+    pub(crate) revision: Cell<u64>,
     pub(crate) content_y: Cell<Option<f32>>,
     pub(crate) block_y: RefCell<BTreeMap<BlockId, f32>>,
+}
+
+impl PreviewGeometry {
+    pub(crate) fn clear(&self) {
+        self.revision.set(0);
+        self.content_y.set(None);
+        self.block_y.borrow_mut().clear();
+    }
+
+    /// Ensure geometry entries belong to `revision`, discarding stale block
+    /// coordinates from earlier document revisions before recording new ones.
+    pub(crate) fn prepare_revision(&self, revision: u64) {
+        if self.revision.get() != revision {
+            self.revision.set(revision);
+            self.content_y.set(None);
+            self.block_y.borrow_mut().clear();
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

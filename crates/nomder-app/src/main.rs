@@ -65,3 +65,6 @@ mod editor_scrollbar_tests;
 
 #[cfg(test)]
 mod view_mode_tests;
+
+#[cfg(test)]
+mod live_reload_tests;

@@ -57,6 +57,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if s.continuous_preview {
         changed |= crate::workspace::continuous_viewport::poll(s, tx);
     }
+    changed |= s.poll_reload_restore(tx);
     changed |= s.restore_session_reading(tx);
     if s.continuous_preview {
         s.restore_continuous_position(tx);

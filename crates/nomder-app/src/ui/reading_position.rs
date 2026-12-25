@@ -45,6 +45,9 @@ pub(super) fn viewport(
         s.note_preview_mount(id, true);
         s.apply_pending_anchor(id, tx);
         s.apply_pending_top(id, tx);
+        if s.active_doc().is_some_and(|d| d.id == id && d.reading_position.pending_reload.is_some()) {
+            tx.wake_after(std::time::Duration::from_millis(16));
+        }
         tx.live_only();
     })
     .on_unmount(move |s: &mut State, tx| {
@@ -65,6 +68,18 @@ pub(super) fn viewport(
         };
         if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
             d.reading_position.cancel_continuous();
+            if let Some(pending) = d.reading_position.pending_reload.take() {
+                crate::workspace::reload_anchor::log_preview_reload_anchor(
+                    pending.captured.kind,
+                    pending.method,
+                    crate::workspace::reload_anchor::RestoreOutcome::CancelledByUserScroll,
+                    crate::workspace::reload_anchor::preview_tier(d),
+                    true,
+                    pending.captured.old_byte,
+                    pending.target_byte,
+                    pending.reload_started_at.elapsed().as_millis() as u64,
+                );
+            }
         }
         if pos.offset[1] > 0.5 && pos.source != ScrollSource::None {
             // Reading or explicitly navigating the provisional page wins over a queued bookmark.
@@ -98,6 +113,24 @@ fn observe(
     let page = d.large.as_ref().map(|reader| reader.current);
     let revision = d.preview_revision;
     let virtualized = preview::windowed(d);
+    if link_jump
+        && let Some(pending) = d.reading_position.pending_reload.take()
+    {
+        crate::workspace::reload_anchor::log_preview_reload_anchor(
+            pending.captured.kind,
+            pending.method,
+            crate::workspace::reload_anchor::RestoreOutcome::NotObserved,
+            crate::workspace::reload_anchor::preview_tier(d),
+            true,
+            pending.captured.old_byte,
+            pending.target_byte,
+            pending.reload_started_at.elapsed().as_millis() as u64,
+        );
+    }
+    if try_apply_reload_restore(d, pos, tx) {
+        d.reading_position.needs_restore = false;
+        return;
+    }
     let restore = std::mem::take(&mut d.reading_position.needs_restore) && !link_jump;
     let previous = d
         .reading_position
@@ -192,4 +225,125 @@ pub(crate) fn restore_anchor(d: &Document, (byte, local_q): (u32, i32)) -> Optio
         preview::row_key_at(d, byte)?,
         f64::from(local_q) / 4.,
     ))
+}
+
+/// Apply or confirm a pending live-reload reading-position restoration once the
+/// reloaded document's layout is observed. Returns `true` while restoration is
+/// still in progress so normal snapshot updates do not clobber the pending state.
+pub(crate) fn try_apply_reload_restore(d: &mut Document, pos: ScrollPos, tx: &mut Tx) -> bool {
+    use crate::workspace::reload_anchor::{self, RestoreOutcome};
+
+    let Some(pending) = d.reading_position.pending_reload.as_ref() else {
+        return false;
+    };
+    if pending.target_page_pending
+        || pending.target_revision != d.preview_revision
+        || pos.viewport[1] <= 0.
+    {
+        return false;
+    }
+
+    if pending.issued {
+        let observed = match pending.expected_scroll_y {
+            Some(exp) => (pos.offset[1] - exp).abs() <= 2.5 || pos.max[1] <= 0.5,
+            None => matches!(pos.source, ScrollSource::Programmatic | ScrollSource::None)
+                || pos.max[1] <= 0.5,
+        };
+        if observed {
+            let pending = d.reading_position.pending_reload.take().unwrap();
+            reload_anchor::log_preview_reload_anchor(
+                pending.captured.kind,
+                pending.method,
+                RestoreOutcome::Restored,
+                reload_anchor::preview_tier(d),
+                pending.active_at_reload,
+                pending.captured.old_byte,
+                pending.target_byte,
+                pending.reload_started_at.elapsed().as_millis() as u64,
+            );
+            return false;
+        }
+        if let Some(p) = d.reading_position.pending_reload.as_mut() {
+            p.attempts = p.attempts.saturating_add(1);
+            if p.attempts >= 12 {
+                let p = d.reading_position.pending_reload.take().unwrap();
+                reload_anchor::log_preview_reload_anchor(
+                    p.captured.kind,
+                    p.method,
+                    RestoreOutcome::NotObserved,
+                    reload_anchor::preview_tier(d),
+                    p.active_at_reload,
+                    p.captured.old_byte,
+                    p.target_byte,
+                    p.reload_started_at.elapsed().as_millis() as u64,
+                );
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if pos.max[1] <= 0.5 {
+        let pending = d.reading_position.pending_reload.take().unwrap();
+        reload_anchor::log_preview_reload_anchor(
+            pending.captured.kind,
+            pending.method,
+            RestoreOutcome::Restored,
+            reload_anchor::preview_tier(d),
+            pending.active_at_reload,
+            pending.captured.old_byte,
+            pending.target_byte,
+            pending.reload_started_at.elapsed().as_millis() as u64,
+        );
+        return false;
+    }
+
+    let id = d.id;
+    let scroll_x = pending.scroll_x.clamp(0., pos.max[0]);
+    let target_byte = pending.target_byte;
+    let local_offset = pending.local_offset;
+    let fallback_y = pending.fallback_scroll_y;
+
+    let local_byte = d.large.as_ref().map_or(target_byte as usize, |r| {
+        target_byte.saturating_sub(r.pages[r.current].start) as usize
+    });
+    let use_page_offset_fallback =
+        d.large.is_some() && local_byte == 0 && local_offset <= 0.5 && fallback_y > 0.5;
+
+    if !d.literal_page()
+        && !use_page_offset_fallback
+        && let Some(row_key) = preview::row_key_at(d, local_byte.min(d.preview_source().len()))
+    {
+        // Rune's anchored scroll places any keyed block (heading or top-level body,
+        // normal or virtualized, onscreen or offscreen) at exact local_offset in one jump.
+        tx.scroll_to_anchor(ScrollAnchor::new(row_key, f64::from(local_offset)));
+        if let Some(p) = d.reading_position.pending_reload.as_mut() {
+            p.issued = true;
+            p.expected_scroll_y = None;
+        }
+        return true;
+    }
+
+    let target_y = fallback_y.clamp(0., pos.max[1]);
+    if (pos.offset[1] - target_y).abs() <= 1.0 {
+        let pending = d.reading_position.pending_reload.take().unwrap();
+        reload_anchor::log_preview_reload_anchor(
+            pending.captured.kind,
+            pending.method,
+            RestoreOutcome::Restored,
+            reload_anchor::preview_tier(d),
+            pending.active_at_reload,
+            pending.captured.old_byte,
+            pending.target_byte,
+            pending.reload_started_at.elapsed().as_millis() as u64,
+        );
+        return false;
+    }
+
+    tx.scroll_to_instant(format!("scroll-{id}"), scroll_x, target_y);
+    if let Some(p) = d.reading_position.pending_reload.as_mut() {
+        p.issued = true;
+        p.expected_scroll_y = Some(target_y);
+    }
+    true
 }

@@ -65,6 +65,24 @@ impl Source {
     }
     pub fn modified(&self) -> Option<SystemTime> { self.baseline.modified().ok() }
     pub fn bom(&self) -> bool { self.start == 3 }
+    pub fn content_start(&self) -> u64 { self.start }
+
+    /// Read up to `max_len` bytes starting at `offset` (capped at 256 bytes)
+    /// for in-memory fingerprint verification during live reload.
+    pub fn read_sample(&self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+        if offset < self.start || offset >= self.len() {
+            return None;
+        }
+        let len = (max_len.min(256) as u64).min(self.len() - offset) as usize;
+        if len == 0 {
+            return None;
+        }
+        let mut reader = self.reader(offset).ok()?;
+        let mut bytes = vec![0; len];
+        reader.read_exact(&mut bytes).ok()?;
+        self.validate(reader.get_ref()).ok()?;
+        Some(bytes)
+    }
 
     /// Durable Linux/Unix opening witness, not a process generation or hashed
     /// guess. No other platform silently treats len + mtime as stable identity.

@@ -140,13 +140,11 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         .enumerate()
         .map(|(i, h)| (h.offset, format!("heading-{}-{i}", d.id)))
         .collect();
-    if d.mode == Mode::Split || windowed {
-        keys.extend(
-            d.blocks
-                .iter()
-                .map(|&byte| (byte, scroll_sync::key(d, byte))),
-        );
-    }
+    keys.extend(
+        d.blocks
+            .iter()
+            .map(|&byte| (byte, scroll_sync::key(d, byte))),
+    );
     let disk_hit = d.large.as_ref().and_then(|r| {
         let (q, at) = r.hit.as_ref()?;
         let start = usize::try_from(at.checked_sub(r.pages[r.current].start)?).ok()?;
@@ -335,7 +333,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         }
         builder.render_str_with_table_width(&style, d.preview_source(), body_width.map(|w| w as f32))
     };
-    if (split || super::outline::shown(s)) && !windowed {
+    if !windowed && disk_hit.is_none() && !d.literal_page() {
         scroll_sync::observe_blocks(&mut md, d);
     }
     let content = col()
@@ -344,7 +342,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         .pt(if split { 27. } else { 48. })
         .pb(35.)
         .child(md);
-    let content = if split || super::outline::shown(s) {
+    let content = if !windowed && disk_hit.is_none() && !d.literal_page() {
         scroll_sync::observe_content(content, d)
     } else {
         content
