@@ -78,6 +78,7 @@ $pending = @()
 $upgrade = $null
 $tableUpgrade = $null
 $staticWindowUpgrade = $null
+$emptyCellsUpgrade = $null
 $pieces = @()
 foreach ($line in $lock[1..($lock.Count - 1)]) {
     $fields = @($line -split "`t")
@@ -113,6 +114,14 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
         $expected += " M $path"
         $ready += $piece
         $staticWindowUpgrade = Join-Path $PSScriptRoot 'patches/rune-adaptive-tables-phase-b-upgrade.patch'
+    } elseif ($piece -ceq 'rune-adaptive-tables.patch' -and
+              $path -ceq 'crates/rune-kit-core/src/markdown/table.rs' -and
+              $blob -ceq 'b00fbeb5d96ee74942e459d380f6c1720718b246' -and
+              $patched -ceq '781e0a963ca0814325551e2ede377feadad1eae1') {
+        # Already upgraded table renderer: every row keeps its empty cells.
+        $expected += " M $path"
+        $ready += $piece
+        $emptyCellsUpgrade = Join-Path $PSScriptRoot 'patches/rune-preview-empty-table-cells.patch'
     } elseif ($blob -ceq $base) {
         $pending += $piece
     } else {
@@ -158,10 +167,17 @@ if ($patches.Count -gt 0) {
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @patches
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @patches
 }
+# A fresh or migrated checkout reaches the previously shipped table renderer first;
+# upgrade that exact blob so every Preview table row keeps its empty cells.
+if ((Invoke-Git -C deps/rune hash-object --path=crates/rune-kit-core/src/markdown/table.rs crates/rune-kit-core/src/markdown/table.rs) -ceq '781e0a963ca0814325551e2ede377feadad1eae1') {
+    $emptyCellsPatch = Join-Path $PSScriptRoot 'patches/rune-preview-empty-table-cells.patch'
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $emptyCellsPatch
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $emptyCellsPatch
+}
 if (!$tableReady) {
     foreach ($file in $pieces) {
         $path = $file.Path
-        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched) {
+        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched -and -not ($path -ceq 'crates/rune-kit-core/src/markdown/table.rs' -and $file.Patched -ceq '781e0a963ca0814325551e2ede377feadad1eae1' -and (Invoke-Git -C deps/rune hash-object "--path=$path" $path) -ceq 'b00fbeb5d96ee74942e459d380f6c1720718b246')) {
             Refuse-Rune "patch output did not match the lock for $path"
         }
     }
@@ -173,6 +189,7 @@ $expected = @()
 foreach ($file in $pieces) {
     $path = $file.Path
     $want = $file.Patched
+    if ($path -ceq 'crates/rune-kit-core/src/markdown/table.rs' -and $want -ceq '781e0a963ca0814325551e2ede377feadad1eae1') { $want = 'b00fbeb5d96ee74942e459d380f6c1720718b246' }
     if ($tableOverlay.ContainsKey($path)) { $want = $tableOverlay[$path].After }
     if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $want) {
         Refuse-Rune "patch output did not match the lock for $path"

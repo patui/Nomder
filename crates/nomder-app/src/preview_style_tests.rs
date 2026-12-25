@@ -369,3 +369,120 @@ fn github_preview_toggle_relayouts_cached_windowed_text_and_preserves_copy_memo(
         );
     }
 }
+
+/// Issue #130: Preview body rows must keep one mounted cell per table column, so
+/// trailing empty cells and all-empty rows keep the header's column grid instead of
+/// collapsing into a single spacer. Covers both preview styles, both themes and
+/// Preview/Split, plus ragged rows that GFM pads with empty cells.
+#[test]
+fn preview_tables_keep_every_empty_body_cell_mounted_like_the_header() {
+    let f = Fixture::new();
+    let cases: [(&str, &str, usize, usize); 3] = [
+        (
+            "empty-6x4.md",
+            "|  |  |  |  |  |  |
+|---|---|---|---|---|---|
+|  |  |  |  |  |  |
+|  |  |  |  |  |  |
+|  |  |  |  |  |  |
+",
+            6,
+            3,
+        ),
+        (
+            "mixed.md",
+            "| A | B | C | D |
+|---|---|---|---|
+| a | | c | |
+| a |
+| | |
+| x | y | z | w |
+
+After
+",
+            4,
+            4,
+        ),
+        (
+            "ragged.md",
+            "A | B | C
+--- | --- | ---
+a | b
+| | c |
+",
+            3,
+            2,
+        ),
+    ];
+    for (name, source, cols, body_rows) in cases {
+        let path = f.file(name, source);
+        for github in [false, true] {
+            for dark in [false, true] {
+                for split in [false, true] {
+                    let mut rt = runtime(&path, 1200., dark);
+                    if github {
+                        choose_preview(&mut rt, "settings-github");
+                    }
+                    rt.click(if split { "mode-split" } else { "mode-preview" });
+                    settle(&mut rt);
+                    let nodes = rt.elements();
+                    let live: Vec<_> = nodes.iter().filter(|e| !e.exiting).collect();
+                    let table = live
+                        .iter()
+                        .find(|e| e.role == "table")
+                        .unwrap_or_else(|| panic!("{name}: preview table missing"));
+                    let prefix = format!("{}/", table.path);
+                    assert_eq!(
+                        live.iter().filter(|e| e.role == "columnheader").filter(|e| e.path.starts_with(&prefix)).count(),
+                        cols,
+                        "{name} github={github}: header columns"
+                    );
+                    assert!(
+                        !live.iter().any(|e| e.path.starts_with(&prefix) && e.key.as_deref() == Some("ct")),
+                        "{name} github={github} dark={dark} split={split}: trailing empty cells collapsed into a spacer"
+                    );
+                    for row in 0..body_rows {
+                        let row_key = format!("r{row}");
+                        let mut xs = Vec::new();
+                        for col in 0..cols {
+                            let suffix = format!("/{row_key}/c{col}");
+                            let cell = live
+                                .iter()
+                                .find(|e| {
+                                    e.path.starts_with(&prefix)
+                                        && e.path.ends_with(&suffix)
+                                        && e.role == "cell"
+                                })
+                                .unwrap_or_else(|| {
+                                    panic!("{name} github={github} dark={dark} split={split}: missing empty-capable cell {row_key}/c{col}")
+                                });
+                            assert!(cell.rect[2] > 0. && cell.rect[3] > 0., "{name}: {suffix} collapsed: {:?}", cell.rect);
+                            let head_key = format!("c{col}");
+                            let head = live
+                                .iter()
+                                .find(|e| {
+                                    e.path.starts_with(&prefix)
+                                        && e.role == "columnheader"
+                                        && e.key.as_deref() == Some(head_key.as_str())
+                                })
+                                .expect("header cell");
+                            assert!(
+                                (cell.rect[0] - head.rect[0]).abs() <= 1. && (cell.rect[2] - head.rect[2]).abs() <= 1.,
+                                "{name}: {suffix} {:?} not aligned with header {:?}",
+                                cell.rect,
+                                head.rect
+                            );
+                            xs.push(cell.rect[0]);
+                        }
+                        assert!(xs.windows(2).all(|w| w[1] > w[0]), "{name}: {row_key} columns out of order {xs:?}");
+                    }
+                    assert_eq!(
+                        fs::read_to_string(&path).unwrap(),
+                        source,
+                        "{name}: Preview must not alter source"
+                    );
+                }
+            }
+        }
+    }
+}
