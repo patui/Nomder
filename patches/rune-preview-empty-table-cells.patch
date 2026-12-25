@@ -1,0 +1,27 @@
+diff --git a/crates/rune-kit-core/src/markdown/table.rs b/crates/rune-kit-core/src/markdown/table.rs
+--- a/crates/rune-kit-core/src/markdown/table.rs
++++ b/crates/rune-kit-core/src/markdown/table.rs
+@@ -610,17 +610,12 @@
+             None => e,
+         };
+         let col_count = cols.natural.len().min(cols.min.len());
+-        let rendered_len = if keep_trailing {
+-            col_count
+-        } else {
+-            // Skip absent trailing body cells so sparse wide rows do not materialize an empty cell
+-            // tree per column; keep at least one cell so all-empty rows retain line height/padding.
+-            cells
+-                .iter()
+-                .take(col_count)
+-                .rposition(|c| !c.text.is_empty() || !c.spans.is_empty() || !c.links.is_empty())
+-                .map_or_else(|| usize::from(col_count > 0), |i| i + 1)
+-        };
++        // Every row keeps the table's full column model: trailing empty cells (and all-empty
++        // rows, such as a freshly inserted blank table) still mount one cell per column with
++        // its column rule instead of collapsing into a single spacer. Ragged rows pad with
++        // empty cells up to the header's column count, matching GFM rendering elsewhere.
++        let _ = (keep_trailing, cells);
++        let rendered_len = col_count;
+         for (j, (natural, min)) in cols.natural[..rendered_len].iter().zip(&cols.min[..rendered_len]).enumerate() {
+             let inl = cells.get(j).unwrap_or(&empty);
+             let (resolved, code_ranges) = self.resolve_links_with_code(inl);

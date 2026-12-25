@@ -23,6 +23,8 @@ TABLE_LAYER = {p: (before, after) for p, before, after in
 TABLE_PATCH = ROOT / "patches/rune-table-structure.patch"
 NEW_TABLE = {p for p, (before, _) in TABLE_LAYER.items() if before == "absent"}
 FINAL = {p: sha for _, p, _, sha in FILES} | {p: sha for p, (_, sha) in TABLE_LAYER.items()}
+# Issue 130: follow-up renderer patch keeps every Preview table row empty cell mounted.
+FINAL["crates/rune-kit-core/src/markdown/table.rs"] = "b00fbeb5d96ee74942e459d380f6c1720718b246"
 
 
 def call(args, *, cwd, env=None, ok=True):

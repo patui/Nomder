@@ -99,6 +99,7 @@ pending=""
 upgrade=""
 table_upgrade=""
 static_window_upgrade=""
+empty_cells_upgrade=""
 targets=()
 patched_blobs=()
 entries=0
@@ -137,6 +138,14 @@ entries=0
       expected="${expected} M $path"$'\n'
       ready="${ready}$piece"$'\n'
       static_window_upgrade="$PWD/patches/rune-adaptive-tables-phase-b-upgrade.patch"
+    elif [[ "$piece" == rune-adaptive-tables.patch &&
+            "$path" == crates/rune-kit-core/src/markdown/table.rs &&
+            "$blob" == b00fbeb5d96ee74942e459d380f6c1720718b246 &&
+            "$patched" == 781e0a963ca0814325551e2ede377feadad1eae1 ]]; then
+      # Already upgraded table renderer: every row keeps its empty cells.
+      expected="${expected} M $path"$'\n'
+      ready="${ready}$piece"$'\n'
+      empty_cells_upgrade="$PWD/patches/rune-preview-empty-table-cells.patch"
     else
       case "$blob" in
         "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
@@ -200,12 +209,18 @@ if [[ "${#patches[@]}" -gt 0 ]]; then
   rune apply --check --ignore-space-change --whitespace=error "${patches[@]}"
   rune apply --ignore-space-change --whitespace=error "${patches[@]}"
 fi
+# A fresh or migrated checkout reaches the previously shipped table renderer first;
+# upgrade that exact blob so every Preview table row keeps its empty cells.
+if [[ "$(rune hash-object --path=crates/rune-kit-core/src/markdown/table.rs crates/rune-kit-core/src/markdown/table.rs)" == 781e0a963ca0814325551e2ede377feadad1eae1 ]]; then
+  rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-empty-table-cells.patch"
+  rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-empty-table-cells.patch"
+fi
 # Check the prerequisite before applying the overlay, then check the complete
 # final lock (including exact untracked content and the complete status set).
 if [[ "$table_present" -eq 0 ]]; then
   for i in "${!targets[@]}"; do
     path="${targets[$i]}"
-    [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" ]] ||
+    [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" || ( "$path" == crates/rune-kit-core/src/markdown/table.rs && "${patched_blobs[$i]}" == 781e0a963ca0814325551e2ede377feadad1eae1 && "$(rune hash-object --path="$path" "$path")" == b00fbeb5d96ee74942e459d380f6c1720718b246 ) ]] ||
       refuse "patch output did not match the lock for $path"
   done
   overlay="$PWD/patches/rune-table-structure.patch"
@@ -217,6 +232,7 @@ expected=""
 for i in "${!targets[@]}"; do
   path="${targets[$i]}"
   want="${patched_blobs[$i]}"
+  if [[ "$path" == crates/rune-kit-core/src/markdown/table.rs && "$want" == 781e0a963ca0814325551e2ede377feadad1eae1 ]]; then want=b00fbeb5d96ee74942e459d380f6c1720718b246; fi
   table_index "$path"
   if [[ "$table_idx" -ge 0 ]]; then want="${table_after[table_idx]}"; fi
   [[ "$(rune hash-object --path="$path" "$path")" == "$want" ]] ||
