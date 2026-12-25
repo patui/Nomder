@@ -98,6 +98,13 @@ impl Projection {
         if sa > sb || !raw.is_char_boundary(sa) || !raw.is_char_boundary(sb) {
             return Err(Refusal::Boundary);
         }
+        // Whitespace typed at the right edge of a concealed inline span exits it.
+        let (sa, sb) = if sa == sb {
+            let exit = self.inline_exit_insertion(sa, insert);
+            (exit, exit)
+        } else {
+            (sa, sb)
+        };
         let mut candidate = String::with_capacity(raw.len() + insert.len());
         candidate.push_str(&raw[..sa]);
         candidate.push_str(insert);

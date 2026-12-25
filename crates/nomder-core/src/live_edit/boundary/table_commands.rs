@@ -174,9 +174,14 @@ impl Projection {
           ||lens.map.hidden.iter().any(|h|start<h.at&&h.at<end){
             return Err(Refusal::Structural)
         }
-        let(sa,sb)=self.cell_selection(raw,lens,(start,end))?;
+        let(mut sa,mut sb)=self.cell_selection(raw,lens,(start,end))?;
         if sa>sb{return Err(Refusal::Structural)}
         let insert=proposed.get(start..after).ok_or(Refusal::Boundary)?.to_owned();
+        // Whitespace typed at the right edge of a concealed inline span exits it.
+        if start==end && sa==sb {
+            let exit=self.cell_inline_exit_insertion(lens,sa,&insert);
+            sa=exit; sb=exit;
+        }
         let edits=[Splice{source:sa..sb,insert}];
         let(want,next,n)=self.cell_candidate(raw,lens,&edits)?;
         if n.visible()!=proposed||!same_marks(raw,&want,lens,&n,&edits,&[],None){
