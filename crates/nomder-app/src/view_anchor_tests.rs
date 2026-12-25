@@ -336,30 +336,6 @@ fn mixed_doc(sections: usize) -> String {
     s
 }
 
-fn anchor_captures() -> Vec<(String, String, usize)> {
-    crate::app_log::captured()
-        .into_iter()
-        .filter(|l| l.contains("view_anchor_capture"))
-        .filter_map(|l| {
-            let field = |name: &str| -> Option<String> {
-                let key = format!("\"{name}\":");
-                let start = l.find(&key)? + key.len();
-                let rest = &l[start..];
-                if let Some(r) = rest.strip_prefix('"') {
-                    Some(r[..r.find('"')?].to_owned())
-                } else {
-                    Some(rest[..rest.find([',', '}'])?].to_owned())
-                }
-            };
-            Some((
-                field("from_mode")?,
-                field("to_mode")?,
-                field("source_line")?.parse().ok()?,
-            ))
-        })
-        .collect()
-}
-
 /// Wheel-scroll without moving the caret, then switch modes. Editor -> Split narrows
 /// the source pane after the restore ran against the previous full-width layout, so
 /// the Split source pane (and the next capture from it) used to drift upward; leaving
@@ -380,25 +356,33 @@ fn wheel_scroll_then_editor_split_preview_keeps_source_line_anchor() {
         settle_more(&mut rt);
         assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
 
-        let start = anchor_captures().len();
-        rt.click("mode-split");
-        settle_more(&mut rt);
-        settle_more(&mut rt);
-        rt.click("mode-preview");
-        settle_more(&mut rt);
-        rt.click("mode-editor");
-        settle_more(&mut rt);
-        rt.click("mode-split");
-        settle_more(&mut rt);
-        settle_more(&mut rt);
-        rt.click("mode-editor");
-        settle_more(&mut rt);
+        // Read the shared anchor from this document's own state after each switch.
+        // `prepare_mode_switch` stores exactly the anchor it captures (and logs), so
+        // this observes the same value without depending on the process-wide
+        // diagnostic log, which other tests running in parallel also write to.
+        let mut caps: Vec<(&str, &str, usize)> = Vec::new();
+        let switch = |rt: &mut rune::Runtime<crate::workspace::State>,
+                      caps: &mut Vec<(&'static str, &'static str, usize)>,
+                      button: &str,
+                      from: &'static str,
+                      to: &'static str,
+                      extra_settle: bool| {
+            rt.click(button);
+            settle_more(rt);
+            if extra_settle {
+                settle_more(rt);
+            }
+            caps.push((from, to, shared_anchor(rt).0));
+        };
+        switch(&mut rt, &mut caps, "mode-split", "editor", "split", true);
+        switch(&mut rt, &mut caps, "mode-preview", "split", "preview", false);
+        switch(&mut rt, &mut caps, "mode-editor", "preview", "editor", false);
+        switch(&mut rt, &mut caps, "mode-split", "editor", "split", true);
+        switch(&mut rt, &mut caps, "mode-editor", "split", "editor", false);
 
-        let caps = anchor_captures();
-        let caps = &caps[start.min(caps.len())..];
         let line_of = |from: &str, to: &str| -> usize {
             caps.iter()
-                .find(|(f, t, _)| f == from && t == to)
+                .find(|(f, t, _)| *f == from && *t == to)
                 .unwrap_or_else(|| panic!("missing capture {from}->{to}: {caps:?}"))
                 .2
         };
@@ -410,7 +394,7 @@ fn wheel_scroll_then_editor_split_preview_keeps_source_line_anchor() {
         );
         let split_back = caps
             .iter()
-            .rfind(|(f, t, _)| f == "split" && t == "editor")
+            .rfind(|(f, t, _)| *f == "split" && *t == "editor")
             .map(|c| c.2)
             .unwrap();
         assert!(
@@ -422,6 +406,91 @@ fn wheel_scroll_then_editor_split_preview_keeps_source_line_anchor() {
                 editor_line * 10 >= total_lines * 9,
                 "bottom scroll should leave the viewport top near the end: line {editor_line} of {total_lines}"
             );
+        }
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, content);
+    }
+}
+
+/// Shared anchor of the active document as `(source_line, source_byte)`. Read from
+/// document state rather than the process-wide diagnostic log, which other tests
+/// running in parallel also write to.
+fn shared_anchor(rt: &rune::Runtime<crate::workspace::State>) -> (usize, usize) {
+    let anchor = rt
+        .state
+        .active_doc()
+        .unwrap()
+        .view_anchor
+        .current
+        .expect("shared anchor");
+    (anchor.source_line, anchor.source_byte)
+}
+
+/// Cycling Source -> Live Edit -> Split -> Preview -> Source without scrolling used to
+/// re-capture an approximate anchor from each intermediate mode, so the Source top
+/// line drifted upward a little on every cycle (#95). The canonical anchor must be
+/// reused while the user has not scrolled, and a user scroll in an intermediate mode
+/// must still become the new stable anchor.
+#[test]
+fn repeated_four_mode_cycles_do_not_drift_the_source_anchor() {
+    for steps in [6usize, 12, 17, 23] {
+        let f = Fixture::new();
+        let content = mixed_doc(40);
+        let path = f.file("four-mode-cycle.md", &content);
+        let mut rt = runtime(&[path]);
+        let id = rt.state.active_id().unwrap();
+        settle_more(&mut rt);
+        rt.click("mode-editor");
+        settle_more(&mut rt);
+        wheel_active_mode(&mut rt, Mode::Editor, id, steps);
+
+        let cycle = [Mode::Live, Mode::Split, Mode::Preview, Mode::Editor];
+        let mut anchor0 = None;
+        for round in 0..4 {
+            for mode in cycle {
+                rt.click(mode_button(mode));
+                settle_more(&mut rt);
+                settle_more(&mut rt);
+                let anchor = shared_anchor(&rt);
+                let (line0, byte0) = *anchor0.get_or_insert(anchor);
+                assert!(line0 > 1, "steps={steps}: wheel should scroll away from the top");
+                assert_eq!(
+                    anchor,
+                    (line0, byte0),
+                    "steps={steps} round={round}: switching to {mode:?} changed the shared anchor to {anchor:?}, canonical is {:?}",
+                    (line0, byte0)
+                );
+            }
+        }
+        let (line0, _) = anchor0.unwrap();
+
+        // Scroll in Live Edit: the new position must be adopted and then stay stable.
+        rt.click("mode-live");
+        settle_more(&mut rt);
+        wheel_active_mode(&mut rt, Mode::Live, id, 5);
+        let mut anchor1 = None;
+        for round in 0..4 {
+            let modes: &[Mode] = if round == 0 {
+                &[Mode::Split, Mode::Preview, Mode::Editor]
+            } else {
+                &cycle
+            };
+            for &mode in modes {
+                rt.click(mode_button(mode));
+                settle_more(&mut rt);
+                settle_more(&mut rt);
+                let anchor = shared_anchor(&rt);
+                let (line1, byte1) = *anchor1.get_or_insert(anchor);
+                assert!(
+                    line1 > line0 + 5,
+                    "steps={steps}: scrolling Live Edit must move the anchor: {line0} -> {line1}"
+                );
+                assert_eq!(
+                    anchor,
+                    (line1, byte1),
+                    "steps={steps} round={round}: after Live scroll, switching to {mode:?} changed the shared anchor to {anchor:?}, expected {:?}",
+                    (line1, byte1)
+                );
+            }
         }
         assert_eq!(rt.state.active_doc().unwrap().editor().text, content);
     }

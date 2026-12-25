@@ -131,6 +131,14 @@ pub(crate) struct ViewAnchorState {
     /// user scrolls the editor so a later wrap-width change (Editor <-> Split changes
     /// the source pane width) can re-place the same source line at the viewport top.
     pub(crate) editor_watch: Option<EditorAnchorWatch>,
+    /// The shared anchor (`current`) is canonical: it was established by a mode
+    /// switch or an Outline jump, and the user has not scrolled (or edited) since.
+    /// While set, the next mode switch reuses it instead of re-deriving a new
+    /// anchor from the intermediate mode's layout, whose block/landmark mapping
+    /// is only approximate and would otherwise drift a little on every switch (#95).
+    pub(crate) canonical: bool,
+    /// Editor content revision the canonical anchor was recorded against.
+    pub(crate) canonical_revision: u64,
 }
 
 /// Editor restore that must follow source layout changes after a mode switch.
@@ -148,6 +156,7 @@ impl ViewAnchorState {
     }
 
     pub(crate) fn reset_for_reload(&mut self) {
+        self.canonical = false;
         self.editor_watch = None;
         self.current = None;
         self.pending = None;
@@ -463,10 +472,22 @@ pub(crate) fn prepare_mode_switch(d: &mut Document, from: Mode, to: Mode) {
     if from == to || d.large.is_some() || !d.resident() {
         return;
     }
-    let anchor = if let Some(pending) = d.view_anchor.pending.as_ref()
-        && !pending.is_done()
+    let revision = d.editor().content_revision();
+    let unfinished = d
+        .view_anchor
+        .pending
+        .as_ref()
+        .filter(|p| !p.is_done())
+        .map(|p| p.anchor);
+    let anchor = if let Some(pending_anchor) = unfinished {
+        pending_anchor
+    } else if d.view_anchor.canonical
+        && d.view_anchor.canonical_revision == revision
+        && let Some(kept) = d.view_anchor.current
     {
-        pending.anchor
+        // No user scroll or edit since the anchor was established: keep the exact
+        // canonical anchor rather than re-capturing an approximate one (#95).
+        kept
     } else {
         let fresh = match from {
             Mode::Preview => d
@@ -520,6 +541,8 @@ pub(crate) fn prepare_mode_switch(d: &mut Document, from: Mode, to: Mode) {
     };
 
     d.view_anchor.current = Some(anchor);
+    d.view_anchor.canonical = true;
+    d.view_anchor.canonical_revision = revision;
     // Editor <-> Split changes the source pane width, and the source layout snapshot
     // can still describe the previous width when the editor restore first runs.
     // Keep the anchor so the restore can be redone once the new layout is published.
@@ -555,16 +578,18 @@ pub(crate) fn record_heading_anchor(d: &mut Document, source_byte: usize) {
     if !d.resident() {
         return;
     }
-    let text = d.editor().text.as_str();
-    let byte = clamp_char_boundary(text, source_byte);
+    let byte = clamp_char_boundary(d.editor().text.as_str(), source_byte);
+    let len = d.editor().text.len();
+    d.view_anchor.canonical = true;
+    d.view_anchor.canonical_revision = d.editor().content_revision();
     d.view_anchor.current = Some(DocumentAnchor {
         source_byte: byte,
-        source_line: line_number_at_byte(text, byte),
+        source_line: line_number_at_byte(d.editor().text.as_str(), byte),
         local_offset: 0.,
-        fraction: if text.is_empty() {
+        fraction: if len == 0 {
             0.
         } else {
-            (byte as f32 / text.len() as f32).clamp(0., 1.)
+            (byte as f32 / len as f32).clamp(0., 1.)
         },
         at_bottom: false,
         kind: AnchorKind::Heading,
@@ -573,7 +598,15 @@ pub(crate) fn record_heading_anchor(d: &mut Document, source_byte: usize) {
     });
 }
 
+/// A link jump or other explicit navigation moved the viewport without a user
+/// scroll gesture; the next mode switch must capture the new position.
+pub(crate) fn release_canonical_anchor(d: &mut Document) {
+    d.view_anchor.canonical = false;
+}
+
 pub(crate) fn cancel_pending_by_user_scroll(d: &mut Document, pane: &'static str, scroll_y_after: f32) {
+    // The user moved the viewport: the next mode switch captures a fresh anchor.
+    d.view_anchor.canonical = false;
     d.view_anchor.editor_watch = None;
     if let Some(pending) = d.view_anchor.pending.take() {
         if !pending.is_done() {
@@ -591,6 +624,9 @@ pub(crate) fn cancel_pending_by_user_scroll(d: &mut Document, pane: &'static str
 }
 
 pub(crate) fn supersede_pending(d: &mut Document, pane: &'static str) {
+    // Outline navigation moves the viewport; `record_heading_anchor` then stores
+    // the heading as the new canonical anchor when the heading is known.
+    d.view_anchor.canonical = false;
     d.view_anchor.editor_watch = None;
     if let Some(pending) = d.view_anchor.pending.take() {
         if !pending.is_done() {

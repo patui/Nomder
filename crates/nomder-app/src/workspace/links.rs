@@ -199,6 +199,9 @@ impl State {
             return;
         }
         self.pending_top = Some(id);
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            super::view_anchor::release_canonical_anchor(d);
+        }
         self.apply_pending_top(id, tx);
         // A newly activated tab mounts its preview later and restores its own
         // saved position; re-apply the top after that.
@@ -265,6 +268,9 @@ impl State {
             return true;
         }
         self.show_preview(tx);
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            super::view_anchor::release_canonical_anchor(d);
+        }
         if self.active_doc().is_some_and(continuous_screen) {
             if let Some(r) = self.active_doc_mut().and_then(|d| d.large.as_mut()) {
                 r.find = None;
