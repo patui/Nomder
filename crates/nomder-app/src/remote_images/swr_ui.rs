@@ -131,9 +131,11 @@ fn stale_pixels_never_flash() {
     fn fixture(_: &Url, _: usize, old: Option<&disk::Meta>) -> Result<Reply, &'static str> {
         let phase = PHASE.load(Ordering::SeqCst);
         STARTED.store(phase, Ordering::SeqCst);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // Hold the mock response until the test releases it. A wall-clock limit here
+        // races slow software-GPU frames: the stale pixels can already be on screen
+        // while the held response is still correct, and a panic on this worker kills
+        // revalidation before the test can release it. The test thread bounds the wait.
         while RELEASE.load(Ordering::SeqCst) < phase {
-            assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(3));
         }
         let outcome = match phase {
@@ -195,17 +197,29 @@ fn stale_pixels_never_flash() {
             s.remote_images.borrow_mut().service = Some(service);
             s.open(std::slice::from_ref(&a));
         });
-        let deadline = Instant::now() + Duration::from_secs(8);
+        // Bound by rendered frames, not wall time. Under software Vulkan a single
+        // headless frame can exceed several seconds when the machine is busy, which
+        // made the old 8 s deadline fail even though the cached pixels draw while
+        // the response is held. The pixel check itself is unchanged.
+        const MAX_HELD_FRAMES: usize = 120;
+        let started_wait = Instant::now();
+        let mut frames = 0usize;
+        let mut saw_red = false;
         loop {
             let (frame, _) = rt.step_and_read_rgba().unwrap();
+            frames += 1;
+            saw_red |= has_color(&frame.bytes, true);
             if has_color(&frame.bytes, true)
                 && (phase == 4 || STARTED.load(Ordering::SeqCst) == phase)
             {
                 break;
             }
             assert!(
-                Instant::now() < deadline,
-                "stale pixels did not draw with response held"
+                frames < MAX_HELD_FRAMES,
+                "phase {phase}: stale pixels did not draw with response held after {frames} frames ({:?}); red_seen={saw_red}; revalidation_started={}; revalidation_finished={}",
+                started_wait.elapsed(),
+                STARTED.load(Ordering::SeqCst),
+                FINISHED.load(Ordering::SeqCst),
             );
             std::thread::sleep(Duration::from_millis(4));
         }
