@@ -185,3 +185,52 @@ pub fn push_version_resource(out: &mut Vec<u8>, pkg_version: &str, build_version
         &version_info(pkg_version, build_version),
     );
 }
+
+use std::path::{Path, PathBuf};
+
+/// Resolves a path reported by git (`rev-parse --git-path`) or `git ls-files`
+/// against the workspace root.
+///
+/// Git runs with `-C <workspace root>`, so relative results such as `.git/HEAD`
+/// are relative to that root. Linked worktrees report absolute git metadata
+/// paths, which are returned unchanged. The result must be joined exactly once;
+/// joining twice produced non-existent paths that Cargo never watched (#90).
+pub fn resolve_git_reported_path(workspace_root: &Path, path: &str) -> PathBuf {
+    let path = Path::new(path.trim());
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        workspace_root.join(path)
+    }
+}
+
+/// Chooses what to watch for the ref that `HEAD` points at.
+///
+/// Returns the loose ref file when it exists. When the ref is packed, returns
+/// the nearest existing ancestor directory so that creating the loose ref is
+/// noticed. Returns `None` when nothing suitable exists, so a missing path is
+/// never emitted (Cargo reruns the build script on every build for missing
+/// watched paths).
+pub fn ref_watch_target(
+    ref_path: &Path,
+    is_file: &dyn Fn(&Path) -> bool,
+    is_dir: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if ref_path.as_os_str().is_empty() {
+        return None;
+    }
+    if is_file(ref_path) {
+        return Some(ref_path.to_path_buf());
+    }
+    let mut parent = ref_path.parent();
+    while let Some(dir) = parent {
+        if dir.as_os_str().is_empty() {
+            return None;
+        }
+        if is_dir(dir) {
+            return Some(dir.to_path_buf());
+        }
+        parent = dir.parent();
+    }
+    None
+}

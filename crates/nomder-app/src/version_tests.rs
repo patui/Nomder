@@ -3,7 +3,11 @@
 #[path = "../build_support.rs"]
 mod build_support;
 
-use build_support::{format_build_version, parse_semver_core, push_version_resource, version_info};
+use build_support::{
+    format_build_version, parse_semver_core, push_version_resource, ref_watch_target,
+    resolve_git_reported_path, version_info,
+};
+use std::path::{Path, PathBuf};
 
 #[test]
 fn semver_core_parses_releases_and_prereleases() {
@@ -271,4 +275,78 @@ fn version_resource_record_header_is_rt_version() {
     );
     assert_eq!(u16_at(&res, offset + 22), 0x0409, "language");
     assert_eq!(&res[offset + 32..offset + 32 + data.len()], &data[..]);
+}
+
+// #90: git metadata paths must be resolved against the workspace root exactly once.
+
+#[test]
+fn relative_git_metadata_paths_resolve_once_against_the_workspace_root() {
+    let root = Path::new("/ws/nomder/crates/nomder-app/../..");
+    for relative in [
+        ".git/HEAD",
+        ".git/index",
+        ".git/packed-refs",
+        ".git/refs/tags",
+        "README.md",
+    ] {
+        assert_eq!(
+            resolve_git_reported_path(root, relative),
+            root.join(relative),
+            "{relative}"
+        );
+    }
+    // Surrounding whitespace/newlines from git output are ignored.
+    assert_eq!(
+        resolve_git_reported_path(root, ".git/HEAD\n"),
+        root.join(".git/HEAD")
+    );
+}
+
+#[test]
+fn absolute_worktree_git_metadata_paths_are_kept_unchanged() {
+    let root = Path::new("../..");
+    for absolute in [
+        "/ws/nomder/.git/worktrees/task/HEAD",
+        "/ws/nomder/.git/worktrees/task/index",
+        "/ws/nomder/.git/packed-refs",
+        "/ws/nomder/.git/refs/heads/grok/issue-90",
+    ] {
+        assert_eq!(
+            resolve_git_reported_path(root, absolute),
+            PathBuf::from(absolute)
+        );
+    }
+}
+
+#[test]
+fn selected_ref_watch_prefers_the_loose_ref_file() {
+    let target = ref_watch_target(
+        Path::new("/g/.git/refs/heads/master"),
+        &|p| p == Path::new("/g/.git/refs/heads/master"),
+        &|_| true,
+    );
+    assert_eq!(target, Some(PathBuf::from("/g/.git/refs/heads/master")));
+}
+
+#[test]
+fn packed_selected_ref_watches_the_nearest_existing_directory() {
+    // refs/heads/grok does not exist yet: fall back to refs/heads.
+    let dirs = ["/g/.git/refs/heads", "/g/.git/refs", "/g/.git"];
+    let target = ref_watch_target(
+        Path::new("/g/.git/refs/heads/grok/issue-90"),
+        &|_| false,
+        &|p| dirs.iter().any(|d| p == Path::new(d)),
+    );
+    assert_eq!(target, Some(PathBuf::from("/g/.git/refs/heads")));
+}
+
+#[test]
+fn missing_ref_without_any_directory_is_not_watched() {
+    assert_eq!(
+        ref_watch_target(Path::new("/g/.git/refs/heads/master"), &|_| false, &|_| {
+            false
+        }),
+        None
+    );
+    assert_eq!(ref_watch_target(Path::new(""), &|_| true, &|_| true), None);
 }
