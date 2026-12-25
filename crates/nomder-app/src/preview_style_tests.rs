@@ -122,7 +122,7 @@ fn github_preview_shares_nomder_gutters_and_available_width_in_preview_and_split
                 let (baseline, size, color) = geometry(&rt);
                 choose_preview(&mut rt, "settings-github");
                 let (github, new_size, new_color) = geometry(&rt);
-                let gutter = if split { 18. } else { 27. };
+                let gutter = if split { 12. } else { 16. }; // compact Preview inset (#149)
                 assert!((github[0] - gutter).abs() < 1., "{github:?}");
                 assert!((github[1] - gutter).abs() < 1., "{github:?}");
                 assert!(

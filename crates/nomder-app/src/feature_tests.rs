@@ -1344,8 +1344,8 @@ fn adaptive_plain_preview_records_width_without_an_extra_root_view() {
     let key = format!("scroll-{}", doc.id);
     let viewport = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()))
         .expect("mounted preview viewport");
-    let width = (viewport.rect[2] - 54.).floor() as u32; // 27-point padding per side
-    assert_eq!(width, 903, "focused reading reserves no left workspace width");
+    let width = (viewport.rect[2] - 32.).floor() as u32; // 16-point padding per side (#149)
+    assert_eq!(width, 925, "focused reading reserves no left workspace width");
     assert_eq!(doc.reading_position.body_widths[0], Some(width));
     assert_eq!(rt.present_view_commits() - before, 1);
 }
