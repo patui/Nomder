@@ -27,6 +27,7 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
                 return;
             }
             if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
+                reconcile_editor_anchor_after_layout(d, tx);
                 if try_apply_editor_restore(d, Some(pos), tx) {
                     d.scroll_sync.positions[0] = pos;
                     return;
@@ -302,6 +303,61 @@ pub(super) fn observe_content(el: El, d: &Document) -> El {
     })
 }
 
+/// Signature of the source layout: laid-out text width and content height.
+fn editor_layout_sig(d: &Document) -> Option<(u32, u32)> {
+    let rect = d.scroll_sync.source.text_rect()?;
+    Some((rect[2].to_bits(), rect[3].to_bits()))
+}
+
+fn editor_layout_changed_since_restore(d: &Document) -> bool {
+    let Some(watch) = d.view_anchor.editor_watch.as_ref() else {
+        return false;
+    };
+    if !d.scroll_sync.source.is_wrap_settled() {
+        return false;
+    }
+    match (watch.layout_sig, editor_layout_sig(d)) {
+        (Some(before), Some(now)) => before != now,
+        _ => false,
+    }
+}
+
+/// After a mode-switch restore finished, the source pane can still be re-wrapped
+/// (Editor -> Split narrows it, Split -> Editor widens it). Re-place the anchor
+/// once the new layout is published, unless the user scrolled meanwhile.
+pub(crate) fn reconcile_editor_anchor_after_layout(d: &mut Document, tx: &mut Tx) {
+    if !d.mode.editor() || d.mode == Mode::Live {
+        return;
+    }
+    if d.view_anchor
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.need_editor)
+    {
+        return;
+    }
+    if !editor_layout_changed_since_restore(d) {
+        return;
+    }
+    let Some(watch) = d.view_anchor.editor_watch else {
+        return;
+    };
+    let Some(layout) = d.scroll_sync.source.snapshot() else {
+        return;
+    };
+    let anchor = watch.anchor;
+    let target_y = if anchor.source_byte == 0 && anchor.local_offset <= 0.5 && !anchor.at_bottom {
+        0.
+    } else {
+        let byte = anchor.source_byte.min(d.editor().text.len());
+        (layout.y_for_byte(byte) + layout.pad_y() + anchor.local_offset).max(0.)
+    };
+    let sig = editor_layout_sig(d);
+    if let Some(w) = d.view_anchor.editor_watch.as_mut() {
+        w.layout_sig = sig;
+    }
+    tx.scroll_to_instant(format!("editor-scroll-{}", d.id), 0., target_y);
+}
 
 /// Restore the Source/Editor viewport to the shared mode-switch anchor (#95).
 pub(crate) fn try_apply_editor_restore(
@@ -320,7 +376,17 @@ pub(crate) fn try_apply_editor_restore(
     let from = pending.from_mode;
     let to = pending.to_mode;
     let anchor = pending.anchor;
+    let relayout = editor_layout_changed_since_restore(d);
+    let Some(pending) = d.view_anchor.pending.as_mut().filter(|p| p.need_editor) else {
+        return false;
+    };
     if let Some(target_y) = pending.editor_applied_y {
+        if relayout {
+            // The source layout was re-wrapped (Editor <-> Split changes the pane
+            // width) after this target was computed from the previous width.
+            d.view_anchor.pending.as_mut().unwrap().editor_applied_y = None;
+            return try_apply_editor_restore(d, position, tx);
+        }
         if let Some(pos) = position {
             let clamped = target_y.min(pos.max[1].max(0.));
             if (pos.offset[1] - clamped).abs() <= 2.5 || pos.max[1] <= 0.5 {
@@ -372,6 +438,10 @@ pub(crate) fn try_apply_editor_restore(
             .or(cached)
             .filter(|p| p.max[1] > 0.5)
             .map_or(raw_y, |p| raw_y.min(p.max[1]));
+        let sig = editor_layout_sig(d);
+        if let Some(w) = d.view_anchor.editor_watch.as_mut() {
+            w.layout_sig = sig;
+            }
         let pending = d.view_anchor.pending.as_mut().unwrap();
         pending.editor_applied_y = Some(target_y);
         if position.is_some_and(|p| (p.offset[1] - target_y).abs() <= 1.0) {
@@ -407,6 +477,7 @@ pub(crate) fn poll_view_anchor_restores(s: &mut State, tx: &mut Tx) {
         {
             try_apply_editor_restore(d, None, tx);
         }
+        reconcile_editor_anchor_after_layout(d, tx);
         if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_preview && p.preview_applied_y.is_none())
             && d.mode.preview()
         {

@@ -308,3 +308,121 @@ fn view_anchor_and_outline_diagnostics_are_structured_and_privacy_safe() {
         "privacy leak detected in diagnostics: {logs:?}"
     );
 }
+
+/// Long mixed document: headings, paragraphs, lists, tables, fenced code and quotes.
+fn mixed_doc(sections: usize) -> String {
+    let mut s = String::new();
+    for i in 1..=sections {
+        s.push_str(&format!("## Section {i:02}\n\n"));
+        for p in 0..3 {
+            s.push_str(&format!(
+                "Paragraph {p} of section {i:02}. Some text that wraps across the line to make realistic heights. Some text that wraps across the line to make realistic heights.\n\n"
+            ));
+        }
+        for k in 0..4 {
+            s.push_str(&format!("- List item {k} in section {i:02}\n"));
+        }
+        s.push_str("\n| Col A | Col B | Col C |\n|---|---|---|\n");
+        for k in 0..4 {
+            s.push_str(&format!("| a{k} | b{k} | c{k} |\n"));
+        }
+        s.push_str("\n```rust\n");
+        for k in 0..8 {
+            s.push_str(&format!("let value_{k} = {k};\n"));
+        }
+        s.push_str("```\n\n");
+        s.push_str(&format!("> Quote in section {i:02}.\n\n"));
+    }
+    s
+}
+
+fn anchor_captures() -> Vec<(String, String, usize)> {
+    crate::app_log::captured()
+        .into_iter()
+        .filter(|l| l.contains("view_anchor_capture"))
+        .filter_map(|l| {
+            let field = |name: &str| -> Option<String> {
+                let key = format!("\"{name}\":");
+                let start = l.find(&key)? + key.len();
+                let rest = &l[start..];
+                if let Some(r) = rest.strip_prefix('"') {
+                    Some(r[..r.find('"')?].to_owned())
+                } else {
+                    Some(rest[..rest.find([',', '}'])?].to_owned())
+                }
+            };
+            Some((
+                field("from_mode")?,
+                field("to_mode")?,
+                field("source_line")?.parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+/// Wheel-scroll without moving the caret, then switch modes. Editor -> Split narrows
+/// the source pane after the restore ran against the previous full-width layout, so
+/// the Split source pane (and the next capture from it) used to drift upward; leaving
+/// Split for Preview then landed far above the reading position (#95).
+#[test]
+fn wheel_scroll_then_editor_split_preview_keeps_source_line_anchor() {
+    for (sections, steps) in [(32usize, 80usize), (32, 16), (96, 200), (96, 30)] {
+        let f = Fixture::new();
+        let content = mixed_doc(sections);
+        let total_lines = content.lines().count();
+        let path = f.file("mixed-anchor.md", &content);
+        let mut rt = runtime(&[path]);
+        let id = rt.state.active_id().unwrap();
+        settle_more(&mut rt);
+
+        wheel_active_mode(&mut rt, Mode::Preview, id, steps);
+        rt.click("mode-editor");
+        settle_more(&mut rt);
+        assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
+
+        let start = anchor_captures().len();
+        rt.click("mode-split");
+        settle_more(&mut rt);
+        settle_more(&mut rt);
+        rt.click("mode-preview");
+        settle_more(&mut rt);
+        rt.click("mode-editor");
+        settle_more(&mut rt);
+        rt.click("mode-split");
+        settle_more(&mut rt);
+        settle_more(&mut rt);
+        rt.click("mode-editor");
+        settle_more(&mut rt);
+
+        let caps = anchor_captures();
+        let caps = &caps[start.min(caps.len())..];
+        let line_of = |from: &str, to: &str| -> usize {
+            caps.iter()
+                .find(|(f, t, _)| f == from && t == to)
+                .unwrap_or_else(|| panic!("missing capture {from}->{to}: {caps:?}"))
+                .2
+        };
+        let editor_line = line_of("editor", "split");
+        let split_line = line_of("split", "preview");
+        assert!(
+            split_line + 3 >= editor_line && split_line <= editor_line + 3,
+            "sections={sections} steps={steps}: Split -> Preview captured line {split_line}, but Source was at line {editor_line} (total {total_lines}): {caps:?}"
+        );
+        let split_back = caps
+            .iter()
+            .rfind(|(f, t, _)| f == "split" && t == "editor")
+            .map(|c| c.2)
+            .unwrap();
+        assert!(
+            split_back + 3 >= editor_line && split_back <= editor_line + 3,
+            "sections={sections} steps={steps}: Split -> Editor captured line {split_back}, expected about {editor_line}: {caps:?}"
+        );
+        if steps >= 80 {
+            assert!(
+                editor_line * 10 >= total_lines * 9,
+                "bottom scroll should leave the viewport top near the end: line {editor_line} of {total_lines}"
+            );
+        }
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, content);
+    }
+}
