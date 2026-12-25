@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import mmap
 import os
 import platform
 from pathlib import Path
@@ -114,6 +115,14 @@ def conflict_run(binary, out):
         # Inspect actual dirty editor before process exit; never save over external bytes.
         assert c.text_(ui, "PRIVATE131_DIRTY"), "unsaved buffer was lost"
         assert doc.read_bytes() == EXTERNAL
+        # The forced-close path need not flush a pending background log line.
+        # Observe the already written refusal diagnostic before leaving the host.
+        def logged_refusal():
+            raw = "\n".join(p.read_text(encoding="utf-8") for p in (root / "profile" / "logs").glob("nomder-app*.log"))
+            return any("\"target\":\"history_contract\"" in line and any(
+                marker in line for marker in ("\"event\":\"invalidated\"", "\"event\":\"admission\"", "owner_changed", "safety_refused")
+            ) for line in raw.splitlines())
+        c.wait(logged_refusal, "external refusal diagnostic not written")
     logs = records(root)
     assert any(
         x["event"] in ("invalidated", "admission")
@@ -132,12 +141,16 @@ def conflict_run(binary, out):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary", type=Path, required=True)
-    p.add_argument("--commit", required=True, help="exact built candidate commit, recorded separately")
+    p.add_argument("--commit", required=True, help="exact clean built candidate commit")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     binary = a.binary.resolve()
+    assert len(a.commit) == 40 and all(ch in "0123456789abcdef" for ch in a.commit), "invalid full commit SHA"
+    expected = ("+dev." + a.commit[:7]).encode()
+    with binary.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as elf:
+        assert elf.find(expected) != -1 and elf.find(expected + b".dirty") == -1, "wrong or dirty build identity"
     checks = []
     for case in (path_run, conflict_run):
         checks.append(case(binary, out))
