@@ -466,3 +466,45 @@ native code 或可交互对象。
   accepted 换行日志必须落在第二次动作时间区间。诊断脚本对字段/枚举实施
   白名单，Source 回退使用固定 target_mode=source，不使用可能与链接
   destination 混淆的命名。
+
+## P0 #107 — certified deletion intent and reachable recovery
+
+- Deletion of existing bytes is a distinct input intent, not proposed new text.
+  Before the focused Live field or cell can mutate, a disposable plain native
+  TextEdit resolves platform key semantics (including word, grapheme, line and
+  directed selection). Its exact contiguous deletion must match the current
+  authenticated selection, or have the collapsed caret at one end. No source
+  or clipboard mutation is performed by this probe. A certified native
+  post-event pure deletion uses the same planning path; an unknown mutation
+  with new payload retains the existing Pending input safety contract.
+- In the source projection, first reuse established structural joins and
+  exact splices. Within a certified physical row, an inline mark certificate
+  records the exact open/close byte ranges and visible extent. A fully covered
+  run may remove its paired markers; partially covered runs do not grant that
+  permission. Reparse the candidate, prove the exact visible result, translated
+  untouched hidden bytes and marker identities, structural/list/raw/object
+  continuity and valid Unicode boundaries. A terminal paragraph may shrink
+  across an existing whitespace-only EOL edge if the original untouched edge
+  bytes and every other root are proven unchanged. Cells retain their distinct
+  authenticated identity and reuse the existing complete-inline deletion plan.
+  No normalization, reconstruction or implicit surgery across protected roots.
+- Each accepted intent performs only the existing canonical source transaction
+  and Undo with the original directional selection; Cut updates the clipboard
+  with the selected visible text only after that transaction succeeds. A
+  certified pure deletion that cannot be proven is a refusal, not an unapplied
+  draft. It retains source/selection and permits immediate subsequent input
+  and mode switching. Genuine unapplied paste, typed text, external conflict,
+  active composition and object drafts retain the original explicit recovery
+  safety gate. Mixed-root select-all and arbitrary cross-object deletion remain
+  separately tracked under #110 rather than treating safe refusal as complete
+  editing support.
+- The existing recovery banner adopts width-responsive layout and keyboard
+  focusability for both Copy Attempt and Discard Attempt; mode guards explain
+  which real pending/composition/object/conflict state is protecting the
+  document. Local typed diagnostics distinguish deletion route, range outcome
+  and recovery decisions using only bounded numeric/enum data; never include
+  source, document path, links, clipboard or IME contents. Native acceptance
+  includes actual first-action word/drag deletion, both selection directions,
+  visible clipboard, exact Undo/Redo and saved bytes, long mixed-document
+  sequences, same-field input after refusal, and real narrow-window Copy and
+  Discard recovery. Source and Split retain their existing native editing path.

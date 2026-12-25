@@ -56,9 +56,14 @@ def do_exact(binary,run,authored,visible,selected,desired,after,op,reverse,basel
         assert len(token.encode())==abs(prior[0]-prior[1]);screen(ui,run,"actual-directed-before")
         no_write(p,raw,st);change(ui,op)
         if baseline or negative:
-            if op=="Cut":
+            if op=="Cut" or negative and not baseline:
                 t("cell",ui,start,2,0,visible);t("selected",ui,start,2,0,prior);no_pending(ui);no_write(p,raw,st)
-                screen(ui,run,"actual-refused-cut-original-selection")
+                screen(ui,run,"actual-refused-delete-original-selection")
+                # A pure delete contributes no attempted new text. The same
+                # strict refusal no longer creates a recovery lock or changes
+                # clipboard/selection. Verify an actual mode transition.
+                ui.tap("mode-preview");c("idle",ui);assert not node(ui,"input"),"refusal blocked mode change"
+                c("mode",ui,"live",shown);t("cell",ui,start,2,0,visible);t("selected",ui,start,2,0,prior)
                 c("consume_seed",ui,seed);c("exact",seed,"KEEP");return_target(ui,shown)
                 t("cell",ui,start,2,0,visible);t("selected",ui,start,2,0,prior);no_write(p,raw,st)
             else:
@@ -70,7 +75,7 @@ def do_exact(binary,run,authored,visible,selected,desired,after,op,reverse,basel
             # Fresh target's untouched bytes and empty local history.
             key(ui,"z",cmd=True);c("idle",ui);no_write(p,raw,st)
             c("history_empty",ui,run,"actual-no-history-after-refusal");no_write(p,raw,st)
-            return dict(grid=grid,original_direction=prior,old_markers_protected=True,baseline_gap=("COMPLETE_RICH_SELECTION_REFUSED" if baseline else None),no_write=True,clipboard_unchanged=op=="Cut",attempt_exact=op!="Cut")
+            return dict(grid=grid,original_direction=prior,old_markers_protected=True,baseline_gap=("COMPLETE_RICH_SELECTION_REFUSED" if baseline else None),no_write=True,clipboard_unchanged=op=="Cut" or negative and not baseline,attempt_exact=baseline and op!="Cut",refused_without_lock=negative and not baseline)
         n=t("cell",ui,start,2,0,after);caret=[len(visible[:lo].encode())]*2;t("selected",ui,start,2,0,caret);no_pending(ui)
         # Same-identity unselected fourth/first/second cell still renders the
         # original value. Exact bytes on save independently protect all peers.
@@ -221,12 +226,17 @@ def verbatim_selected_marker_protected(binary,run):
 
 
 def collapsed_final_glyph_protected(binary,run):
-    raw,shown,start=r("fixture","**X**")
+    # The exact physical one-grapheme Delete intent is now authority for
+    # the complete certified mark, not unbounded implicit marker surgery.
+    raw,shown,start=r("fixture","**X**");want=raw.replace("| **X** | Peer |","|  | Peer |")
+    assert raw!=want
     with c("host",binary,run,raw,shown,duration=240)as(ui,p,st):
-        r("focus",ui,start,"X");key(ui,"End",cmd=True);t("selected",ui,start,1,0,[1,1]);key(ui,"Backspace");pending(ui);no_write(p,raw,st)
-        screen(ui,run,"actual-collapsed-removal-no-implicit-marker-authority")
-        ui.tap("live-cell-discard");t("cell",ui,start,1,0,"X");t("selected",ui,start,1,0,[1,1]);no_pending(ui);no_write(p,raw,st)
-        return dict(collapsed_not_implicit_whole_run_delete=True,exact_source=True)
+        r("focus",ui,start,"X");key(ui,"End",cmd=True);t("selected",ui,start,1,0,[1,1]);key(ui,"Backspace")
+        t("cell",ui,start,1,0,"");t("selected",ui,start,1,0,[0,0]);no_pending(ui);save(ui,p,want)
+        screen(ui,run,"actual-collapsed-complete-run-exact")
+        key(ui,"z",cmd=True);t("cell",ui,start,1,0,"X");t("selected",ui,start,1,0,[1,1]);save(ui,p,raw)
+        key(ui,"z",cmd=True,shift=True);t("cell",ui,start,1,0,"");t("selected",ui,start,1,0,[0,0]);save(ui,p,want)
+        return dict(collapsed_certified_whole_run_delete=True,exact_source=True,one_undo_redo=True)
 
 
 def bare_single_column_protected(binary,run):
@@ -236,9 +246,18 @@ def bare_single_column_protected(binary,run):
         c("seed",ui,seed);return_target(ui,shown);t("grid",ui,start,2,1);r("focus",ui,start,"X");prior=t("select_all",ui,start,1,0,"X",True)
         key(ui,"x",cmd=True);t("cell",ui,start,1,0,"X");t("selected",ui,start,1,0,prior);no_pending(ui);no_write(p,raw,st)
         c("consume_seed",ui,seed);c("exact",seed,"KEEP");return_target(ui,shown);t("selected",ui,start,1,0,prior)
-        key(ui,"Delete");pending(ui);no_write(p,raw,st);screen(ui,run,"actual-table-shape-deletion-refused")
-        ui.tap("live-cell-discard");t("cell",ui,start,1,0,"X");t("selected",ui,start,1,0,prior);t("grid",ui,start,2,1);no_write(p,raw,st)
-        return dict(original_single_column_identity=True,clipboard_seed_preserved=True,exact_source=True)
+        key(ui,"Delete");no_pending(ui);no_write(p,raw,st);screen(ui,run,"actual-table-shape-deletion-refused-without-lock")
+        t("cell",ui,start,1,0,"X");t("selected",ui,start,1,0,prior);t("grid",ui,start,2,1);no_write(p,raw,st)
+        # Same active native child, immediately after refused Delete: a
+        # normal keystroke must still edit the intended rich cell.
+        key(ui,"End",cmd=True);evt(ui,type="type",text="Q");t("cell",ui,start,1,0,"XQ");no_pending(ui)
+        c("mode",ui,"editor",raw.replace("**X**","**XQ**",1));key(ui,"z",cmd=True);c("display",ui,raw);save(ui,p,raw)
+        c("mode",ui,"live",shown);r("focus",ui,start,"X");t("select_all",ui,start,1,0,"X",True)
+        c("consume_seed",ui,seed);c("exact",seed,"KEEP");return_target(ui,shown)
+        t("cell",ui,start,1,0,"X");t("selected",ui,start,1,0,prior)
+        c("history_empty",ui,run);c("mode",ui,"live",shown);no_pending(ui);no_write(p,raw,st)
+        c("mode",ui,"preview");c("mode",ui,"live",shown);t("grid",ui,start,2,1)
+        return dict(original_single_column_identity=True,clipboard_seed_preserved=True,exact_source=True,refused_without_lock=True,mode_roundtrip=True)
 
 
 def main():

@@ -11,6 +11,7 @@ mod image_commands;
 mod body_commands;
 mod joins;
 mod newline;
+mod delete;
 pub use newline::{LineBreak, LineBreakKind, LineEnding};
 mod proof;
 mod table_commands;
@@ -336,6 +337,7 @@ impl Projection {
         let now = self.reproject(raw)?;
         if now.visible != self.visible
             || now.hidden != self.hidden
+            || now.inline_marks != self.inline_marks
             || now.runs != self.runs
             || now.lines != self.lines
             || now.raw_blocks != self.raw_blocks
@@ -345,6 +347,7 @@ impl Projection {
             || now.tables != self.tables
             || now.images != self.images
             || now.math_objects != self.math_objects
+            || now.diagram_objects != self.diagram_objects
         {
             return Err(Refusal::Stale);
         }

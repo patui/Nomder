@@ -301,69 +301,33 @@ pub(super) fn pane(
     } else {
         None
     };
+    // Unapplied text is genuine recovery state, not a toast. Its actions
+    // stay in the viewport chrome and wrap independently of the document,
+    // including a narrow reading area with Files open.
     if l.pending.is_some() {
         pane = pane.child(
-            row()
-                .key("live-pending")
-                .w_full()
-                .px(12.)
-                .gap(5.)
-                .items_center()
-                .child(text("Unapplied edit. Your Markdown is unchanged."))
-                .child(super::controls::button(
-                    "live-copy-pending",
-                    "Copy attempted version",
-                    s.dark,
-                    move |s, tx| {
-                        if let Some(p) = s
-                            .active_doc()
-                            .filter(|d| target.matches(d))
-                            .and_then(|d| d.live.as_ref())
-                            .and_then(|l| l.pending.as_ref())
-                        {
-                            tx.copy(p.clone())
-                        }
-                    },
-                ))
-                .child(super::controls::button(
-                    "live-discard",
-                    "Discard attempted edit",
-                    s.dark,
-                    move |s, tx| {
-                        if let Some(l) = s
-                            .active_doc_mut()
-                            .filter(|d| target.matches(d))
-                            .and_then(|d| d.live.as_mut())
-                        {
-                            l.pending = None;
-                        }
-                        s.status.clear();
-                        tx.focus("input", false);
-                    },
-                )),
+            col().key("live-pending").role("status").w_full().min_w(0.).px(8.).gap(3.)
+                .child(text("Unapplied edit. Your Markdown is unchanged.").font(k.ty.small).color(k.c.text_base).w_full().wrap())
+                .child(row().w_full().min_w(0.).gap(4.).flex_wrap().items_center()
+                    .child(super::controls::button("live-copy-pending","Copy attempt",s.dark,
+                        move |s,tx|s.copy_pending_live(target,tx))
+                        .label("Copy attempted version").press_on_return().tab_always(true))
+                    .child(super::controls::button("live-discard","Discard edit",s.dark,
+                        move |s,tx|s.discard_pending_live(target,tx))
+                        .label("Discard attempted edit").press_on_return().tab_always(true))),
         );
     }
     if l.pending_cell.is_some() {
         pane = pane.child(
-            row()
-                .key("live-pending-cell")
-                .w_full()
-                .px(12.)
-                .gap(6.)
-                .items_center()
-                .child(text("Unapplied table cell. Your Markdown is unchanged."))
-                .child(super::controls::button(
-                    "live-cell-copy-pending",
-                    "Copy attempted cell text",
-                    s.dark,
-                    move |s, tx| s.copy_pending_cell(target, tx),
-                ))
-                .child(super::controls::button(
-                    "live-cell-discard",
-                    "Discard attempted cell edit",
-                    s.dark,
-                    move |s, tx| s.discard_pending_cell(target, tx),
-                )),
+            col().key("live-pending-cell").role("status").w_full().min_w(0.).px(8.).gap(3.)
+                .child(text("Unapplied table cell. Your Markdown is unchanged.").font(k.ty.small).color(k.c.text_base).w_full().wrap())
+                .child(row().w_full().min_w(0.).gap(4.).flex_wrap().items_center()
+                    .child(super::controls::button("live-cell-copy-pending","Copy attempt",s.dark,
+                        move |s,tx|s.copy_pending_cell(target,tx))
+                        .label("Copy attempted cell text").press_on_return().tab_always(true))
+                    .child(super::controls::button("live-cell-discard","Discard edit",s.dark,
+                        move |s,tx|s.discard_pending_cell(target,tx))
+                        .label("Discard attempted cell edit").press_on_return().tab_always(true))),
         );
     }
     let field = super::live_tables::attach(s, k, target, base, field);

@@ -25,6 +25,14 @@ pub struct Run {
     pub range: Range<usize>,
     pub style: Style,
 }
+/// Exact native inline grammar certificate; never inferred from paint runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InlineMark {
+    source: Range<usize>,
+    open: Range<usize>,
+    close: Range<usize>,
+    style: Style,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Hidden {
     source: Range<usize>,
@@ -79,6 +87,7 @@ pub struct Projection {
     row_mode: RowMode,
     pub raw_blocks: Vec<RawBlock>,
     hidden: Vec<Hidden>,
+    inline_marks: Vec<InlineMark>,
     /// Styling uses visible UTF-8 coordinates, never canonical edit offsets.
     pub runs: Vec<Run>,
     pub visible: String,
@@ -247,3 +256,6 @@ mod diagram_tests;
 
 #[cfg(test)]
 mod newline_tests;
+
+#[cfg(test)]
+mod delete_intent_tests;

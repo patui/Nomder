@@ -228,13 +228,66 @@ fn cut_copies_visible_bytes_only_after_the_source_edit_has_succeeded() {
     });
     settle(&mut rt);
     let d = rt.state.active_doc().unwrap();
-    assert_eq!(d.editor().text, "**one** and `two`");
-    assert!(
-        !d.pending_live(),
-        "a blocked cut creates no draft to recover"
-    );
-    assert_eq!(d.live.as_ref().unwrap().field.selected(), "one and two");
-    assert_eq!(board.content().unwrap().text(), "unchanged sentinel");
+    assert_eq!(d.editor().text, "");
+    assert!(!d.pending_live(),"complete certified inline runs do not create recovery");
+    assert_eq!(board.content().unwrap().text(), "one and two");
+    rt.key(KeyEvent{key:Key::Command('z'),mods:command});settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text,"**one** and `two`");
+    assert_eq!(d.live.as_ref().unwrap().field.selected(),"one and two");
+    rt.key(KeyEvent{key:Key::Command('z'),mods:Mods{shift:true,..command}});settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"");
+}
+#[test]
+fn unproved_mixed_root_delete_and_cut_refuse_without_lock_or_clipboard_change(){
+    let f=Fixture::new();
+    let raw="# Heading\r\n\r\n**body**";
+    let path=f.file("Guard.md",raw);
+    let mut rt=runtime(&[path.clone()]);
+    let board=rune::clipboard::memory();rt.use_clipboard(&board);
+    board.set_content(rune::ClipboardContent::new("KEEP"));
+    rt.click("mode-live");settle(&mut rt);
+    let cmd=Mods{ctrl:true,cmd:true,..Mods::NONE};
+    rt.key(KeyEvent{key:Key::Command('a'),mods:cmd});settle(&mut rt);
+    let original={
+        let d=rt.state.active_doc().unwrap();let l=d.live.as_ref().unwrap();
+        (l.field.anchor,l.field.focus,d.editor().anchor,d.editor().focus)
+    };
+    for ev in [KeyEvent::from(Key::Delete),KeyEvent{key:Key::Command('x'),mods:cmd}]{
+        rt.key(ev);settle(&mut rt);
+        let d=rt.state.active_doc().unwrap();let l=d.live.as_ref().unwrap();
+        assert_eq!(d.editor().text,raw);assert!(!d.pending_live()&&!d.editor().has_history());
+        assert_eq!((l.field.anchor,l.field.focus,d.editor().anchor,d.editor().focus),original);
+        assert_eq!(board.content().unwrap().text(),"KEEP");
+    }
+    // The same mounted main input must accept ordinary keystrokes without
+    // a mode change or clicking a recovery action.
+    rt.key(KeyEvent{key:Key::End,mods:cmd});settle(&mut rt);
+    key(&mut rt,Key::Text("Q".into()));settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();
+    assert!(!d.pending_live());
+    assert_eq!(d.editor().text,"# Heading\r\n\r\n**bodyQ**");
+    rt.key(KeyEvent{key:Key::Command('z'),mods:cmd});settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
+    rt.click("mode-preview");settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode,Mode::Preview);
+    rt.click("mode-live");settle(&mut rt);
+    assert_eq!(std::fs::read_to_string(path).unwrap(),raw);
+}
+#[test]
+fn stale_same_visible_label_delete_never_authorizes_new_hidden_destination(){
+    use crate::workspace::live_edit::InputTarget;
+    let f=Fixture::new();let path=f.file("Links.md","[word](./a.md)");let mut rt=runtime(&[path]);
+    rt.click("mode-live");settle(&mut rt);
+    let target=InputTarget::bind(rt.state.active_doc().unwrap()).unwrap();
+    rt.update(|s,tx|{
+        let d=s.active_doc_mut().unwrap();
+        d.replace_editor(rune::TextEdit::new("[word](./b.md)"));
+        let ev=KeyEvent{key:Key::Backspace,mods:Mods{ctrl:true,cmd:true,..Mods::NONE}};
+        assert!(s.live_input_key(target,&ev,tx));
+        let d=s.active_doc().unwrap();
+        assert_eq!(d.editor().text,"[word](./b.md)");assert!(!d.editor().has_history());
+    });
 }
 #[test]
 fn structural_checkbox_changes_one_byte_without_moving_the_canonical_selection() {
