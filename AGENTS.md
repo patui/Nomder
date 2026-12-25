@@ -56,6 +56,8 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 - Documentation-only changes may use a scoped documentation/diff check; explicitly say no application code changed.
 - Keep changes limited to the claimed task. Update the task's tests and relevant documentation as part of the same PR.
 
+- **Local architecture guardrails.** For production Rust source, Cargo manifests/locks, Rune revisions, patches or patch locks, architecture policy, or guardrail script changes, run the local gate in the prepared, isolated checkout before submitting the PR, after fetching the current default branch: `python3 -B scripts/architecture_guardrails.py` (Windows: `py -3 -B scripts/architecture_guardrails.py`). Record the exact tested revision, exit result, and warnings; if the required preparation/toolchain is unavailable, report the blocker instead of claiming a pass. Pure documentation changes that do not affect the architecture or structure may retain their scoped documentation checks without a cold bootstrap or compile. See [Local architecture guardrails](docs/ARCHITECTURE_GUARDRAILS.md) for the invocation, baseline, and verification boundaries.
+
 ### Diagnostic readiness for every delivery (P0 process requirement)
 
 - Treat diagnostics as part of the feature/fix design, not a later request from the owner. Before implementation, define the observable user operations, state transitions, success/failure/refusal/recovery reasons, and relevant timings or identifiers for the claimed scope. Check whether the existing events already cover them; document that coverage or the specific gaps in the Issue/acceptance plan.
