@@ -468,7 +468,7 @@ fn nested_cell_tab_duplicate_identity_and_refusal_preserve_source_clipboard() {
         expected
     );
     clipboard.set_content(rune::ClipboardContent::new("original clipboard"));
-    rt.paste("unsafe|pipe");
+    rt.paste("unsafe\npipe");
     settle(&mut rt);
     let d = rt.state.active_doc().unwrap();
     assert_eq!(&d.editor().text, &raw);
@@ -765,7 +765,7 @@ fn pending_cell_stale_source_snapshot_is_read_only_and_discard_adopts_over_limit
     let addr = cell(&d.live.as_ref().unwrap().view, 0, Row::Body(0), 1);
     rt.click(&super::cell_key(addr));
     settle(&mut rt);
-    rt.paste("bad|separator");
+    rt.paste("bad\nseparator");
     settle(&mut rt);
     let d = rt.state.active_doc().unwrap();
     assert!(d.pending_live());

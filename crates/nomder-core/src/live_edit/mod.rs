@@ -223,7 +223,7 @@ mod math;
 pub use math::{MathObject,MathKind,MathDiagnostic,MathProjectionReason,MAX_MATH_BODY,MAX_MATH_OBJECTS,MAX_MATH_DIAGNOSTICS,draft_body};
 pub use image::{ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
 mod inline_map;
-pub use boundary::{CellChange, TableActionChange, LineBreak, LineBreakKind, LineEnding};
+pub use boundary::{cell_literal::CellLiteral, CellChange, TableActionChange, LineBreak, LineBreakKind, LineEnding};
 pub use table::{
     CellAddress, CellLens, MAX_TABLE_NATIVE_CELLS, MAX_TABLE_NATIVE_COLUMNS, MAX_TABLE_OBJECTS,
     TableObject, TableResolver, TableDiagnostic, TableProjectionReason, MAX_TABLE_DIAGNOSTICS,
@@ -236,6 +236,7 @@ mod structures;
 #[cfg(test)]
 mod tests;
 mod transaction;
+mod literal_input;
 
 #[cfg(test)]
 mod structure_tests;
@@ -262,3 +263,5 @@ mod delete_intent_tests;
 
 #[cfg(test)]
 mod edit_command_tests;
+#[cfg(test)]
+mod literal_input_tests;

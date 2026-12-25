@@ -29,6 +29,8 @@ pub enum Error {
 pub struct Destination {
     value: String,
     remote: bool,
+    /// Same-document `#fragment` destination, accepted for links only.
+    anchor: bool,
 }
 
 impl Destination {
@@ -52,7 +54,7 @@ impl Destination {
             {
                 return Err(Error::Destination);
             }
-            return Ok(Self { value: url.to_string(), remote: true });
+            return Ok(Self { value: url.to_string(), remote: true, anchor: false });
         }
         // No on-demand commands, drive roots, network shares, URI schemes or
         // paths that climb above the saved document's directory.
@@ -65,11 +67,29 @@ impl Destination {
         {
             return Err(Error::Destination);
         }
-        Ok(Self { value: value.to_owned(), remote: false })
+        Ok(Self { value: value.to_owned(), remote: false, anchor: false })
+    }
+
+    /// Link destination that may be a same-document `#fragment` (#124).
+    /// Images keep the ordinary file/HTTPS policy.
+    pub fn parse_link(input: &str) -> Result<Self, Error> {
+        let value = input.trim();
+        if let Some(fragment) = value.strip_prefix('#') {
+            if input.len() > MAX_DESTINATION
+                || value.chars().any(disallowed_char)
+                || fragment.is_empty()
+                || value.contains('\\')
+                || fragment.chars().any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')'))
+            {
+                return Err(Error::Destination);
+            }
+            return Ok(Self { value: value.to_owned(), remote: false, anchor: true });
+        }
+        Self::parse(input)
     }
 
     pub fn local(&self) -> Option<&str> {
-        (!self.remote).then_some(self.value.as_str())
+        (!self.remote && !self.anchor).then_some(self.value.as_str())
     }
 
     pub fn as_str(&self) -> &str { &self.value }
@@ -138,7 +158,120 @@ pub fn plain_selection(source: &str, selection: [usize; 2]) -> Result<Range<usiz
             _ => {}
         }
     }
-    if blank || (saw_text && covered >= range.end) { Ok(range) } else { Err(Error::Context) }
+    if blank || (saw_text && covered >= range.end) {
+        return Ok(range);
+    }
+    // #124: an empty list item has no Text event, but the caret right after its
+    // marker is a plain content slot.
+    if range.is_empty() && empty_list_slot(source, range.start) {
+        return Ok(range);
+    }
+    Err(Error::Context)
+}
+
+/// True when `at` is a collapsed caret in the empty content slot of a list
+/// item: the item has no inline content, and `at` is on the marker line at or
+/// after the content start, with only spaces/tabs between it and the line end.
+fn empty_list_slot(source: &str, at: usize) -> bool {
+    let start = line_start(source, at);
+    let end = line_end(source, at);
+    if !source[at..end].bytes().all(|b| matches!(b, b' ' | b'\t')) {
+        return false;
+    }
+    let line = &source[start..end];
+    let Some(content) = list_content_offset(line) else {
+        return false;
+    };
+    if at < start + content {
+        return false;
+    }
+    let mut item: Option<std::ops::Range<usize>> = None;
+    let mut empty = false;
+    let mut blocked = false;
+    for (event, span) in Parser::new_ext(source, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Item) if span.start <= at && at <= span.end => {
+                item = Some(span);
+                empty = true;
+            }
+            Event::End(pulldown_cmark::TagEnd::Item) if item.as_ref() == Some(&span) => break,
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::Table(_)) => {
+                if span.start <= at && at <= span.end {
+                    blocked = true;
+                }
+            }
+            Event::TaskListMarker(_) if item.is_some() => {}
+            Event::Start(_) | Event::Text(_) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_)
+            | Event::InlineMath(_) | Event::DisplayMath(_) | Event::Rule | Event::SoftBreak | Event::HardBreak
+                if item.is_some() =>
+            {
+                empty = false;
+            }
+            _ => {}
+        }
+    }
+    item.is_some() && empty && !blocked
+}
+
+/// Byte offset within a physical line where an empty list item's content
+/// starts, after optional quote markers, indentation, the list marker, spaces
+/// and an optional task marker.
+fn list_content_offset(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    loop {
+        let mut j = i;
+        while j < bytes.len() && bytes[j] == b' ' && j - i < 3 {
+            j += 1;
+        }
+        if bytes.get(j) == Some(&b'>') {
+            j += 1;
+            if bytes.get(j) == Some(&b' ') {
+                j += 1;
+            }
+            i = j;
+        } else {
+            break;
+        }
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    match bytes.get(i)? {
+        b'-' | b'*' | b'+' => i += 1,
+        b'0'..=b'9' => {
+            let digits = bytes[i..].iter().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 9 || !matches!(bytes.get(i + digits), Some(b'.' | b')')) {
+                return None;
+            }
+            i += digits + 1;
+        }
+        _ => return None,
+    }
+    if i < bytes.len() && !matches!(bytes[i], b' ' | b'\t') {
+        return None;
+    }
+    // One separating space belongs to the marker; further padding is content
+    // whitespace, so a caret right after the marker space is in the slot.
+    if i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let pad = i;
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if bytes.get(i) == Some(&b'[')
+        && matches!(bytes.get(i + 1), Some(b' ' | b'x' | b'X'))
+        && bytes.get(i + 2) == Some(&b']')
+    {
+        i += 3;
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+    } else {
+        i = pad;
+    }
+    Some(i)
 }
 
 fn escape(raw: &str, must_escape: impl Fn(char) -> bool) -> String {
@@ -468,3 +601,4 @@ fn table_confirmed(probe: &str, start: usize, body_end: usize) -> bool {
     }
     false
 }
+

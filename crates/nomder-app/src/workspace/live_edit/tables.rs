@@ -4,7 +4,7 @@
 use super::*;
 use super::table_diag::{self as diag, Outcome, Operation, Stamp};
 use nomder_core::{
-    live_edit::{CellAddress, CellChange, CellLens, TableObject},
+    live_edit::{CellAddress, CellChange, CellLens, Refusal, TableObject},
     table_edit::{RawTable, Row},
 };
 
@@ -671,6 +671,33 @@ impl State {
             }else{
                 l.view.plan_cell(&d.editor().text,&c.lens,c.before,&c.field.text,local_after)
             };
+            let mut plan = plan;
+            let mut literal_outer = None;
+            let literal_before = super::newline_diag::Snapshot::read(d);
+            if matches!(plan, Err(Refusal::Structural))
+                && pure_delete.is_none()
+                && operation != Operation::Delete
+            {
+                // Framework 1 (#119): certify the literal cell edit, escaping a
+                // typed pipe, as one canonical source transaction.
+                match l.view.literal_cell_input(&d.editor().text, &c.lens, c.before, &c.field.text, local_after) {
+                    Ok(nomder_core::live_edit::CellLiteral::Cell(ch)) => plan = Ok(Some(ch)),
+                    Ok(nomder_core::live_edit::CellLiteral::Outer(ch)) => literal_outer = Some(ch),
+                    Err(_) => {}
+                }
+            }
+            if let Some(ch) = literal_outer {
+                let committed = l.apply_literal_cell_outer(d.editor_mut(), ch);
+                if committed {
+                    super::newline_diag::literal_input(literal_before, super::newline_diag::Snapshot::read(d), "table_cell_raw", tx.input_cause(), super::newline_diag::Outcome::Accepted, started);
+                    l.cell = None;
+                    d.live = Some(l);
+                    self.status.clear();
+                    self.finish_live_source_commit(target.outer.doc, local_conflict, tx);
+                    tx.focus("input", false);
+                    return;
+                }
+            }
             match plan {
                 Ok(Some(ch))=>{applied=l.apply_cell_source(d.editor_mut(),&mut c,ch);outcome=if applied{Outcome::Accepted}else{Outcome::Stale};}
                 Ok(None)=>{
@@ -759,7 +786,8 @@ impl State {
             self.status="The paste is unavailable in this table cell; the file and clipboard are unchanged.".into();
             return true;
         }
-        if text.contains(['\r', '\n', '|']) {
+        // A pasted pipe is certified (escaped) by the cell change handler.
+        if text.contains(['\r', '\n']) {
             let mut attempt = c.field.text.clone();
             attempt.replace_range(a..b, text);
             c.before = (c.field.anchor, c.field.focus);
