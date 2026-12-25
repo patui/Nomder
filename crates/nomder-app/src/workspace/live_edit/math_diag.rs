@@ -5,10 +5,10 @@ use nomder_core::live_edit::{MathProjectionReason,Projection,Refusal};
 use std::{cell::RefCell,collections::VecDeque,time::{Duration,Instant}};
 #[derive(Clone,Copy)]
 pub(crate) enum Command{Open,BeginInsert,Edit,Insert,Remove,Source,Cancel}
-impl Command{fn code(self)->&'static str{match self{Self::Open=>"open",Self::BeginInsert=>"begin_insert",Self::Edit=>"edit",Self::Insert=>"insert",Self::Remove=>"remove",Self::Source=>"source",Self::Cancel=>"cancel"}}}
+impl Command{pub(super) fn code(self)->&'static str{match self{Self::Open=>"open",Self::BeginInsert=>"begin_insert",Self::Edit=>"edit",Self::Insert=>"insert",Self::Remove=>"remove",Self::Source=>"source",Self::Cancel=>"cancel"}}}
 #[derive(Clone,Copy)]
 pub(crate) enum Outcome{Accepted,Noop,Stale,Guarded,Conflict,Structural,Boundary,Limit}
-impl Outcome{fn code(self)->&'static str{match self{Self::Accepted=>"accepted",Self::Noop=>"noop",Self::Stale=>"stale",Self::Guarded=>"guarded",Self::Conflict=>"external_conflict",Self::Structural=>"structural",Self::Boundary=>"boundary",Self::Limit=>"limit"}}}
+impl Outcome{pub(super) fn code(self)->&'static str{match self{Self::Accepted=>"accepted",Self::Noop=>"noop",Self::Stale=>"stale",Self::Guarded=>"guarded",Self::Conflict=>"external_conflict",Self::Structural=>"structural",Self::Boundary=>"boundary",Self::Limit=>"limit"}}}
 impl From<&Refusal> for Outcome{fn from(r:&Refusal)->Self{match r{Refusal::Stale=>Self::Stale,Refusal::Structural=>Self::Structural,Refusal::Boundary=>Self::Boundary,Refusal::Limit=>Self::Limit}}}
 fn us(t:Instant)->V{V::Count(t.elapsed().as_micros().min(u64::MAX as u128) as u64)}
 fn n(x:usize)->V{V::Count(x as u64)}

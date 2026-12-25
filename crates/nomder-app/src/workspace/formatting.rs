@@ -13,7 +13,7 @@ pub(crate) struct Formatting {
     pub(crate) menu: Option<Target>,
     pub(crate) heading_menu: bool,
     pub(crate) insert: insert::Insertion,
-    pub(crate) math: crate::workspace::live_edit::MathDraftState,
+    pub(crate) body_draft: crate::workspace::live_edit::BodyDraftState,
     slash: slash::Slash,
     pub(crate) notice: Option<(u64, &'static str)>,
 }
@@ -51,7 +51,7 @@ impl State {
         self.format_modal_context()&&self.insertion_dialog().is_none()
     }
     fn format_modal_context(&self) -> bool {
-        self.math_draft().is_none()
+        self.body_draft().is_none()
             && !self.settings.is_open()
             && !self.history.workbench.open()
             && !self.file_picker_is_open()
@@ -142,7 +142,7 @@ impl State {
     fn embedded_safe_format_patch(&self,plan:&Patch)->bool{
         self.active_doc().is_some_and(|d|d.mode!=Mode::Live||d.live.as_ref().is_some_and(|l|
             l.view.preserves_images_for_explicit_patch(&d.editor().text,plan.range.clone(),&plan.replacement)
-            &&l.view.preserves_math_for_explicit_patch(&d.editor().text,plan.range.clone(),&plan.replacement)))
+            &&l.view.preserves_body_objects_for_explicit_patch(&d.editor().text,plan.range.clone(),&plan.replacement)))
     }
     fn apply_format_patch(&mut self, target: Target, plan: Patch, tx: &mut Tx) {
         let pending = crate::op_log::take_pending();
@@ -152,7 +152,7 @@ impl State {
             return;
         }
         if !self.embedded_safe_format_patch(&plan){
-            self.formatting.notice=Some((expected,"This command would change an embedded image or formula boundary. Use Source; your Markdown is unchanged."));
+            self.formatting.notice=Some((expected,"This command would change an embedded object boundary. Use Source; your Markdown is unchanged."));
             if pending.is_some(){crate::op_log::planned("", "rejected", Some("unsupported"), Some("embedded_boundary"));}
             tx.focus("input",false);return
         }
@@ -176,9 +176,10 @@ impl State {
         }
         let exact_image_insert=doc.mode==Mode::Live&&doc.live.as_ref().is_some_and(|l|
             l.view.patch_creates_native_image(&editor.text,plan.range.clone(),&plan.replacement));
-        let exact_formula_patch=doc.mode==Mode::Live&&doc.live.as_ref().is_some_and(|l|
-            !l.view.math_objects.is_empty()||!l.view.math_diagnostics.is_empty());
-        let exact=(exact_image_insert||exact_formula_patch).then(||{
+        let exact_body_patch=doc.mode==Mode::Live&&doc.live.as_ref().is_some_and(|l|
+            !l.view.math_objects.is_empty()||!l.view.math_diagnostics.is_empty()
+            ||!l.view.diagram_objects.is_empty()||!l.view.diagram_diagnostics.is_empty());
+        let exact=(exact_image_insert||exact_body_patch).then(||{
             let mut text=editor.text.clone();text.replace_range(plan.range.clone(),&plan.replacement);text
         });
         if exact.as_ref().is_some_and(|text|!text.is_char_boundary(plan.selection[0])||!text.is_char_boundary(plan.selection[1])){
@@ -229,10 +230,12 @@ impl State {
                 }else{
                     let images:Vec<String>=doc.live.as_ref().map(|l|l.view.images.iter().map(|i|i.source_snapshot().to_owned()).collect()).unwrap_or_default();
                     let math:Vec<String>=doc.live.as_ref().map(|l|l.view.math_objects.iter().map(|m|m.source_snapshot().to_owned()).collect()).unwrap_or_default();
+                    let diagrams:Vec<String>=doc.live.as_ref().map(|l|l.view.diagram_objects.iter().map(|m|m.source_snapshot().to_owned()).collect()).unwrap_or_default();
                     doc.sync_live();
-                    if doc.live.as_ref().map_or(!images.is_empty()||!math.is_empty(),|l|
+                    if doc.live.as_ref().map_or(!images.is_empty()||!math.is_empty()||!diagrams.is_empty(),|l|
                         !l.view.images.iter().map(|i|i.source_snapshot()).eq(images.iter().map(String::as_str))
-                        ||!l.view.math_objects.iter().map(|m|m.source_snapshot()).eq(math.iter().map(String::as_str))){
+                        ||!l.view.math_objects.iter().map(|m|m.source_snapshot()).eq(math.iter().map(String::as_str))
+                        ||!l.view.diagram_objects.iter().map(|m|m.source_snapshot()).eq(diagrams.iter().map(String::as_str))){
                         if let Some(l)=doc.live.as_mut(){l.rows.invalidate();}
                         tx.instant();
                     }

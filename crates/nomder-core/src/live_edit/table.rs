@@ -286,6 +286,10 @@ impl Projection {
             && self.math_objects.iter().zip(&next.math_objects).all(|(a,b)|
                 a.anchor==b.anchor&&a.display_row==b.display_row&&a.kind==b.kind
                     &&a.source_snapshot()==b.source_snapshot())
+            && self.diagram_objects.len() == next.diagram_objects.len()
+            && self.diagram_objects.iter().zip(&next.diagram_objects).all(|(a,b)|
+                a.anchor == b.anchor && a.display_row == b.display_row && a.kind == b.kind
+                    && a.source_snapshot() == b.source_snapshot())
             && self.tables.len() == next.tables.len()
             && self.tables.iter().zip(&next.tables).all(|(a, b)| {
                 a.anchor == b.anchor
