@@ -237,6 +237,9 @@ mod structures;
 mod tests;
 mod transaction;
 mod literal_input;
+mod inline_exit;
+#[cfg(test)]
+mod inline_exit_tests;
 
 #[cfg(test)]
 mod structure_tests;

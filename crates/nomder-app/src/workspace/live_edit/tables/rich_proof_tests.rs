@@ -253,3 +253,24 @@ fn format_ambiguous_same_style_seam_refuses_and_other_cell_proofs_are_untouched(
         assert_eq!(raw.get(before.window),ch.candidate.get(after.window));
     }
 }
+
+#[test]
+fn cell_space_at_right_edge_exits_concealed_inline_spans(){
+    for (body,want) in [("**bold**","**bold** "),("*it*","*it* "),("~~st~~","~~st~~ "),("`code`","`code` "),("[Label](./path.md)","[Label](./path.md) "),("**[l](u)**","**[l](u)** "),("[**b**](u)","[**b**](u) ")] {
+        let raw=fixture(body);let v=p(&raw);let l=lens(&v);
+        let vis=l.visible().to_owned();let at=vis.len();
+        let mut proposed=vis.clone();proposed.insert(at,' ');
+        let candidate=match v.plan_cell(&raw,&l,(at,at),&proposed,(at+1,at+1)) {
+            Ok(Some(ch))=>ch.candidate,
+            other=>panic!("{body:?}: {other:?}"),
+        };
+        assert_eq!(candidate,fixture(want),"{body:?}");
+        // A space in the middle of the span stays inside it.
+        if vis.len()>1 {
+            let mut mid=vis.clone();mid.insert(1,' ');
+            if let Ok(Some(ch))=v.plan_cell(&raw,&l,(1,1),&mid,(2,2)) {
+                assert!(!ch.candidate.contains(want),"{body:?}");
+            }
+        }
+    }
+}

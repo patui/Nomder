@@ -91,7 +91,14 @@ impl Projection {
             return Err(Refusal::Structural);
         }
         let code = self.code_selection(start, end)?;
-        let (sa, sb) = self.source_selection(start, end)?;
+        let (mut sa, mut sb) = self.source_selection(start, end)?;
+        let insert = new.get(start..after).ok_or(Refusal::Boundary)?;
+        // Whitespace typed at the right edge of a concealed inline span exits it.
+        if start == end && old.0 == old.1 && sa == sb && code.is_none() {
+            let exit = self.inline_exit_insertion(sa, insert);
+            sa = exit;
+            sb = exit;
+        }
         if let Some(index) = code {
             self.require_current(raw)?;
             let body = &self.code_blocks[index].body;
@@ -105,7 +112,6 @@ impl Projection {
         if self.hidden.iter().any(|h| start < h.at && h.at < end) {
             return Err(Refusal::Structural);
         }
-        let insert = new.get(start..after).ok_or(Refusal::Boundary)?;
         self.certify_field_splice(raw, sa..sb, insert, new, code)
     }
 
