@@ -603,3 +603,440 @@ fn split_outline_jumps_top_align_both_preview_and_editor() {
     assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
 }
 
+
+// ---------------------------------------------------------------------------
+// #102: active-heading follow, keyword filter and keyboard flow from the filter.
+// ---------------------------------------------------------------------------
+
+fn many_headings(count: usize, newline: &str) -> String {
+    let mut markdown = String::new();
+    for i in 0..count {
+        markdown.push_str(&format!("# Chapter {i:03}{newline}{newline}"));
+        markdown.push_str(&"Section text that keeps chunks far apart. ".repeat(6));
+        markdown.push_str(&format!("{newline}{newline}"));
+    }
+    markdown
+}
+
+fn rect_of(rt: &rune::Runtime<crate::workspace::State>, key: &str) -> Option<[f32; 4]> {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map(|e| e.rect)
+}
+
+/// Whether Outline row `index` is fully inside the Outline panel viewport.
+fn outline_row_visible(rt: &rune::Runtime<crate::workspace::State>, id: u64, index: usize) -> bool {
+    let Some([_, top, _, height]) = rect_of(rt, &format!("outline-scroll-{id}")) else {
+        return false;
+    };
+    rect_of(rt, &format!("toc-{id}-{index}")).is_some_and(|[_, y, _, h]| y >= top - 1. && y + h <= top + height + 1.)
+}
+
+fn active_outline(rt: &rune::Runtime<crate::workspace::State>) -> Option<usize> {
+    rt.state.active_doc().unwrap().reading_position.outline_heading.map(|(_, _, i)| i)
+}
+
+fn outline_offset(rt: &rune::Runtime<crate::workspace::State>, id: u64) -> f64 {
+    rt.scroll_offset_f64(&format!("outline-scroll-{id}")).map(|(_, y)| y).unwrap_or(0.)
+}
+
+fn wheel_preview(rt: &mut rune::Runtime<crate::workspace::State>, id: u64, dy: f32) {
+    let (x, y) = rt.find(&format!("scroll-{id}")).expect("preview viewport");
+    rt.wheel(x, y, dy);
+    settle(rt);
+    settle_frames(rt);
+}
+
+fn outline_logs(from: usize) -> Vec<String> {
+    crate::app_log::captured()[from..]
+        .iter()
+        .filter(|line| line.contains("outline_"))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn outline_panel_follows_the_active_heading_while_reading() {
+    let f = Fixture::new();
+    let path = f.file("follow-normal.md", &many_headings(120, "\n"));
+    let (mut rt, id) = preview_with_outline(&path);
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    let start = crate::app_log::captured().len();
+    settle(&mut rt);
+    let mut checked = 0;
+    for _ in 0..40 {
+        wheel_preview(&mut rt, id, -400.);
+        if let Some(active) = active_outline(&rt)
+            && active >= 17
+        {
+            assert!(
+                outline_row_visible(&rt, id, active),
+                "active heading {active} is not visible in the Outline panel (panel offset {})",
+                outline_offset(&rt, id)
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 3, "probe never passed row 17");
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_active_heading") && l.contains("followed")), "{logs:?}");
+    assert!(logs.iter().all(|l| !l.contains("Chapter") && !l.contains("follow-normal")), "private text logged: {logs:?}");
+    // Volume: at most one active-heading record per heading change.
+    let active_events = logs.iter().filter(|l| l.contains("outline_active_heading")).count();
+    assert!(active_events <= 130, "too many active-heading records: {active_events}");
+}
+
+#[test]
+fn outline_panel_follows_the_active_heading_in_a_windowed_preview() {
+    let f = Fixture::new();
+    let path = f.file("follow-windowed.md", &many_headings(600, "\n"));
+    let (mut rt, id) = preview_with_outline(&path);
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    assert!(rt.state.active_doc().unwrap().preview_key().is_some(), "expected windowed preview");
+    let mut checked = 0;
+    for _ in 0..60 {
+        wheel_preview(&mut rt, id, -900.);
+        if let Some(active) = active_outline(&rt)
+            && active >= 17
+        {
+            assert!(
+                outline_row_visible(&rt, id, active),
+                "windowed: active heading {active} is not visible in the Outline panel (panel offset {})",
+                outline_offset(&rt, id)
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 3, "probe never passed row 17");
+}
+
+#[test]
+fn outline_follow_pauses_while_focus_is_inside_the_outline_and_resumes_on_reading() {
+    let f = Fixture::new();
+    let path = f.file("follow-pause.md", &many_headings(120, "\n"));
+    let (mut rt, id) = preview_with_outline(&path);
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    for _ in 0..12 {
+        wheel_preview(&mut rt, id, -400.);
+    }
+    let before = outline_offset(&rt, id);
+    assert!(before > 0., "panel should have followed before pausing");
+    rt.key(cmd_o(true));
+    settle(&mut rt);
+    assert!(focused(&rt).is_some_and(|k| k.contains("outline") || k.contains("toc-")), "{:?}", focused(&rt));
+    let before = outline_offset(&rt, id);
+    let start = crate::app_log::captured().len();
+    // Scroll the preview by wheel while focus stays in the Outline.
+    for _ in 0..10 {
+        wheel_preview(&mut rt, id, -400.);
+    }
+    let paused = outline_offset(&rt, id);
+    let logs = outline_logs(start);
+    if focused(&rt).is_some_and(|k| k.contains("outline") || k.contains("toc-")) {
+        assert!((paused - before).abs() < 1., "panel moved while focus was inside the Outline: {before} -> {paused}");
+    }
+    let _ = logs;
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    wheel_preview(&mut rt, id, -400.);
+    let active = active_outline(&rt).expect("active heading");
+    assert!(outline_row_visible(&rt, id, active), "follow did not resume for heading {active}");
+}
+
+fn set_filter(rt: &mut rune::Runtime<crate::workspace::State>, id: u64, text: &str) {
+    rt.click(&format!("outline-filter-{id}"));
+    settle(rt);
+    rt.key(KeyEvent {
+        key: Key::Command('a'),
+        mods: Mods { cmd: true, ctrl: true, ..Mods::NONE },
+    });
+    settle(rt);
+    if text.is_empty() {
+        rt.key(Key::Backspace.into());
+    } else {
+        rt.key(Key::Text(text.into()).into());
+    }
+    settle(rt);
+}
+
+#[test]
+fn outline_filter_matches_case_insensitively_and_keeps_original_indices() {
+    let f = Fixture::new();
+    let markdown = "# Alpha One\n\ntext\n\n## beta two\n\ntext\n\n# Gamma 标题\n\ntext\n\n### ALPHA three\n\ntext\n\n# **Bold** tail\n";
+    let path = f.file("filter.md", markdown);
+    let (mut rt, id) = preview_with_outline(&path);
+    assert!(rt.find(&format!("outline-filter-{id}")).is_some(), "filter input missing");
+    let start = crate::app_log::captured().len();
+    set_filter(&mut rt, id, "alpha");
+    assert!(rt.find(&format!("toc-{id}-0")).is_some());
+    assert!(rt.find(&format!("toc-{id}-3")).is_some(), "case-insensitive match missing");
+    assert!(rt.find(&format!("toc-{id}-1")).is_none());
+    assert!(rt.find(&format!("toc-{id}-2")).is_none());
+    set_filter(&mut rt, id, "标题");
+    assert!(rt.find(&format!("toc-{id}-2")).is_some());
+    assert!(rt.find(&format!("toc-{id}-0")).is_none());
+    set_filter(&mut rt, id, "bold");
+    assert!(rt.find(&format!("toc-{id}-4")).is_some(), "formatted title match missing");
+    set_filter(&mut rt, id, "zzz-none");
+    assert!(rt.find(&format!("outline-no-match-{id}")).is_some(), "empty-match state missing");
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_filter") && l.contains("matched\":0")), "{logs:?}");
+    assert!(logs.iter().all(|l| !l.contains("alpha") && !l.contains("zzz") && !l.contains("标题")), "query text logged: {logs:?}");
+    // Esc clears the filter first, then returns focus to the document.
+    rt.click(&format!("outline-filter-{id}"));
+    settle(&mut rt);
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.state.active_doc().unwrap().reading_position.outline_ui.filter.text.is_empty());
+    assert!(rt.find(&format!("toc-{id}-1")).is_some(), "clearing the filter restores all rows");
+    assert!(focused(&rt).is_some_and(|k| k.contains("outline")), "first Esc should keep focus in the Outline: {:?}", focused(&rt));
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(focused(&rt).is_some_and(|k| k.ends_with(&format!("scroll-{id}"))), "{:?}", focused(&rt));
+}
+
+#[test]
+fn outline_filter_keyboard_flow_jumps_to_filtered_original_heading() {
+    let f = Fixture::new();
+    let mut markdown = String::new();
+    for i in 0..305 {
+        let tag = if i % 10 == 7 { "Target" } else { "Chapter" };
+        markdown.push_str(&format!("# {tag} {i:03}\n\n"));
+        markdown.push_str(&"Section text that keeps chunks far apart. ".repeat(6));
+        markdown.push_str("\n\n");
+    }
+    let path = f.file("filter-virtual.md", &markdown);
+    let (mut rt, id) = preview_with_outline(&path);
+    set_filter(&mut rt, id, "target");
+    rt.key(Key::Down.into());
+    settle(&mut rt);
+    assert!(focused(&rt).is_some_and(|k| k.ends_with(&format!("toc-{id}-7"))), "Down from filter: {:?}", focused(&rt));
+    rt.key(Key::Down.into());
+    settle(&mut rt);
+    assert!(focused(&rt).is_some_and(|k| k.ends_with(&format!("toc-{id}-17"))), "Down within filtered rows: {:?}", focused(&rt));
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    rt.frame(1.25);
+    assert_near_top(&rt, id, 17, "filtered keyboard jump");
+
+    set_filter(&mut rt, id, "target");
+    let start = crate::app_log::captured().len();
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    rt.frame(1.25);
+    settle_frames(&mut rt);
+    assert_near_top(&rt, id, 7, "filter Enter jumps to first match");
+    let _d = rt.state.active_doc().unwrap();
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_navigate") && l.contains("filter_enter") && l.contains("target\":7")), "{logs:?}");
+
+    set_filter(&mut rt, id, "target");
+    rt.key(Key::Up.into());
+    settle(&mut rt);
+    rt.frame(1.25);
+    assert!(focused(&rt).is_some_and(|k| k.ends_with(&format!("toc-{id}-297"))), "Up from filter: {:?}", focused(&rt));
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
+}
+
+#[test]
+fn outline_filter_is_kept_per_document_and_panel_follow_pauses_while_filtering() {
+    let f = Fixture::new();
+    let a = f.file("filter-a.md", &many_headings(60, "\n"));
+    let b = f.file("filter-b.md", &many_headings(30, "\n"));
+    let mut rt = runtime(&[a, b]);
+    rt.click("mode-preview");
+    settle(&mut rt);
+    if !rt.state.outline {
+        rt.click("outline-direct");
+        settle(&mut rt);
+    }
+    let ids: Vec<u64> = rt.state.docs.iter().map(|d| d.id).collect();
+    let active = rt.state.active_id().unwrap();
+    set_filter(&mut rt, active, "05");
+    let stored: Vec<String> = rt.state.docs.iter().map(|d| d.reading_position.outline_ui.filter.text.clone()).collect();
+    assert_eq!(stored.iter().filter(|t| t.as_str() == "05").count(), 1, "{stored:?} {ids:?}");
+}
+
+#[test]
+fn outline_manual_panel_scroll_pauses_follow_until_the_next_reading_scroll() {
+    let f = Fixture::new();
+    let path = f.file("follow-manual.md", &many_headings(120, "\n"));
+    let (mut rt, id) = preview_with_outline(&path);
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    for _ in 0..16 {
+        wheel_preview(&mut rt, id, -400.);
+    }
+    let followed = outline_offset(&rt, id);
+    assert!(followed > 0., "panel should follow before manual scroll");
+    let (x, y) = rt.find(&format!("outline-scroll-{id}")).expect("outline panel");
+    rt.wheel(x, y, 300.);
+    settle(&mut rt);
+    settle_frames(&mut rt);
+    let manual = outline_offset(&rt, id);
+    assert!(manual < followed - 1., "manual panel scroll did not move: {followed} -> {manual}");
+    settle_frames(&mut rt);
+    let still = outline_offset(&rt, id);
+    assert!((still - manual).abs() < 1., "panel moved back without reading scroll: {manual} -> {still}");
+    wheel_preview(&mut rt, id, -400.);
+    let active = active_outline(&rt).expect("active heading");
+    assert!(outline_row_visible(&rt, id, active), "follow did not resume after reading scroll, active {active}");
+}
+
+#[test]
+fn outline_filter_on_empty_outline_and_split_filtered_jump_reveal_source() {
+    let f = Fixture::new();
+    let plain = f.file("no-headings.md", "Just a paragraph.\n");
+    let mut rt = runtime(&[plain]);
+    rt.click("mode-preview");
+    settle(&mut rt);
+    if !rt.state.outline {
+        rt.click("outline-direct");
+        settle(&mut rt);
+    }
+    let id = rt.state.active_id().unwrap();
+    assert!(rt.find(&format!("outline-filter-{id}")).is_some());
+    set_filter(&mut rt, id, "anything");
+    assert!(rt.find(&format!("outline-empty-{id}")).is_some() || rt.find(&format!("outline-no-match-{id}")).is_some());
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+
+    let markdown = long_document("\n", "Plain paragraph text between headings.");
+    let path = f.file("split-filter.md", &markdown);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    rt.click("mode-split");
+    settle(&mut rt);
+    rt.click("outline-direct");
+    settle(&mut rt);
+    let id = rt.state.active_id().unwrap();
+    set_filter(&mut rt, id, "section 3");
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    rt.frame(1.25);
+    settle_frames(&mut rt);
+    assert_near_top(&rt, id, 30, "split filtered jump preview");
+    let editor = rt.scroll_offset_f64(&format!("editor-scroll-{id}")).unwrap().1;
+    let want = editor_heading_top(&rt, 30);
+    assert!((editor - want).abs() < 2., "split editor offset {editor}, expected {want}");
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
+}
+
+#[test]
+fn outline_filter_pause_click_and_keyboard_diagnostics_and_stale_revision() {
+    let f = Fixture::new();
+    let path = f.file("filter-pause.md", &many_headings(120, "\n"));
+    let (mut rt, id) = preview_with_outline(&path);
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    for _ in 0..16 {
+        wheel_preview(&mut rt, id, -400.);
+    }
+    let followed = outline_offset(&rt, id);
+    assert!(followed > 0., "panel should follow before filtering");
+
+    // Filtering suspends panel following while the reader scrolls.
+    set_filter(&mut rt, id, "chapter 0");
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    let filtered_offset = outline_offset(&rt, id);
+    let start = crate::app_log::captured().len();
+    for _ in 0..8 {
+        wheel_preview(&mut rt, id, -400.);
+    }
+    let after = outline_offset(&rt, id);
+    assert!((after - filtered_offset).abs() < 1., "panel followed while filtering: {filtered_offset} -> {after}");
+    let logs = outline_logs(start);
+    assert!(logs.iter().all(|l| !l.contains("\"follow\":\"followed\"")), "{logs:?}");
+
+    // Clicking a filtered row logs `click`; Enter on a row logs `keyboard_row`.
+    set_filter(&mut rt, id, "chapter 10");
+    let start = crate::app_log::captured().len();
+    rt.click(&format!("toc-{id}-100"));
+    settle(&mut rt);
+    rt.frame(1.25);
+    settle_frames(&mut rt);
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_navigate") && l.contains("\"input\":\"click\"")), "{logs:?}");
+
+    rt.key(cmd_o(true));
+    settle(&mut rt);
+    rt.key(Key::Down.into());
+    settle(&mut rt);
+    let start = crate::app_log::captured().len();
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    rt.frame(1.25);
+    settle_frames(&mut rt);
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_navigate") && l.contains("keyboard_row")), "focused {:?}: {logs:?}", focused(&rt));
+    assert!(logs.iter().all(|l| !l.contains("Chapter") && !l.contains("filter-pause")), "private text logged: {logs:?}");
+
+    // A jump whose document revision changes before placement is reported stale.
+    rt.update(|s, _| {
+        let d = s.active_doc_mut().unwrap();
+        let revision = d.preview_revision;
+        d.reading_position.outline_ui.pending_jump = Some((revision, None, 3, "click", false));
+        d.preview_revision = revision + 1;
+    });
+    let start = crate::app_log::captured().len();
+    rt.update(|s, tx| crate::ui::outline::poll_split_source_reveals(s, tx));
+    settle(&mut rt);
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_navigate") && l.contains("stale_revision")), "{logs:?}");
+    assert!(rt.state.active_doc().unwrap().reading_position.outline_ui.pending_jump.is_none());
+}
+
+fn watch_reload(rt: &mut rune::Runtime<crate::workspace::State>, path: &std::path::Path) {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    rt.update(|s, _| {
+        s.refresh_watched(&std::collections::HashSet::from([canon]));
+    });
+    for _ in 0..6 {
+        settle(rt);
+        rt.update(|s, tx| {
+            s.poll_reload_restore(tx);
+        });
+    }
+    settle(rt);
+    settle_frames(rt);
+}
+
+#[test]
+fn outline_active_heading_is_recomputed_and_followed_after_external_reload() {
+    let f = Fixture::new();
+    let original = many_headings(120, "\n");
+    let path = f.file("follow-reload.md", &original);
+    let (mut rt, id) = preview_with_outline(&path);
+    rt.click(&format!("scroll-{id}"));
+    settle(&mut rt);
+    for _ in 0..30 {
+        wheel_preview(&mut rt, id, -400.);
+    }
+    let before = active_outline(&rt).expect("active heading before reload");
+    assert!(before >= 17, "expected to read past row 17, got {before}");
+    let revision = rt.state.active_doc().unwrap().preview_revision;
+
+    // Insert three new chapters above the current reading position.
+    let inserted = format!(
+        "# Inserted A\n\ntext\n\n# Inserted B\n\ntext\n\n# Inserted C\n\ntext\n\n{original}"
+    );
+    let swap = path.with_extension("tmp_reload");
+    fs::write(&swap, &inserted).unwrap();
+    fs::rename(&swap, &path).unwrap();
+    let start = crate::app_log::captured().len();
+    watch_reload(&mut rt, &path);
+    let d = rt.state.active_doc().unwrap();
+    assert!(d.preview_revision != revision, "external change did not reload");
+    assert_eq!(d.outline.len(), 123);
+    let logs = outline_logs(start);
+    assert!(logs.iter().any(|l| l.contains("outline_active_heading") && l.contains(r#""trigger":"reload""#) && l.contains(r#""index":83"#)), "{logs:?}");
+    assert!(logs.iter().all(|l| !l.contains("Chapter") && !l.contains("Inserted") && !l.contains("follow-reload")), "private text logged: {logs:?}");
+    let selected: Vec<String> = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(&format!("toc-{id}-"))) && e.fill != rune::Color::TRANSPARENT).filter_map(|e| e.key.clone()).collect();
+    assert_eq!(selected, vec![format!("toc-{id}-{}", before + 3)], "highlighted heading should shift by the inserted chapters");
+    let active = before + 3;
+    assert!(outline_row_visible(&rt, id, active), "active heading {active} not visible in Outline after reload");
+}

@@ -262,7 +262,7 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     } else if ev.key == rune::Key::Tab && ev.mods.ctrl {
         s.cycle_tab(ev.mods.shift, tx);
         true
-    } else if ev.key == rune::Key::Escape && crate::ui::outline::leave_focus(s, tx) {
+    } else if ev.key == rune::Key::Escape && crate::ui::outline::escape(s, tx) {
         true
     } else if ev.key == rune::Key::Escape && s.recent_menu {
         s.recent_menu = false;

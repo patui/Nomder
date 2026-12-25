@@ -201,8 +201,11 @@ fn observe(
                     saved.anchor = anchors.into_iter().next();
                     let key=saved.anchor.as_ref().map(|anchor|anchor.key().to_owned());
                     let byte=key.as_deref().and_then(|key|scroll_sync::block_byte(d,key));
-                    tx.chain_step(|tx|{
-                        if highlight&&byte.is_some_and(|byte|super::outline::mark_byte(d,byte as u64)){tx.local_only()}else{tx.live_only()}
+                    let marked=highlight&&byte.is_some_and(|byte|super::outline::mark_byte(d,byte as u64));
+                    let _=d;
+                    if highlight{super::outline::note_reading_scroll(s,id,tx);}
+                    tx.chain_step(move |tx|{
+                        if marked{tx.local_only()}else{tx.live_only()}
                     });
                 }
             },
