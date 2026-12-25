@@ -58,9 +58,13 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         })
         .fill(reading_bg)
         .child(source.build(k).on_layout_tx(move |s: &mut State, _, tx| {
-            if super::scroll_sync::restore_editor_font(s, id, None, tx) { tx.live_only(); }
+            tx.live_only();
+            let _ = super::scroll_sync::restore_editor_font(s, id, None, tx);
             if let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.scroll_sync.outline_reveal.is_some()) {
                 super::outline::reveal_split_source(d, tx);
+            }
+            if let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.view_anchor.pending.as_ref().is_some_and(|p| p.need_editor)) {
+                super::scroll_sync::try_apply_editor_restore(d, None, tx);
             }
         }));
     // The outer container owns scrolling, so it also owns the scrollbar. Match the

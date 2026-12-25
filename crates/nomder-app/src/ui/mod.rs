@@ -29,7 +29,7 @@ pub(crate) mod preview_media;
 mod preview_style;
 pub(crate) mod reading_position;
 mod recent;
-mod scroll_sync;
+pub(crate) mod scroll_sync;
 pub(crate) mod settings;
 mod slash;
 pub(crate) mod settings_font_picker;

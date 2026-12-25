@@ -286,6 +286,7 @@ pub(crate) struct Document {
     index_dirty: bool,
     pub(crate) scroll_sync: ScrollSync,
     pub(crate) reading_position: ReadingPosition,
+    pub(crate) view_anchor: super::view_anchor::ViewAnchorState,
     pub(crate) session_caret: Option<usize>,
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
@@ -363,6 +364,7 @@ impl Document {
             index_dirty: false,
             scroll_sync: ScrollSync::default(),
             reading_position: ReadingPosition::default(),
+            view_anchor: super::view_anchor::ViewAnchorState::default(),
             session_caret: None,
             modified,
             len,
@@ -443,6 +445,7 @@ impl Document {
         self.code_blocks.clear();
         self.scroll_sync = ScrollSync::default();
         self.reading_position = ReadingPosition { session: reading, ..Default::default() };
+        self.view_anchor.reset_for_reload();
         self.session_caret = None;
     }
 
@@ -459,13 +462,20 @@ impl Document {
     }
 
     pub(crate) fn sync_mode(&mut self, mode: Mode) {
-        let changed = self.mode != mode;
-        self.residency.was_editor |= self.mode.editor() || mode.editor();
+        let from = self.mode;
+        let changed = from != mode;
+        if changed {
+            super::view_anchor::prepare_mode_switch(self, from, mode);
+        }
+        self.residency.was_editor |= from.editor() || mode.editor();
         self.mode = mode;
         self.sync_live();
         if !mode.preview() {
             self.preview_pending = None;
             self.preview_text = None;
+            if mode == Mode::Live && self.large.is_none() && (changed || self.index_dirty) {
+                self.refresh_markdown();
+            }
         } else if self.large.is_none() && (changed || self.index_dirty) {
             // Switching layout can advance the preview revision without an edit.
             // Do not let a changed source inherit old block ordinals.
@@ -489,7 +499,13 @@ impl Document {
     pub(crate) fn edit_preview(&mut self, now: Instant) -> Option<Duration> {
         self.index_dirty = true;
         match self.mode {
-            Mode::Live | Mode::Editor => None,
+            Mode::Live => {
+                if self.large.is_none() {
+                    self.refresh_markdown();
+                }
+                None
+            }
+            Mode::Editor => None,
             Mode::Split if self.preview_text.is_some() => {
                 let began = self.preview_pending.map_or(now, |(began, _)| began);
                 let due = (now + PREVIEW_IDLE).min(began + PREVIEW_MAX_WAIT);
@@ -549,6 +565,7 @@ impl Document {
         self.last_refresh_failure = None;
         self.reading_position.pending_reload = None;
         self.reading_position.pre_error_anchor = None;
+        self.view_anchor.reset_for_reload();
         self.scroll_sync.preview.clear();
         self.preview_text = None;
         self.preview_pending = None;

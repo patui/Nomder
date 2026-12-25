@@ -45,6 +45,7 @@ mod session_restore;
 mod split_scroll;
 mod tab_rename;
 mod untitled;
+pub(crate) mod view_anchor;
 mod view_modes;
 
 #[cfg(test)]

@@ -14,12 +14,23 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
                     d.scroll_sync.editor_reflow = None;
                     // A manual editor scroll supersedes a deferred Outline reveal.
                     d.scroll_sync.outline_reveal = None;
+                    crate::workspace::view_anchor::cancel_pending_by_user_scroll(d, "editor", pos.offset[1]);
+                    d.view_anchor.current = Some(crate::workspace::view_anchor::capture_from_editor(d, pos));
+                    if d.mode == Mode::Split {
+                        d.view_anchor.last_split_side = 0;
+                    }
                 }
             }
             if restore_editor_font(s, id, Some(pos), tx) { return; }
             if let Some(offset) = s.history.workbench.editor_mounted(id, pos.max[1]).or_else(||s.settings.editor_mounted(id, pos.max[1])) {
                 tx.scroll_to_instant(format!("editor-scroll-{id}"), offset[0], offset[1]);
                 return;
+            }
+            if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
+                if try_apply_editor_restore(d, Some(pos), tx) {
+                    d.scroll_sync.positions[0] = pos;
+                    return;
+                }
             }
         }
         if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
@@ -187,7 +198,7 @@ fn follow_virtual(d: &Document, side: usize, pos: ScrollPos, tx: &mut Tx) {
     }
 }
 
-pub(super) fn block_byte(d: &Document, key: &str) -> Option<usize> {
+pub(crate) fn block_byte(d: &Document, key: &str) -> Option<usize> {
     if let Some(offset) = key.strip_prefix(&format!("scroll-block-{}-", d.id)) {
         return offset.parse().ok();
     }
@@ -289,6 +300,119 @@ pub(super) fn observe_content(el: El, d: &Document) -> El {
         geometry.content_y.set(Some(rect[1]));
         tx.live_only();
     })
+}
+
+
+/// Restore the Source/Editor viewport to the shared mode-switch anchor (#95).
+pub(crate) fn try_apply_editor_restore(
+    d: &mut Document,
+    position: Option<ScrollPos>,
+    tx: &mut Tx,
+) -> bool {
+    use crate::workspace::view_anchor::{self, RestoreOutcome};
+    if !d.mode.editor() || d.mode == Mode::Live {
+        return false;
+    }
+    let Some(pending) = d.view_anchor.pending.as_mut().filter(|p| p.need_editor) else {
+        return false;
+    };
+    let id = d.id;
+    let from = pending.from_mode;
+    let to = pending.to_mode;
+    let anchor = pending.anchor;
+    if let Some(target_y) = pending.editor_applied_y {
+        if let Some(pos) = position {
+            let clamped = target_y.min(pos.max[1].max(0.));
+            if (pos.offset[1] - clamped).abs() <= 2.5 || pos.max[1] <= 0.5 {
+                pending.need_editor = false;
+                view_anchor::log_restore(id, from, to, "editor", &anchor, pos.offset[1], RestoreOutcome::Restored);
+                if pending.is_done() {
+                    d.view_anchor.pending = None;
+                }
+                return false;
+            }
+            pending.attempts = pending.attempts.saturating_add(1);
+            if pending.attempts >= 12 {
+                pending.need_editor = false;
+                view_anchor::log_restore(id, from, to, "editor", &anchor, pos.offset[1], RestoreOutcome::NotObserved);
+                if pending.is_done() {
+                    d.view_anchor.pending = None;
+                }
+                return false;
+            }
+            // The viewport has not reached the anchor yet (for example it was
+            // remounted at the top after the command was issued); apply again.
+            tx.scroll_to_instant(format!("editor-scroll-{id}"), 0., clamped);
+            return true;
+        }
+        return true;
+    }
+    if anchor.source_byte == 0 && anchor.local_offset <= 0.5 && !anchor.at_bottom {
+        if position.is_some_and(|p| p.offset[1] > 0.5) {
+            pending.editor_applied_y = Some(0.);
+            tx.scroll_to_instant(format!("editor-scroll-{id}"), 0., 0.);
+            return true;
+        }
+        pending.need_editor = false;
+        view_anchor::log_restore(id, from, to, "editor", &anchor, 0., RestoreOutcome::Restored);
+        if pending.is_done() {
+            d.view_anchor.pending = None;
+        }
+        return false;
+    }
+    if let Some(layout) = d.scroll_sync.source.snapshot().filter(|_| d.scroll_sync.source.is_wrap_settled()) {
+        let byte = anchor.source_byte.min(d.editor().text.len());
+        let raw_y = (layout.y_for_byte(byte) + layout.pad_y()).max(0.);
+        // Only a live scroll callback reports where the editor viewport really is.
+        // `positions[0]` can still describe the previous Split pane after the
+        // Source viewport was remounted at the top (Split -> Source, #95), so it
+        // may clamp the target but must never confirm that the restore landed.
+        let cached = (d.scroll_sync.positions[0].max[1] > 0.5).then_some(d.scroll_sync.positions[0]);
+        let target_y = position
+            .or(cached)
+            .filter(|p| p.max[1] > 0.5)
+            .map_or(raw_y, |p| raw_y.min(p.max[1]));
+        let pending = d.view_anchor.pending.as_mut().unwrap();
+        pending.editor_applied_y = Some(target_y);
+        if position.is_some_and(|p| (p.offset[1] - target_y).abs() <= 1.0) {
+            pending.need_editor = false;
+            view_anchor::log_restore(id, from, to, "editor", &anchor, target_y, RestoreOutcome::Restored);
+            if pending.is_done() {
+                d.view_anchor.pending = None;
+            }
+            return false;
+        }
+        tx.scroll_to_instant(format!("editor-scroll-{id}"), 0., target_y);
+        return true;
+    }
+    if d.mode == Mode::Editor && d.editor().text.len() > 256 * 1024 {
+        if let Some(pos) = position.filter(|p| p.max[1] > 0.5) {
+            let target_y = (anchor.fraction * pos.max[1]).clamp(0., pos.max[1]);
+            let pending = d.view_anchor.pending.as_mut().unwrap();
+            pending.editor_applied_y = Some(target_y);
+            tx.scroll_to_instant(format!("editor-scroll-{id}"), 0., target_y);
+            return true;
+        }
+    }
+    tx.wake_after(std::time::Duration::from_millis(25));
+    false
+}
+
+/// Retry pending view-anchor restores from the periodic app tick while layouts settle.
+pub(crate) fn poll_view_anchor_restores(s: &mut State, tx: &mut Tx) {
+    if let Some(d) = s.active_doc_mut() {
+        if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_editor)
+            && d.mode.editor()
+            && d.mode != Mode::Live
+        {
+            try_apply_editor_restore(d, None, tx);
+        }
+        if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_preview && p.preview_applied_y.is_none())
+            && d.mode.preview()
+        {
+            crate::ui::reading_position::poll_preview_view_anchor_restore(d, tx);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Decorative native elements never become editor, clipboard, or persistence bytes.
 use super::activation::try_task;
-use super::geometry::{on_layout, queue_read};
+use super::geometry::{on_layout, on_live_scroll, queue_landmark_read, queue_read, queue_target_scroll_read};
 use super::*;
 
 /// Adds layout-only structural row chrome around the already-configured lone native display input.
@@ -130,6 +130,66 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
             );
         }
     }
+    let mut lm_probe: Option<(u64, Vec<(usize, String)>)> = None;
+    let mut scroll_probe: Option<(bool, u64, f32, String)> = None;
+    if l.field.text == l.view.visible && l.pending.is_none() && l.rows.width > 0. {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        d.id.hash(&mut h);
+        l.field.model_id().hash(&mut h);
+        d.editor().content_revision().hash(&mut h);
+        l.rows.width.to_bits().hash(&mut h);
+        l.rows.scale.to_bits().hash(&mut h);
+        rune::text::font_epoch().hash(&mut h);
+        s.appearance.current().preview_percent.hash(&mut h);
+        d.outline.len().hash(&mut h);
+        d.blocks.len().hash(&mut h);
+        let lm_key = h.finish();
+        if d.view_anchor.live_landmarks.key != lm_key {
+            let sampled = crate::workspace::view_anchor::sample_live_landmarks(
+                &d.outline,
+                &d.blocks,
+                d.editor().text.len(),
+                96,
+            );
+            let mut pairs = Vec::with_capacity(sampled.len());
+            for (i, source_byte) in sampled.into_iter().enumerate() {
+                let vis = l.view.to_display(source_byte);
+                if vis <= l.field.text.len() && l.field.text.is_char_boundary(vis) {
+                    let key = format!("live-lm-{}-{}-{:x}-{i}", d.id, l.field.model_id(), lm_key);
+                    marks.push(
+                        TextHighlight::caret(vis, Color::TRANSPARENT)
+                            .caret_width(1.)
+                            .downstream()
+                            .key(key.clone()),
+                    );
+                    pairs.push((source_byte, key));
+                }
+            }
+            if !pairs.is_empty() {
+                lm_probe = Some((lm_key, pairs));
+            }
+        }
+        let target_req = if let Some(jump) = d.view_anchor.live_jump.as_ref().filter(|j| j.applied_y.is_none()) {
+            Some((true, jump.serial, jump.source_byte, 0.0f32))
+        } else if let Some(p) = d.view_anchor.pending.as_ref().filter(|p| p.need_live && p.live_applied_y.is_none()) {
+            Some((false, p.live_serial, p.anchor.source_byte, p.anchor.local_offset))
+        } else {
+            None
+        };
+        if let Some((is_jump, serial, source_byte, local_offset)) = target_req {
+            let vis = l.view.to_display(source_byte);
+            if vis <= l.field.text.len() && l.field.text.is_char_boundary(vis) {
+                let key = format!("live-scroll-target-{}-{}-{}", d.id, l.field.model_id(), serial);
+                marks.push(
+                    TextHighlight::caret(vis, Color::TRANSPARENT)
+                        .caret_width(1.)
+                        .downstream()
+                        .key(key.clone()),
+                );
+                scroll_probe = Some((is_jump, serial, local_offset, key));
+            }
+        }
+    }
     let field = field
         .w_full()
         .line_layouts(layouts)
@@ -139,6 +199,24 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
         .key(format!("live-{}-{}", d.id, l.field.model_id()))
         .w_full()
         .child(col().w_full().px(PAD).py(12.).child(field));
+    if let Some((lm_key, pairs)) = lm_probe {
+        body = body.child(
+            el().key(format!("live-lm-probe-{}-{}-{:x}", d.id, l.field.model_id(), lm_key))
+                .size(0., 0.)
+                .on_mount(move |s: &mut State, tx| {
+                    queue_landmark_read(s, target, lm_key, pairs.clone(), tx);
+                }),
+        );
+    }
+    if let Some((is_jump, serial, local_offset, key)) = scroll_probe {
+        body = body.child(
+            el().key(format!("live-scroll-probe-{}-{}-{}", d.id, l.field.model_id(), serial))
+                .size(0., 0.)
+                .on_mount(move |s: &mut State, tx| {
+                    queue_target_scroll_read(s, target, is_jump, serial, local_offset, key.clone(), tx);
+                }),
+        );
+    }
     if let Some(t) = ticket.as_ref().filter(|_| can_layout && !lines.is_empty()) {
         let captured = t.clone();
         body = body.child(
@@ -316,6 +394,7 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
             stick_bottom: false,
         })
         .on_layout_tx(move |s, rect, tx| on_layout(s, target, rect, tx))
+        .on_scroll_offset_state(move |s, pos, tx| on_live_scroll(s, target, pos, tx))
         .child(body);
     col().w_full().grow(1.).min_h(0.).child(scroll)
 }

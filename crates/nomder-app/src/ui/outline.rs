@@ -12,6 +12,7 @@ pub(crate) const FOCUS: Chord = OPEN.with(ChordMod::Shift);
 #[derive(Debug, Clone, Copy)]
 enum Origin {
     Source,
+    Live,
     Find,
     Preview,
 }
@@ -34,8 +35,12 @@ pub(super) fn available(s: &State) -> bool {
     s.active_doc().is_some_and(|doc| rows(doc).epoch().is_some() || !doc.literal_page())
 }
 
+fn supports_inline_outline(mode: Mode) -> bool {
+    mode.preview() || mode == Mode::Live
+}
+
 pub(crate) fn shown(s: &State) -> bool {
-    s.outline && available(s) && s.active_doc().is_some_and(|doc| doc.mode.preview())
+    s.outline && available(s) && s.active_doc().is_some_and(|doc| supports_inline_outline(doc.mode))
 }
 
 fn blocked(s: &State) -> bool {
@@ -68,13 +73,16 @@ fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     }
     let Some(doc) = s.active_doc() else { return };
     let id = doc.id;
-    let editor_only = !doc.mode.preview();
+    let initial_mode = doc.mode;
+    let switches_to_split = initial_mode == Mode::Editor;
     if s.outline_nav.within == Some(id) && shown(s) {
         return;
     }
     let origin = if s.find_open && s.query.focused {
         Origin::Find
-    } else if doc.mode.editor() && (doc.editor().focused || !doc.mode.preview()) {
+    } else if initial_mode == Mode::Live {
+        Origin::Live
+    } else if initial_mode.editor() && (doc.editor().focused || !initial_mode.preview()) {
         Origin::Source
     } else {
         Origin::Preview
@@ -83,10 +91,19 @@ fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     s.outline_nav.origin = Some((id, origin));
     s.outline = true;
     s.menu = false;
-    if editor_only {
+    if switches_to_split {
         s.request_mode(Mode::Split, tx);
     }
     let Some(doc) = s.active_doc() else { return };
+    let final_mode = doc.mode;
+    crate::op_log::operation(crate::app_log::Level::Info, "outline_open", &[
+        ("doc", crate::app_log::Value::Count(id)),
+        ("mode", crate::app_log::Value::Code(crate::op_log::mode_name(initial_mode))),
+        ("target_mode", crate::app_log::Value::Code(crate::op_log::mode_name(final_mode))),
+        ("preserved_mode", crate::app_log::Value::Flag(initial_mode == final_mode)),
+        ("headings", crate::app_log::Value::Count(rows(doc).len() as u64)),
+        ("input", crate::app_log::Value::Code(if keyboard { "keyboard" } else { "pointer" })),
+    ]);
     if rows(doc).len() == 0 {
         tx.focus(no_headings(id), keyboard);
     } else {
@@ -143,6 +160,8 @@ fn return_to_document(s: &mut State, tx: &mut Tx, keyboard: bool) -> bool {
         return false;
     };
     let id = doc.id;
+    let is_live = doc.mode == Mode::Live;
+    let live_focus = is_live.then(|| doc.live.as_ref().map(|l| l.focus_key()).unwrap_or_else(|| "input".into()));
     let source_visible = doc.mode.editor();
     let preview_scope = rows(doc).epoch().map_or_else(|| format!("scroll-{id}"), |epoch| scroll_key(id, epoch));
     if s.outline_nav.within != Some(id) {
@@ -156,8 +175,21 @@ fn return_to_document(s: &mut State, tx: &mut Tx, keyboard: bool) -> bool {
         .map_or(Origin::Preview, |(_, origin)| origin);
     match origin {
         Origin::Find if s.find_open => tx.focus("find", keyboard),
+        Origin::Live => {
+            if let Some(key) = live_focus {
+                tx.focus(key, keyboard);
+            } else {
+                tx.focus(preview_scope, keyboard);
+            }
+        }
         Origin::Source if source_visible => tx.focus("input", keyboard),
-        _ => tx.focus(preview_scope, keyboard),
+        _ => {
+            if let Some(key) = live_focus {
+                tx.focus(key, keyboard);
+            } else {
+                tx.focus(preview_scope, keyboard);
+            }
+        }
     }
     true
 }
@@ -710,6 +742,28 @@ fn filter_key_input(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+pub(crate) fn log_navigate_in_mode(
+    id: u64,
+    revision: u64,
+    mode: Mode,
+    input: &'static str,
+    filtered: bool,
+    target: Option<usize>,
+    outcome: &'static str,
+) {
+    crate::op_log::operation(crate::app_log::Level::Info, "outline_navigate", &[
+        ("doc", crate::app_log::Value::Count(id)),
+        ("revision", crate::app_log::Value::Count(revision)),
+        ("mode", crate::app_log::Value::Code(crate::op_log::mode_name(mode))),
+        ("preserved_mode", crate::app_log::Value::Flag(true)),
+        ("input", crate::app_log::Value::Code(input)),
+        ("filtered", crate::app_log::Value::Flag(filtered)),
+        ("target", crate::app_log::Value::Count(target.map_or(u64::MAX, |i| i as u64))),
+        ("target_heading_idx", crate::app_log::Value::Count(target.map_or(u64::MAX, |i| i as u64))),
+        ("outcome", crate::app_log::Value::Code(outcome)),
+    ]);
+}
+
 fn log_navigate(id: u64, revision: u64, input: &'static str, filtered: bool, target: Option<usize>, outcome: &'static str) {
     crate::op_log::operation(crate::app_log::Level::Info, "outline_navigate", &[
         ("doc", crate::app_log::Value::Count(id)),
@@ -719,6 +773,54 @@ fn log_navigate(id: u64, revision: u64, input: &'static str, filtered: bool, tar
         ("target", crate::app_log::Value::Count(target.map_or(u64::MAX, |i| i as u64))),
         ("outcome", crate::app_log::Value::Code(outcome)),
     ]);
+}
+
+/// Track active Outline heading while scrolling in Live Edit (#108).
+pub(crate) fn observe_live_position(s: &mut State, id: u64, pos: rune::ScrollPos, tx: &mut Tx) {
+    if !shown(s) {
+        return;
+    }
+    let direct = matches!(pos.source, rune::ScrollSource::Direct | rune::ScrollSource::Momentum);
+    let Some(doc) = s.active_doc_mut().filter(|d| d.id == id && d.mode == Mode::Live) else {
+        return;
+    };
+    if doc.outline.is_empty() {
+        return;
+    }
+    let anchor = crate::workspace::view_anchor::capture_from_live(doc, pos);
+    let target = if pos.offset[1] <= 0.5 {
+        Some(0)
+    } else {
+        // Prefer headings whose measured landmark Y is at or above scroll top + 56px.
+        let pts = &doc.view_anchor.live_landmarks.points;
+        let by_y = if !pts.is_empty() {
+            doc.outline.iter().enumerate().filter_map(|(i, h)| {
+                let y = pts.binary_search_by_key(&h.offset, |&(b, _)| b).ok().map(|k| pts[k].1)?;
+                (y <= pos.offset[1] + 56.).then_some(i)
+            }).max()
+        } else {
+            None
+        };
+        by_y.or_else(|| {
+            let p = doc.outline.partition_point(|h| h.offset <= anchor.source_byte);
+            Some(p.saturating_sub(1))
+        })
+    };
+    let changed = target.is_some_and(|i| mark(doc, i));
+    if direct {
+        tx.chain_step(move |tx| {
+            note_reading_scroll(s, id, tx);
+            tx.live_only();
+        });
+    }
+    if changed {
+        // The Live Edit scroll handler marks its transaction `live_only`, which
+        // skips the view rebuild. The Outline highlight is view state, so ask for
+        // a rebuild through a chained step that does not keep `live_only`;
+        // otherwise the logged active heading advances while the highlight stays
+        // on the previously clicked row (#108).
+        tx.chain_step(|_| {});
+    }
 }
 
 /// Activate original heading `index` exactly like clicking its row.
@@ -736,6 +838,27 @@ fn jump(s: &mut State, id: u64, index: usize, input: &'static str, filtered: boo
         _ => None,
     };
     mark(doc, index);
+    crate::workspace::view_anchor::supersede_pending(doc, "outline");
+    if let Some(byte) = doc.outline.get(index).map(|h| h.offset) {
+        crate::workspace::view_anchor::record_heading_anchor(doc, byte);
+    }
+    if doc.mode == Mode::Live {
+        if let Some(byte) = doc.outline.get(index).map(|h| h.offset) {
+            let serial = doc.view_anchor.next_live_serial();
+            doc.view_anchor.live_jump = Some(crate::workspace::view_anchor::PendingLiveJump {
+                revision,
+                index,
+                source_byte: byte,
+                input,
+                filtered,
+                applied_y: None,
+                serial,
+            });
+        } else {
+            log_navigate_in_mode(id, revision, Mode::Live, input, filtered, Some(index), "stale_revision");
+        }
+        return;
+    }
     doc.reading_position.outline_ui.pending_jump = Some((revision, epoch, index, input, filtered));
     if let Some((epoch, byte)) = seek {
         s.activate_continuous_heading(id, epoch, byte, tx);
