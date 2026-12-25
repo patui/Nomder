@@ -259,3 +259,6 @@ mod newline_tests;
 
 #[cfg(test)]
 mod delete_intent_tests;
+
+#[cfg(test)]
+mod edit_command_tests;
