@@ -265,3 +265,5 @@ mod delete_intent_tests;
 mod edit_command_tests;
 #[cfg(test)]
 mod literal_input_tests;
+#[cfg(test)]
+mod cross_block_delete_tests;

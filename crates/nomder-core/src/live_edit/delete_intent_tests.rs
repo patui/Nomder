@@ -81,7 +81,6 @@ fn refusing_unproved_semantic_deletes_does_not_authorize_source_mutation(){
         assert_eq!(ch.candidate,"");
     }
     for (raw,needle) in [
-        ("- [ ] Alpha\n- [x] Beta","pha\nBe"),
         ("Alpha **word** tail","ha wo"),
         ("[one](./a.md) and [two](./b.md)","ne and tw"),
     ]{

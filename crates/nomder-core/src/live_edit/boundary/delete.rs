@@ -77,6 +77,12 @@ impl Projection {
             ch.source_before = source_before;
             return Ok(Some(ch));
         }
+        // Contiguous cross-block selections (complete or partial outer blocks)
+        // delete their exact visible range through one certified splice.
+        if let Some(mut ch) = self.delete_cross_block(raw, original, range.clone(), &proposed)? {
+            ch.source_before = source_before;
+            return Ok(Some(ch));
+        }
         // Rich removal is not a permissive fallback on arbitrary syntax:
         // single physical row, no raw/code/object crossing, and at least one
         // fully contained previously parser-certified paired inline mark.

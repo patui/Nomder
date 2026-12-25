@@ -29,10 +29,41 @@ impl Projection {
         // item of a list (no previous item body ending just above) unwraps.
         if let Some(i) = self.item_at(at) {
             let line = self.item_line(i).ok_or(Refusal::Stale)?;
+            if line.body_start == at
+                && matches!(line.kind, LineKind::Task { .. })
+                && line.body_start == line.body_end
+                && self.items.iter().any(|ch| ch.parent == Some(self.items[i].marker.start))
+            {
+                // An empty task item owning children: remove its line and lift
+                // the child subtree to this item's level.
+                self.require_current(raw)?;
+                // Nested: outdent first (matching #120) when that is certified.
+                if self.items[i].parent.is_some()
+                    && let Ok(change) = self.indent(raw, selection, true)
+                {
+                    return Ok(Some(change));
+                }
+                return self.lift_empty_task_backspace(raw, selection, i).map(Some);
+            }
             if line.body_start == at {
                 if self.items[i].parent.is_some() {
                     self.require_current(raw)?;
-                    return self.indent(raw, selection, true).map(Some);
+                    let empty_task = matches!(line.kind, LineKind::Task { .. })
+                        && line.body_start == line.body_end;
+                    return match self.indent(raw, selection, true) {
+                        // A nested empty task item that cannot outdent (for
+                        // example it is followed by siblings, or outdenting
+                        // would split an ordered parent) drops its marker.
+                        Err(_) if empty_task => self.remove_empty_task_marker(raw, selection, i).map(Some),
+                        other => other.map(Some),
+                    };
+                }
+                if matches!(line.kind, LineKind::Task { .. }) && line.body_start == line.body_end {
+                    let has_previous_peer = i > 0
+                        && self.item_body(i - 1).is_some_and(|prev| prev.end <= at);
+                    if has_previous_peer {
+                        return self.remove_empty_task_marker(raw, selection, i).map(Some);
+                    }
                 }
                 let has_previous_peer = i > 0
                     && self
@@ -180,6 +211,29 @@ impl Projection {
         self.finish(raw, selection, want, next, (after, after))
     }
 
+    /// Backspace on an empty task item (`- [ ] ` / `- [x] `) removes exactly
+    /// that item's prefix, leaving its (empty) line as a plain blank line.
+    fn remove_empty_task_marker(
+        &self,
+        raw: &str,
+        selection: (usize, usize),
+        index: usize,
+    ) -> Result<StructuralChange, Refusal> {
+        let item = self.items.get(index).ok_or(Refusal::Stale)?;
+        if self
+            .items
+            .iter()
+            .any(|ch| ch.parent == Some(item.marker.start))
+        {
+            return Err(Refusal::Structural);
+        }
+        let line = self.item_line(index).ok_or(Refusal::Stale)?;
+        if !matches!(line.kind, LineKind::Task { .. }) || line.body_start != line.body_end {
+            return Err(Refusal::Structural);
+        }
+        self.unwrap_prefix_marker(raw, selection, item.prefix.clone())
+    }
+
     fn unwrap_list_item(
         &self,
         raw: &str,
@@ -206,4 +260,28 @@ impl Projection {
 
 fn intersects_range(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
+}
+
+impl Projection {
+    fn lift_empty_task_backspace(
+        &self,
+        raw: &str,
+        selection: (usize, usize),
+        index: usize,
+    ) -> Result<StructuralChange, Refusal> {
+        let edits = self.lift_empty_task_edits(raw, index).ok_or(Refusal::Structural)?;
+        let want = candidate(raw, &edits)?;
+        let next = self.reproject(&want)?;
+        if next.roots.iter().any(|r| !r.supported) || next.items.len() + 1 != self.items.len() {
+            return Err(Refusal::Structural);
+        }
+        self.verify_code_regions(raw, &want, &next, &edits, None)?;
+        self.verify_table_regions(raw, &want, &next, &edits, None)?;
+        self.verify_image_regions(raw, &want, &next, &edits, None)?;
+        self.verify_body_regions(raw, &want, &next, &edits)?;
+        let at = edits.first().map(|e| e.source.start).unwrap_or(0);
+        let v = next.to_display(at);
+        let caret = next.caret(v).or_else(|_| next.source_selection(v, v).map(|s| s.0))?;
+        self.finish(raw, selection, want, next, (caret, caret))
+    }
 }

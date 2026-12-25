@@ -56,7 +56,12 @@ impl Projection {
             // an independent implementation based on visible marker strings.
             if let Some(p)=crate::formatting::plan_list_enter(raw,mapped.0){
                 let item=self.item_at(a).ok_or(Refusal::Structural)?;
-                if p.replacement.is_empty(){return self.exit_empty_list_item(raw,selection,item,p.range)}
+                if p.replacement.is_empty(){
+                    return match self.exit_empty_list_item(raw,selection,item,p.range){
+                        Err(Refusal::Structural) => self.exit_empty_task_item(raw,selection,item).and_then(|o| o.ok_or(Refusal::Structural)),
+                        other => other,
+                    }
+                }
                 return self.continue_list_item(raw,selection,item,p.range,p.replacement,p.selection);
             }
             if self.item_at(a).is_some(){return Err(Refusal::Structural)}
@@ -291,5 +296,116 @@ impl Projection {
             return Ok(LineBreak{kind,eol,change});
         }
         Err(Refusal::Structural)
+    }
+}
+
+impl Projection {
+    /// Enter on an empty task item that the ordinary exit proof refuses (for
+    /// example a nested empty task followed by siblings): remove exactly that
+    /// empty item's physical line, leaving the caret on a usable blank row or
+    /// on the following surviving row.
+    fn exit_empty_task_item(&self, raw: &str, selection: (usize, usize), index: usize) -> Result<Option<LineBreak>, Refusal> {
+        let Some(item) = self.items.get(index) else { return Ok(None) };
+        let Some(line) = self.item_line(index) else { return Ok(None) };
+        if !matches!(line.kind, super::super::LineKind::Task { .. }) || line.body_start != line.body_end {
+            return Ok(None);
+        }
+        if self.items.iter().any(|i| i.parent == Some(item.marker.start)) {
+            return self.lift_children_of_empty_task(raw, selection, index);
+        }
+        let mut end = item.extent.end.min(raw.len());
+        // Include the line's own EOL.
+        if end < raw.len() && raw.as_bytes()[end] == b'\n' { end += 1; }
+        let range = item.prefix.start..end;
+        if raw.get(range.clone()).is_none() || !raw[range.clone()].trim_start_matches(' ').starts_with(['-', '*', '+']) {
+            return Ok(None);
+        }
+        let edits = [Splice { source: range.clone(), insert: String::new() }];
+        let want = candidate(raw, &edits)?;
+        let next = self.reproject(&want)?;
+        if next.roots.iter().any(|r| !r.supported) {
+            return Ok(None);
+        }
+        // Every surviving item keeps its marker spelling and nesting depth.
+        let survivors: Vec<_> = self.items.iter().filter(|i| i.marker.start != item.marker.start).collect();
+        if survivors.len() != next.items.len() {
+            return Ok(None);
+        }
+        let depth = |p: &Projection, marker: usize| {
+            let mut d = 0;
+            let mut cur = p.items.iter().find(|i| i.marker.start == marker).and_then(|i| i.parent);
+            while let Some(at) = cur {
+                d += 1;
+                cur = p.items.iter().find(|i| i.marker.start == at).and_then(|i| i.parent);
+            }
+            d
+        };
+        for (old, new) in survivors.iter().zip(&next.items) {
+            let mapped = map_span(&edits, &old.marker).ok_or(Refusal::Structural)?;
+            if new.marker != mapped || raw.get(old.marker.clone()) != want.get(mapped.clone()) {
+                return Ok(None);
+            }
+            if depth(self, old.marker.start) != depth(&next, new.marker.start) {
+                return Ok(None);
+            }
+        }
+        self.verify_code_regions(raw, &want, &next, &edits, None)?;
+        self.verify_table_regions(raw, &want, &next, &edits, None)?;
+        self.verify_image_regions(raw, &want, &next, &edits, None)?;
+        self.verify_body_regions(raw, &want, &next, &edits)?;
+        // Caret: the start of the following surviving row, else the blank row.
+        let v = next.to_display(range.start);
+        let caret = next.caret(v).or_else(|_| next.source_selection(v, v).map(|s| s.0))?;
+        let change = self.finish(raw, selection, want, next, (caret, caret))?;
+        Ok(Some(LineBreak { kind: LineBreakKind::ListExit, eol: local_eol(raw, range.start), change }))
+    }
+
+    /// Enter on an empty task item that owns children: remove the empty
+    /// parent line and lift its child subtree to the parent's own level.
+    fn lift_children_of_empty_task(&self, raw: &str, selection: (usize, usize), index: usize) -> Result<Option<LineBreak>, Refusal> {
+        let Some(edits) = self.lift_empty_task_edits(raw, index) else { return Ok(None) };
+        let want = candidate(raw, &edits)?;
+        let next = self.reproject(&want)?;
+        if next.roots.iter().any(|r| !r.supported) || next.items.len() + 1 != self.items.len() {
+            return Ok(None);
+        }
+        self.verify_code_regions(raw, &want, &next, &edits, None)?;
+        self.verify_table_regions(raw, &want, &next, &edits, None)?;
+        self.verify_image_regions(raw, &want, &next, &edits, None)?;
+        self.verify_body_regions(raw, &want, &next, &edits)?;
+        let at = edits.first().map(|e| e.source.start).unwrap_or(0);
+        let v = next.to_display(at);
+        let caret = next.caret(v).or_else(|_| next.source_selection(v, v).map(|s| s.0))?;
+        let change = self.finish(raw, selection, want, next, (caret, caret))?;
+        Ok(Some(LineBreak { kind: LineBreakKind::ListExit, eol: local_eol(raw, at), change }))
+    }
+
+    pub(super) fn lift_empty_task_edits(&self, raw: &str, index: usize) -> Option<Vec<Splice>> {
+        let item = self.items.get(index)?;
+        let line_end = raw[item.prefix.start..].find('\n').map(|n| item.prefix.start + n + 1)?;
+        let parent_indent = item.marker.start - item.prefix.start;
+        let first_child = self.items.iter().find(|i| i.parent == Some(item.marker.start))?;
+        let child_indent = first_child.marker.start - first_child.prefix.start;
+        if child_indent <= parent_indent {
+            return None;
+        }
+        let shift = child_indent - parent_indent;
+        let mut edits = vec![Splice { source: item.prefix.start..line_end, insert: String::new() }];
+        // Every line of the subtree after the parent line loses `shift` spaces.
+        let subtree_end = item.extent.end;
+        let mut pos = line_end;
+        while pos < subtree_end {
+            let line_stop = raw[pos..].find('\n').map(|n| pos + n + 1).unwrap_or(raw.len());
+            let text = &raw[pos..line_stop];
+            if !text.trim().is_empty() {
+                let lead = text.bytes().take_while(|&b| b == b' ').count();
+                if lead < shift {
+                    return None;
+                }
+                edits.push(Splice { source: pos..pos + shift, insert: String::new() });
+            }
+            pos = line_stop;
+        }
+        Some(edits)
     }
 }
