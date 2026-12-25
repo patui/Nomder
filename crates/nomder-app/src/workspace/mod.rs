@@ -17,6 +17,7 @@ pub(crate) mod formatting;
 pub(crate) mod table_edit;
 mod pinned;
 mod preview_search;
+pub(crate) mod reload_anchor;
 mod replace;
 mod residency;
 pub(crate) use preview_search::Hits;
@@ -578,6 +579,11 @@ impl State {
     fn refresh_inner(&mut self, reason: Refresh<'_>) -> bool {
         let manual = matches!(reason, Refresh::Manual);
         let verify_contents = manual || matches!(reason, Refresh::Notice(_));
+        let trigger = match reason {
+            Refresh::Manual => "manual",
+            Refresh::Notice(_) => "watch",
+            Refresh::Periodic | Refresh::Poll(_) => "poll",
+        };
         let mut changed = false;
         let mut large_tabs = self.docs.iter().filter(|d| d.large.is_some()).count();
         let active = self.active_id();
@@ -588,7 +594,14 @@ impl State {
                 Refresh::Poll(deferred) if deferred.contains(p) => continue,
                 _ => {}
             }
-            let editing = d.dirty() || d.live_guarded() || (!manual && d.editor().preedit().is_some());
+            let started = Instant::now();
+            let is_active = active == Some(d.id);
+            let old_rev = d.preview_revision;
+            let old_bytes = d.large.as_ref().map_or(d.len, |r| r.source.len());
+            let dirty = d.dirty();
+            let guarded = d.live_guarded();
+            let preedit = !manual && d.editor().preedit().is_some();
+            let editing = dirty || guarded || preedit;
             let meta = fs::metadata(p).ok();
             if !verify_contents
                 && !d.disk_changed
@@ -604,6 +617,21 @@ impl State {
                 if !d.disk_changed || manual { self.status = LARGE_TAB_LIMIT.into(); }
                 changed |= !d.disk_changed || manual;
                 d.disk_changed = true;
+                let failure_key = ("large_tab_limit", is_active);
+                if d.last_refresh_failure != Some(failure_key) || manual {
+                    d.last_refresh_failure = Some(failure_key);
+                    reload_anchor::log_disk_refresh(
+                        trigger,
+                        reload_anchor::preview_tier(d),
+                        "large_tab_limit",
+                        is_active,
+                        old_rev,
+                        d.preview_revision,
+                        old_bytes,
+                        meta.as_ref().map_or(old_bytes, |m| m.len()),
+                        started.elapsed().as_millis() as u64,
+                    );
+                }
                 continue;
             }
             let result = if editing {
@@ -613,11 +641,12 @@ impl State {
             };
             match result {
                 Ok(disk) => {
+                    let new_bytes = disk.source.as_ref().map_or(disk.len, |s| s.len());
                     let differs = match (&disk.source, &d.large) {
                         (Some(source), Some(reader)) =>
                             !source.same_snapshot(&reader.source)
                                 || (manual && (reader.index_error.is_some()
-                                    || (self.continuous_preview && active == Some(d.id)))),
+                                    || (self.continuous_preview && is_active))),
                         (None, None) => disk.text != d.disk_source() || disk.bom != d.bom,
                         _ => true,
                     };
@@ -626,11 +655,37 @@ impl State {
                         // identical old bytes don't grant permission to write back.
                         let conflicted = d.has_disk_conflict() || differs;
                         changed |= conflicted != d.disk_changed;
-                        if conflicted && !d.disk_changed && self.autosave && d.dirty() {
+                        if conflicted && !d.disk_changed && self.autosave && dirty {
                             d.autosave_due = Some(Instant::now());
                         }
                         if conflicted && !d.disk_changed { d.pin_live_composition_before_disk_change(); }
                         d.disk_changed = conflicted;
+                        if conflicted {
+                            let outcome = if preedit {
+                                "preedit_deferred"
+                            } else if guarded && !dirty {
+                                "guarded_live"
+                            } else {
+                                "conflict_dirty"
+                            };
+                            let failure_key = (outcome, is_active);
+                            if d.last_refresh_failure != Some(failure_key) || manual {
+                                d.last_refresh_failure = Some(failure_key);
+                                reload_anchor::log_disk_refresh(
+                                    trigger,
+                                    reload_anchor::preview_tier(d),
+                                    outcome,
+                                    is_active,
+                                    old_rev,
+                                    d.preview_revision,
+                                    old_bytes,
+                                    new_bytes,
+                                    started.elapsed().as_millis() as u64,
+                                );
+                            }
+                        } else {
+                            d.last_refresh_failure = None;
+                        }
                         continue;
                     }
                     changed |= d.disk_changed;
@@ -641,39 +696,121 @@ impl State {
                             self.status = LARGE_TAB_LIMIT.into();
                             changed |= !d.disk_changed || manual;
                             d.disk_changed = true;
+                            let failure_key = ("large_tab_limit", is_active);
+                            if d.last_refresh_failure != Some(failure_key) || manual {
+                                d.last_refresh_failure = Some(failure_key);
+                                reload_anchor::log_disk_refresh(
+                                    trigger,
+                                    reload_anchor::preview_tier(d),
+                                    "large_tab_limit",
+                                    is_active,
+                                    old_rev,
+                                    d.preview_revision,
+                                    old_bytes,
+                                    new_bytes,
+                                    started.elapsed().as_millis() as u64,
+                                );
+                            }
                             continue;
                         }
                         large_tabs = large_tabs + usize::from(is_large) - usize::from(was_large);
-                        d.continuous_requested = self.continuous_preview && active == Some(d.id);
+                        d.continuous_requested = self.continuous_preview && is_active;
                         self.history.external(d, &disk);
                         if manual {
                             d.replace_disk(disk);
                         } else {
-                            d.replace_disk_preserving_position(disk);
+                            d.replace_disk_preserving_position_for(disk, is_active);
                         }
+                        reload_anchor::log_disk_refresh(
+                            trigger,
+                            reload_anchor::preview_tier(d),
+                            "reloaded_clean",
+                            is_active,
+                            old_rev,
+                            d.preview_revision,
+                            old_bytes,
+                            new_bytes,
+                            started.elapsed().as_millis() as u64,
+                        );
                         changed = true;
                     } else {
                         d.modified = disk.modified;
                         d.len = disk.len;
                         d.bom = disk.bom;
                         d.disk_changed = false;
+                        d.last_refresh_failure = None;
+                        d.reading_position.pre_error_anchor = None;
+                        reload_anchor::log_disk_refresh(
+                            trigger,
+                            reload_anchor::preview_tier(d),
+                            "unchanged",
+                            is_active,
+                            old_rev,
+                            d.preview_revision,
+                            old_bytes,
+                            new_bytes,
+                            started.elapsed().as_millis() as u64,
+                        );
                     }
                 }
                 Err(_) if editing => {
                     changed |= !d.disk_changed;
-                    if !d.disk_changed && self.autosave && d.dirty() {
+                    if !d.disk_changed && self.autosave && dirty {
                         d.autosave_due = Some(Instant::now());
                     }
                     d.disk_changed = true;
+                    let failure_key = ("unreadable_kept_last", is_active);
+                    if d.last_refresh_failure != Some(failure_key) || manual {
+                        d.last_refresh_failure = Some(failure_key);
+                        reload_anchor::log_disk_refresh(
+                            trigger,
+                            reload_anchor::preview_tier(d),
+                            "unreadable_kept_last",
+                            is_active,
+                            old_rev,
+                            d.preview_revision,
+                            old_bytes,
+                            old_bytes,
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
                 }
                 Err(err) => {
                     if manual {
                         self.status = format!("Unable to reload {}: {err}", p.display());
                     }
+                    // Preserve the pre-error reading anchor so a later recreation
+                    // can restore where the reader was before the file vanished.
+                    if d.reading_position.pre_error_anchor.is_none() {
+                        let anchor = d
+                            .reading_position
+                            .pending_reload
+                            .as_ref()
+                            .map(|p| p.captured.clone())
+                            .unwrap_or_else(|| reload_anchor::capture(d));
+                        if anchor.kind != reload_anchor::CaptureKind::None {
+                            d.reading_position.pre_error_anchor = Some(anchor);
+                        }
+                    }
                     // Keep the last good copy across a delete, partial write or
                     // invalid encoding. A later successful refresh clears this.
                     changed |= !d.disk_changed || manual;
                     d.disk_changed = true;
+                    let failure_key = ("unreadable_kept_last", is_active);
+                    if d.last_refresh_failure != Some(failure_key) || manual {
+                        d.last_refresh_failure = Some(failure_key);
+                        reload_anchor::log_disk_refresh(
+                            trigger,
+                            reload_anchor::preview_tier(d),
+                            "unreadable_kept_last",
+                            is_active,
+                            old_rev,
+                            d.preview_revision,
+                            old_bytes,
+                            old_bytes,
+                            started.elapsed().as_millis() as u64,
+                        );
+                    }
                 }
             }
         }
@@ -683,6 +820,97 @@ impl State {
         }
         if manual {
             self.remote_images.borrow_mut().clear();
+        }
+        changed
+    }
+
+    /// Progress pending live-reload restores: load target pages for >16 MiB
+    /// paged files once indexed, and drive viewport restoration for the active
+    /// Preview/Split tab even when layout extent did not trigger a scroll event.
+    pub(crate) fn poll_reload_restore(&mut self, tx: &mut rune::Tx) -> bool {
+        let mut changed = false;
+        let active_id = self.active_id();
+        for d in &mut self.docs {
+            let Some(pending) = d.reading_position.pending_reload.as_ref() else {
+                continue;
+            };
+            if !pending.target_page_pending {
+                continue;
+            }
+            let target_byte = pending.target_byte;
+            let Some(reader) = d.large.as_ref() else {
+                if let Some(p) = d.reading_position.pending_reload.as_mut() {
+                    p.target_page_pending = false;
+                }
+                continue;
+            };
+            let target_page = reader
+                .pages
+                .iter()
+                .position(|page| page.start <= target_byte && target_byte < page.end)
+                .or_else(|| {
+                    if reader.worker.is_none() {
+                        Some(
+                            reader
+                                .pages
+                                .partition_point(|page| page.start <= target_byte)
+                                .saturating_sub(1),
+                        )
+                    } else {
+                        None
+                    }
+                });
+            if let Some(index) = target_page {
+                if reader.current != index {
+                    if d.load_reader_page(index).is_ok() {
+                        if let Some(p) = d.reading_position.pending_reload.as_mut() {
+                            p.target_revision = d.preview_revision;
+                            p.target_page_pending = false;
+                        }
+                        changed = true;
+                        tx.wake_after(std::time::Duration::from_millis(16));
+                    } else if let Some(p) = d.reading_position.pending_reload.take() {
+                        reload_anchor::log_preview_reload_anchor(
+                            p.captured.kind,
+                            p.method,
+                            reload_anchor::RestoreOutcome::NotObserved,
+                            reload_anchor::preview_tier(d),
+                            active_id == Some(d.id),
+                            p.captured.old_byte,
+                            p.target_byte,
+                            p.reload_started_at.elapsed().as_millis() as u64,
+                        );
+                    }
+                } else if let Some(p) = d.reading_position.pending_reload.as_mut() {
+                    p.target_page_pending = false;
+                }
+            }
+        }
+
+        if let Some(d) = self.active_doc().filter(|d| d.mode.preview())
+            && let Some(pending) = d.reading_position.pending_reload.as_ref()
+            && !pending.target_page_pending
+            && !(self.continuous_preview && d.reading_position.resume_continuous)
+        {
+            let id = d.id;
+            let revision = pending.target_revision;
+            tx.read_scroll_offset(format!("scroll-{id}"), move |s: &mut State, pos, tx| {
+                tx.live_only();
+                let Some(d) = s.active_doc_mut().filter(|d| {
+                    d.id == id
+                        && d.mode.preview()
+                        && d.preview_revision == revision
+                        && d.reading_position
+                            .pending_reload
+                            .as_ref()
+                            .is_some_and(|p| !p.target_page_pending && p.target_revision == revision)
+                }) else {
+                    return;
+                };
+                if let Some(pos) = pos {
+                    crate::ui::reading_position::try_apply_reload_restore(d, pos, tx);
+                }
+            });
         }
         changed
     }

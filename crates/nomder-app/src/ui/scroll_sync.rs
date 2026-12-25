@@ -267,8 +267,10 @@ pub(super) fn observe_blocks(el: &mut El, d: &Document) {
         });
         if let Some(id) = id {
             let geometry = d.scroll_sync.preview.clone();
+            let revision = d.preview_revision;
             let mut block = std::mem::replace(el, rune::el());
             block = block.chain_on_layout_tx(move |_: &mut State, rect, tx: &mut Tx| {
+                geometry.prepare_revision(revision);
                 geometry.block_y.borrow_mut().insert(id, rect[1]);
                 tx.live_only();
             });
@@ -281,7 +283,9 @@ pub(super) fn observe_blocks(el: &mut El, d: &Document) {
 
 pub(super) fn observe_content(el: El, d: &Document) -> El {
     let geometry = d.scroll_sync.preview.clone();
+    let revision = d.preview_revision;
     el.on_layout_tx(move |_: &mut State, rect, tx: &mut Tx| {
+        geometry.prepare_revision(revision);
         geometry.content_y.set(Some(rect[1]));
         tx.live_only();
     })

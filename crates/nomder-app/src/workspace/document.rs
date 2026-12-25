@@ -196,6 +196,8 @@ pub(crate) struct ReadingPosition {
     // The outline marker is bound to the same document revision and optional continuous epoch.
     pub(crate) outline_heading: Option<(u64,Option<u64>,usize)>,
     pub(crate) outline_follow: bool,
+    pub(crate) pending_reload: Option<super::reload_anchor::PendingReloadRestore>,
+    pub(crate) pre_error_anchor: Option<super::reload_anchor::CapturedReloadAnchor>,
 }
 
 impl ReadingPosition {
@@ -262,6 +264,7 @@ pub(crate) struct Document {
     pub(crate) session_caret: Option<usize>,
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
+    pub(super) last_refresh_failure: Option<(&'static str, bool)>,
 }
 #[cfg(test)]
 std::thread_local! { pub(crate) static DISK_HYDRATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -338,6 +341,7 @@ impl Document {
             session_caret: None,
             modified,
             len,
+            last_refresh_failure: None,
         }
     }
     pub(crate) fn resident(&self) -> bool {
@@ -517,6 +521,10 @@ impl Document {
         self.len = disk.len;
         self.bom = disk.bom;
         self.disk_changed = false;
+        self.last_refresh_failure = None;
+        self.reading_position.pending_reload = None;
+        self.reading_position.pre_error_anchor = None;
+        self.scroll_sync.preview.clear();
         self.preview_text = None;
         self.preview_pending = None;
         self.index_dirty = false;
@@ -618,11 +626,33 @@ impl Document {
         reader.invalidate_disk_find();
         reader.current = page;
         reader.jump = TextEdit::new((page + 1).to_string());
+        self.scroll_sync.preview.clear();
         self.refresh_page_outline();
+        if !self.reading_position.pending_reload.as_ref().is_some_and(|p| p.target_page_pending)
+            && let Some(pending) = self.reading_position.pending_reload.take()
+        {
+            super::reload_anchor::log_preview_reload_anchor(
+                pending.captured.kind,
+                pending.method,
+                super::reload_anchor::RestoreOutcome::NotObserved,
+                super::reload_anchor::preview_tier(self),
+                pending.active_at_reload,
+                pending.captured.old_byte,
+                pending.target_byte,
+                pending.reload_started_at.elapsed().as_millis() as u64,
+            );
+        }
         Ok(())
     }
 
     pub(crate) fn replace_disk_preserving_position(&mut self, disk: Disk) {
+        self.replace_disk_preserving_position_for(disk, true);
+    }
+
+    pub(crate) fn replace_disk_preserving_position_for(&mut self, disk: Disk, active: bool) {
+        use super::reload_anchor::{self, CaptureKind, PendingReloadRestore, RelocationMethod, RestoreOutcome};
+
+        let reload_started_at = Instant::now();
         let caret = if self.mode.editor() && disk.len <= MAX_BYTES {
             let before = self.editor().text.get(..self.editor().focus).unwrap_or_default();
             let line = before.bytes().filter(|&b| b == b'\n').count();
@@ -647,13 +677,104 @@ impl Document {
         } else {
             None
         };
+
+        let old_source = self.large.is_none().then(|| self.preview_source().to_owned());
+        let old_len = self.large.as_ref().map_or(
+            old_source.as_ref().map_or(0, |s| s.len() as u64),
+            |r| r.source.len(),
+        );
+        let old_continuous = self.reading_position.continuous;
+        // Coalesce burst reloads and recover anchors captured before a transient
+        // delete/unreadable error rather than overwriting with an unsettled state.
+        let captured = self
+            .reading_position
+            .pending_reload
+            .take()
+            .map(|p| p.captured)
+            .or_else(|| self.reading_position.pre_error_anchor.take())
+            .unwrap_or_else(|| reload_anchor::capture(self));
+
         self.replace_disk(disk);
         if let Some(caret) = caret {
             // set_caret also clamps to a valid UTF-8 boundary.
             self.editor_mut().set_caret(caret);
         }
-        // The scroll containers retain their document-id keys, so Rune can
-        // preserve their existing viewport offsets, bounded by the new length.
+
+        if !self.mode.preview() && self.large.is_none() {
+            return;
+        }
+
+        if captured.kind == CaptureKind::None {
+            reload_anchor::log_preview_reload_anchor(
+                CaptureKind::None,
+                RelocationMethod::SameBytes,
+                RestoreOutcome::Restored,
+                reload_anchor::preview_tier(self),
+                active,
+                0,
+                0,
+                reload_started_at.elapsed().as_millis() as u64,
+            );
+            return;
+        }
+
+        if let Some(reader) = &self.large {
+            let (target_byte, method) =
+                reload_anchor::relocate_large(old_len, &reader.source, &captured);
+            if let Some(bm) = old_continuous
+                && let Some(rev) = reader.source.bookmark_revision()
+                && let Some(remapped) = nomder_core::continuous_bookmark::Bookmark::new(
+                    rev,
+                    target_byte,
+                    bm.local_offset(),
+                )
+            {
+                self.reading_position.continuous = Some(remapped);
+                self.reading_position.resume_continuous = true;
+            }
+            let first = reader.pages[0];
+            let target_page_pending = !(first.start <= target_byte && target_byte < first.end);
+            self.reading_position.pending_reload = Some(PendingReloadRestore {
+                fallback_scroll_y: captured.scroll_offset,
+                scroll_x: captured.scroll_x,
+                local_offset: captured.local_offset,
+                captured,
+                target_revision: self.preview_revision,
+                target_byte,
+                method,
+                target_page_pending,
+                issued: false,
+                expected_scroll_y: None,
+                reload_started_at,
+                active_at_reload: active,
+                attempts: 0,
+            });
+            self.reading_position.needs_restore = false;
+        } else {
+            let (target_byte, local_offset, method) = reload_anchor::relocate_editable(
+                old_source.as_deref(),
+                self.preview_source(),
+                &self.blocks,
+                &self.outline,
+                &captured,
+            );
+            self.reading_position.pending_reload = Some(PendingReloadRestore {
+                fallback_scroll_y: captured.scroll_offset,
+                scroll_x: captured.scroll_x,
+                captured,
+                target_revision: self.preview_revision,
+                target_byte,
+                local_offset,
+                method,
+                target_page_pending: false,
+                issued: false,
+                expected_scroll_y: None,
+                reload_started_at,
+                active_at_reload: active,
+                attempts: 0,
+            });
+            self.reading_position.needs_restore = false;
+        }
     }
 
     pub(crate) fn disk_source(&self) -> &str {
