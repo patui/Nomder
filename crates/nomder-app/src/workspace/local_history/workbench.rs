@@ -195,8 +195,14 @@ impl State {
             Request::CancelRestore=>self.cancel_history_restore(),
             Request::Restore(stamp,part)=>{if self.history_restore_selection(&stamp,part).is_ok()&&self.history.workbench.model.restore==RestoreStage::Idle{self.history.workbench.model.begin_restore(part);tx.focus("history-restore-cancel",false);}},
             Request::ConfirmRestore(stamp,part,nonce)=>{let m=&self.history.workbench.model;
-                if m.restore!=RestoreStage::Confirm||!stamp.same(&m.compare_stamp())||m.part!=part||m.confirmation!=nonce{return}
-                if let Err(e)=self.submit_history_restore(&live,&stamp,part,tx){self.history_restore_error(e)}},
+                if m.restore!=RestoreStage::Confirm||!stamp.same(&m.compare_stamp())||m.part!=part||m.confirmation!=nonce{
+                    app_log!(Level::Info, "history_contract", "admission", "outcome" => Value::Code("stale_confirmation"));
+                    return
+                }
+                if let Err(e)=self.submit_history_restore(&live,&stamp,part,tx){
+                    app_log!(Level::Info, "history_contract", "admission", "outcome" => Value::Code("refused"));
+                    self.history_restore_error(e)
+                }},
             Request::List(stamp,before,q)=>{
                 if !stamp.same(&self.history.workbench.model.page_stamp()){return}
                 let working=self.docs.iter().find(|d|d.id==live.tab).filter(|d|working_stamp(d).is_some())
@@ -290,6 +296,16 @@ impl State {
             else if let Some(d)=self.active_doc(){
                 if d.preview_revision!=screen.revision||working_stamp(d)!=screen.working {
                     let next_revision=d.preview_revision;let next_working=working_stamp(d);
+                    let reason=match (screen.working,next_working) {
+                        (Some((old,_)),Some((new,_))) if old.generation!=new.generation=>"model_generation",
+                        (Some((old,_)),Some((new,_))) if old.revision!=new.revision=>"source_revision",
+                        (Some((_,old)),Some((_,new))) if old!=new=>"encoding",
+                        (old,new) if old!=new=>"resident_or_document",
+                        _=>"view_revision",
+                    };
+                    app_log!(Level::Info, "history_contract", "invalidated",
+                        "reason" => Value::Code(reason),
+                        "doc_id" => Value::Count(d.id));
                     let saved=!d.dirty();
                     let view=&mut self.history.workbench;
                     view.reselect_after_restore_change|=view.model.restore!=RestoreStage::Idle||view.preparing.is_some();
@@ -304,7 +320,10 @@ impl State {
         }
         let invalid=self.history.workbench.proof.as_ref().is_some_and(|p|!self.active_doc().is_some_and(|d|
             !d.disk_changed&&p.working.verify(source_stamp(d)).is_ok()));
-        if invalid{let w=&mut self.history.workbench;w.reselect_after_restore_change|=w.model.restore!=RestoreStage::Idle||w.preparing.is_some();w.proof=None;w.preparing=None;w.model.writable=false;w.model.restore=RestoreStage::Idle;
+        if invalid{
+            app_log!(Level::Info, "history_contract", "invalidated",
+                "reason" => Value::Code("write_authority"));
+            let w=&mut self.history.workbench;w.reselect_after_restore_change|=w.model.restore!=RestoreStage::Idle||w.preparing.is_some();w.proof=None;w.preparing=None;w.model.writable=false;w.model.restore=RestoreStage::Idle;
             w.model.status="The working copy changed. Select a version to compare again.".into();changed=true;}
         let w=&mut self.history.workbench;
         if w.running.as_ref().is_some_and(|(_,j)|j.is_finished()){

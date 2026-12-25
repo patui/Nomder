@@ -5,7 +5,9 @@ use super::*;
 impl State {
     pub(super) fn cancel_history_restore(&mut self) {
         let w=&mut self.history.workbench;
-        w.preparing=None;
+        if let Some(mut pending)=w.preparing.take() { pending.cancel(); }
+        app_log!(Level::Info, "history_contract", "cancel",
+            "outcome" => Value::Code("cancelled"));
         w.model.restore=RestoreStage::Idle;w.model.part=None;
         w.model.status="Restore cancelled. The working copy was not changed.".into();
     }
