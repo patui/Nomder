@@ -1,11 +1,11 @@
-use super::{preview_style, scroll_sync, theme::rgb};
+use super::{preview_style, scroll_sync};
 use crate::workspace::{Document, Hits, Mode, State};
 use nomder_core::{files::linked_image_in, preview_style::Style};
 use rune::{
     Color, El, ScrollSpec, Tx, col, text, tok,
 };
 use rune_kit::{
-    Kit, Markdown, ScrollBar, ScrollBarStyle,
+    Kit, Markdown, ScrollBar,
     markdown::{Dialect, MarkdownStyle},
 };
 use std::path::Path;
@@ -376,21 +376,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     );
     viewport
         .scroll_bar_styled(
-            ScrollBarStyle::native(
-                if s.dark {
-                    rgb(95, 98, 105)
-                } else {
-                    rgb(211, 211, 211)
-                },
-                if s.dark {
-                    rgb(125, 128, 135)
-                } else {
-                    rgb(173, 175, 179)
-                },
-            )
-            .inside()
-            .always_visible()
-            .width(8.),
+            super::scroll_sync::document_scrollbar(s.dark),
         )
         .grow(1.)
         .h_full()

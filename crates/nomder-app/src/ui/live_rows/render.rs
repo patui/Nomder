@@ -385,7 +385,7 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
             body = body.child(marker);
         }
     }
-    let scroll = col()
+    let mut scroll = col()
         .key(viewport_key(d.id, l.field.model_id()))
         .w_full()
         .grow(1.)
@@ -396,5 +396,8 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
         .on_layout_tx(move |s, rect, tx| on_layout(s, target, rect, tx))
         .on_scroll_offset_state(move |s, pos, tx| on_live_scroll(s, target, pos, tx))
         .child(body);
+    // Live Edit carries the same native scrollbar as the other document viewports.
+    // The scroll body is sized by its parent, so the wrapper pins it to its edges.
+    scroll = crate::ui::scroll_sync::document_scrollbar(s.dark).fill_viewport(scroll);
     col().w_full().grow(1.).min_h(0.).child(scroll)
 }

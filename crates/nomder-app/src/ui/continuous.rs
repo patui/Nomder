@@ -1,4 +1,4 @@
-use super::{controls::button, preview, preview_style, theme::rgb, typography};
+use super::{controls::button, preview, preview_style, typography};
 use crate::workspace::{
     State,
     continuous::PlanStatus,
@@ -12,7 +12,7 @@ use rune::{
     Color, El, GrowthSpec, ScrollSpec, col, el, row, text,
     tok::{self, type_},
 };
-use rune_kit::{Kit, Markdown, ScrollBar, ScrollBarStyle};
+use rune_kit::{Kit, Markdown, ScrollBar};
 use std::borrow::Cow;
 
 pub(super) fn active(s: &State) -> bool {
@@ -198,21 +198,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
                 tx.live_only();
             })
             .scroll_bar_styled(
-                ScrollBarStyle::native(
-                    if s.dark {
-                        rgb(95, 98, 105)
-                    } else {
-                        rgb(211, 211, 211)
-                    },
-                    if s.dark {
-                        rgb(125, 128, 135)
-                    } else {
-                        rgb(173, 175, 179)
-                    },
-                )
-                .inside()
-                .always_visible()
-                .width(8.),
+                super::scroll_sync::document_scrollbar(s.dark),
             ),
     )
 }

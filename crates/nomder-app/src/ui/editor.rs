@@ -1,7 +1,7 @@
-use super::{scroll_sync, theme::rgb};
+use super::scroll_sync;
 use crate::workspace::{Mode, State};
 use rune::{Color, El, ScrollSpec, col};
-use rune_kit::{CodeEditor, Kit, ScrollBar, ScrollBarStyle};
+use rune_kit::{CodeEditor, Kit, ScrollBar};
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     let d = s.active_doc().expect("pane requires an active tab");
@@ -74,21 +74,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     // preview and continuous reading viewports: native, inside, always visible, 8 px.
     scroll_sync::viewport(pane, id, 0)
         .scroll_bar_styled(
-            ScrollBarStyle::native(
-                if s.dark {
-                    rgb(95, 98, 105)
-                } else {
-                    rgb(211, 211, 211)
-                },
-                if s.dark {
-                    rgb(125, 128, 135)
-                } else {
-                    rgb(173, 175, 179)
-                },
-            )
-            .inside()
-            .always_visible()
-            .width(8.),
+            super::scroll_sync::document_scrollbar(s.dark),
         )
         .grow(1.)
         .h_full()
