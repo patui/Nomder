@@ -195,7 +195,7 @@ fn certified_delete_refuses_stale_raw_collapsed_and_partial_crossing() {
     assert!(v.plan_cell_delete(&raw,&l,(1,6)).is_err(),"not a UTF8 boundary");
     assert!(v.plan_cell_delete(&raw,&l,(0,99)).is_err());
     assert!(v.plan_cell(&raw,&l,(0,6),"",(0,0)).is_err(),"generic replacement not explicit Delete/Cut");
-    for unsupported in ["&amp;","a\\|b","` x `","<https://example.invalid>","[x][r]","<em>x</em>","![x](p.png)","$x$"] {
+    for unsupported in ["&amp;","` x `","<https://example.invalid>","[x][r]","<em>x</em>","![x](p.png)","$x$"] {
         let mut raw = fixture(unsupported);
         if unsupported == "[x][r]" {
             // An undefined reference is ordinary literal text; create an

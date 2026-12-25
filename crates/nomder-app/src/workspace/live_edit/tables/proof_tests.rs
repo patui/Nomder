@@ -159,7 +159,6 @@ fn exact_table_shape_or_raw_fallback() {
     for raw in [
         "| A | B |\n| --- | --- |\n| C |",
         "| A | B |\n| --- | --- |\n| C | D | E |",
-        "| A | B |\n| --- | --- |\n| c\\|d | E |",
         "| A | B |\n| --- | --- |\n| &amp; | E |",
         "  | A | B |\n  | --- | --- |\n  | C | D |",
     ] {
@@ -186,6 +185,13 @@ fn exact_table_shape_or_raw_fallback() {
     let back = ch.next.plan_cell(&ch.candidate, &ch.lens, (2, 1), "C", (1, 1)).unwrap().unwrap();
     assert_eq!(back.candidate, raw);
     assert_eq!(back.source_after, (at + 3, at + 3));
+
+    // #174: an escaped pipe is a literal pipe inside a native cell.
+    let raw = "| A | B |\n| --- | --- |\n| c\\|d | E |";
+    let x = p(raw);
+    assert_eq!(x.tables.len(), 1, "{raw:?}");
+    assert!(!x.visible.contains('|'));
+    assert_eq!(x.cell_lens(cell(&x, 0, Row::Body(0), 0)).unwrap().visible(), "c|d");
 
     for raw in [
         "A | B\n--- | :---:\r\n中文 | C\n",
@@ -870,4 +876,111 @@ fn native_rich_format_preserves_actual_cell_owner() {
     assert!(c.lens.runs().iter().any(|r|r.style==nomder_core::live_edit::Style::Strong));
     cmd(&mut rt,'z',false);
     assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
+}
+
+#[test]
+fn issue_174_escaped_pipe_and_escapes_keep_native_table_projection() {
+    use nomder_core::live_edit::CellLiteral;
+    for (body, visible) in [
+        ("o\\|ne", "o|ne"),
+        ("\\|", "|"),
+        ("\\\\|x", "|x"),
+        ("o\\*ne", "o*ne"),
+        ("o\\\\ne", "o\\ne"),
+        ("**o\\|ne**", "o|ne"),
+        ("[o\\|n](u)", "o|n"),
+    ] {
+        let raw = format!("| A | B |\n| --- | --- |\n| {body} | two |\n");
+        let x = p(&raw);
+        assert_eq!(x.tables.len(), 1, "{raw:?} {:?}", x.table_diagnostics);
+        let lens = x.cell_lens(cell(&x, 0, Row::Body(0), 0)).unwrap();
+        assert_eq!(lens.visible(), visible, "{raw:?}");
+        assert!(!lens.is_verbatim());
+    }
+    let raw = format!("| A | B |\n| --- | --- |\n| {q}o\\|ne{q} | two |\n", q = '\u{60}');
+    let x = p(&raw);
+    assert_eq!(x.tables.len(), 1, "{raw:?}");
+    assert_eq!(x.cell_lens(cell(&x, 0, Row::Body(0), 0)).unwrap().visible(), "o|ne");
+    let raw = "| A | B |\n| --- | --- |\n| o&amp;ne | two |\n";
+    assert!(p(raw).tables.is_empty());
+
+    let raw = "| A | B |\n| --- | --- |\n| one | two |\n";
+    let x = p(raw);
+    let lens = x.cell_lens(cell(&x, 0, Row::Body(0), 0)).unwrap();
+    let Ok(CellLiteral::Cell(ch)) = x.literal_cell_input(raw, &lens, (1, 1), "o|ne", (2, 2)) else {
+        panic!("typed pipe must stay a native cell edit");
+    };
+    assert_eq!(ch.candidate, "| A | B |\n| --- | --- |\n| o\\|ne | two |\n");
+    assert_eq!(ch.next.tables.len(), 1);
+    assert_eq!(ch.lens.visible(), "o|ne");
+    assert_eq!(ch.local_after, (2, 2));
+    let Ok(CellLiteral::Cell(ch)) = x.literal_cell_input(raw, &lens, (0, 3), "unsafe|pipe", (11, 11)) else {
+        panic!("selection replacement with a pipe must stay native");
+    };
+    assert_eq!(ch.candidate, "| A | B |\n| --- | --- |\n| unsafe\\|pipe | two |\n");
+    assert_eq!(ch.next.tables.len(), 1);
+
+    let raw2 = "| A | B |\n| --- | --- |\n| o\\|ne | two |\n";
+    let y = p(raw2);
+    let l2 = y.cell_lens(cell(&y, 0, Row::Body(0), 0)).unwrap();
+    let typed = y.plan_cell(raw2, &l2, (2, 2), "o|Zne", (3, 3)).unwrap().unwrap();
+    assert_eq!(typed.candidate, "| A | B |\n| --- | --- |\n| o\\|Zne | two |\n");
+    assert_eq!(typed.next.tables.len(), 1);
+    let deleted = y.plan_cell_delete(raw2, &l2, (2, 1)).unwrap().unwrap();
+    assert_eq!(deleted.candidate, "| A | B |\n| --- | --- |\n| one | two |\n", "deleting the pipe removes its escape");
+    let deleted = y.plan_cell_delete(raw2, &l2, (4, 3)).unwrap().unwrap();
+    assert_eq!(deleted.candidate, "| A | B |\n| --- | --- |\n| o\\|n | two |\n");
+    assert_eq!(deleted.next.tables.len(), 1);
+    let deleted = y.plan_cell_delete(raw2, &l2, (0, 2)).unwrap().unwrap();
+    assert_eq!(deleted.candidate, "| A | B |\n| --- | --- |\n| ne | two |\n");
+    let raw3 = "| A | B |\n| --- | --- |\n| \\\\|x | two |\n";
+    let z = p(raw3);
+    let l3 = z.cell_lens(cell(&z, 0, Row::Body(0), 0)).unwrap();
+    assert_eq!(l3.visible(), "|x");
+    let deleted = z.plan_cell_delete(raw3, &l3, (1, 0)).unwrap().unwrap();
+    assert_eq!(deleted.candidate, "| A | B |\n| --- | --- |\n| x | two |\n");
+}
+
+#[test]
+fn issue_174_runtime_pasted_pipe_keeps_native_cell_and_undo_redo() {
+    let f = Fixture::new();
+    let raw = "| A | B |\n| --- | --- |\n| one | two |\n".to_string();
+    let path = f.file("Pipe.md", &raw);
+    let mut rt = runtime(std::slice::from_ref(&path));
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    rt.click("mode-live");
+    settle(&mut rt);
+    let addr = cell(&rt.state.active_doc().unwrap().live.as_ref().unwrap().view, 0, Row::Body(0), 0);
+    rt.click(&super::cell_key(addr));
+    settle(&mut rt);
+    key(&mut rt, Key::Home);
+    settle(&mut rt);
+    key(&mut rt, Key::Right);
+    settle(&mut rt);
+    rt.paste("|");
+    settle(&mut rt);
+    let want = "| A | B |\n| --- | --- |\n| o\\|ne | two |\n";
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, want);
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.view.tables.len(), 1, "escaped pipe keeps the native table");
+    let c = live.cell.as_ref().expect("cell editor stays active");
+    assert_eq!(c.lens.visible(), "o|ne");
+    assert!(!d.pending_live());
+    rt.paste("Z");
+    settle(&mut rt);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text, "| A | B |\n| --- | --- |\n| o\\|Zne | two |\n");
+    assert_eq!(d.live.as_ref().unwrap().view.tables.len(), 1);
+    cmd(&mut rt, 'z', false);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, want);
+    assert_eq!(rt.state.active_doc().unwrap().live.as_ref().unwrap().view.tables.len(), 1);
+    cmd(&mut rt, 'z', false);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, raw);
+    assert_eq!(rt.state.active_doc().unwrap().live.as_ref().unwrap().view.tables.len(), 1);
+    cmd(&mut rt, 'z', true);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, want);
+    let d = rt.state.active_doc().unwrap();
+    assert_eq!(d.live.as_ref().unwrap().view.tables.len(), 1, "redo keeps the native table");
 }

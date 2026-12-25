@@ -14,15 +14,18 @@ pub(crate) const TABLE_GRID_LIMIT: usize = insert::TABLE_GRID_MAX;
 
 /// Grid extent for a hovered 1-based index: at least the base, one spare track
 /// past the hovered cell so the edge keeps expanding, never past the limit.
-pub(crate) fn grid_extent(hovered: usize) -> usize {
-    hovered.saturating_add(1).clamp(TABLE_GRID_BASE, TABLE_GRID_LIMIT)
+pub(crate) fn grid_extent(hovered: usize, limit: usize) -> usize {
+    if limit == 0 {
+        return 0;
+    }
+    hovered.saturating_add(1).clamp(TABLE_GRID_BASE.min(limit), limit)
 }
 
 /// Visible (columns, rows) for the current hover; the base grid without hover.
-pub(crate) fn grid_size(hover: Option<(usize, usize)>) -> (usize, usize) {
+pub(crate) fn grid_size(hover: Option<(usize, usize)>, limit: (usize, usize)) -> (usize, usize) {
     match hover {
-        Some((cols, rows)) => (grid_extent(cols), grid_extent(rows)),
-        None => (TABLE_GRID_BASE, TABLE_GRID_BASE),
+        Some((cols, rows)) => (grid_extent(cols, limit.0), grid_extent(rows, limit.1)),
+        None => (TABLE_GRID_BASE.min(limit.0), TABLE_GRID_BASE.min(limit.1)),
     }
 }
 
@@ -118,10 +121,35 @@ impl State {
         ]);
     }
 
+    /// Largest (columns, rows) the picker offers in the active mode (#166).
+    /// Source and Split keep the full picker range. Live Edit only offers
+    /// sizes that the native table projection can render: at most
+    /// MAX_TABLE_NATIVE_COLUMNS columns, rows bounded by the per-table and
+    /// document cell budgets, and nothing once the document already shows
+    /// MAX_TABLE_OBJECTS native tables.
+    pub(crate) fn table_grid_limits(&self) -> (usize, usize) {
+        let full = (TABLE_GRID_LIMIT, TABLE_GRID_LIMIT);
+        let Some(doc) = self.active_doc().filter(|d| d.mode == Mode::Live) else { return full };
+        use nomder_core::live_edit::{MAX_TABLE_NATIVE_CELLS, MAX_TABLE_NATIVE_COLUMNS, MAX_TABLE_OBJECTS};
+        let (count, used) = doc.live.as_ref().map_or((0, 0), |l| {
+            (l.view.tables.len(), l.view.tables.iter().map(|t| t.cell_count()).sum::<usize>())
+        });
+        if count >= MAX_TABLE_OBJECTS {
+            return (0, 0);
+        }
+        let cols = TABLE_GRID_LIMIT.min(MAX_TABLE_NATIVE_COLUMNS);
+        let remaining = MAX_TABLE_NATIVE_CELLS.saturating_sub(used);
+        // Every offered column count must keep all offered rows native, so the
+        // row bound uses the widest offered table.
+        let rows = TABLE_GRID_LIMIT.min(remaining / cols.max(1)).min(MAX_TABLE_NATIVE_CELLS / cols.max(1));
+        if rows == 0 { (0, 0) } else { (cols, rows) }
+    }
+
     /// Pointer moved over a cell. Only state changes repaint.
     pub(crate) fn hover_table_grid(&mut self, serial: u64, cell: Option<(usize, usize)>) {
+        let limit = self.table_grid_limits();
         let Some(picker) = self.formatting.table_grid.picker.as_mut().filter(|p| p.serial == serial) else { return };
-        let cell = cell.filter(|&(c, r)| (1..=TABLE_GRID_LIMIT).contains(&c) && (1..=TABLE_GRID_LIMIT).contains(&r));
+        let cell = cell.filter(|&(c, r)| (1..=limit.0).contains(&c) && (1..=limit.1).contains(&r));
         picker.hover = cell;
     }
 
@@ -198,6 +226,13 @@ impl State {
             tx.focus("input", false);
             return;
         }
+        let limit = self.table_grid_limits();
+        if cols == 0 || rows == 0 || cols > limit.0 || rows > limit.1 {
+            self.formatting.notice = Some((target.id, "This table size is larger than Live Edit can show as a native table."));
+            log("rejected", Some("native_limit"));
+            tx.focus("input", false);
+            return;
+        }
         let doc = self.active_doc().expect("verified target");
         if doc.disk_changed {
             self.formatting.notice = Some((target.id, "Resolve this document's disk change before inserting."));
@@ -243,18 +278,31 @@ mod tests {
 
     #[test]
     fn grid_starts_at_ten_and_expands_past_the_hovered_edge_up_to_limit() {
-        assert_eq!(grid_size(None), (10, 10));
-        assert_eq!(grid_size(Some((1, 1))), (10, 10));
-        assert_eq!(grid_size(Some((9, 4))), (10, 10));
-        assert_eq!(grid_size(Some((10, 10))), (11, 11));
-        assert_eq!(grid_size(Some((11, 12))), (12, 13));
-        assert_eq!(grid_size(Some((13, 6))), (14, 10));
-        assert_eq!(grid_size(Some((19, 20))), (20, 20));
-        assert_eq!(grid_size(Some((20, 20))), (20, 20));
+        let full = (TABLE_GRID_LIMIT, TABLE_GRID_LIMIT);
+        assert_eq!(grid_size(None, full), (10, 10));
+        assert_eq!(grid_size(Some((1, 1)), full), (10, 10));
+        assert_eq!(grid_size(Some((9, 4)), full), (10, 10));
+        assert_eq!(grid_size(Some((10, 10)), full), (11, 11));
+        assert_eq!(grid_size(Some((11, 12)), full), (12, 13));
+        assert_eq!(grid_size(Some((13, 6)), full), (14, 10));
+        assert_eq!(grid_size(Some((19, 20)), full), (20, 20));
+        assert_eq!(grid_size(Some((20, 20)), full), (20, 20));
         // Moving inward shrinks back toward the base.
-        assert_eq!(grid_size(Some((12, 12))), (13, 13));
-        assert_eq!(grid_size(Some((5, 12))), (10, 13));
-        assert_eq!(grid_size(Some((3, 2))), (10, 10));
+        assert_eq!(grid_size(Some((12, 12)), full), (13, 13));
+        assert_eq!(grid_size(Some((5, 12)), full), (10, 13));
+        assert_eq!(grid_size(Some((3, 2)), full), (10, 10));
+    }
+
+    #[test]
+    fn live_edit_grid_stops_at_the_native_column_limit() {
+        let live = (16, 20);
+        assert_eq!(grid_size(None, live), (10, 10));
+        assert_eq!(grid_size(Some((15, 2)), live), (16, 10));
+        assert_eq!(grid_size(Some((16, 2)), live), (16, 10));
+        assert_eq!(grid_size(Some((16, 20)), live), (16, 20));
+        assert_eq!(grid_size(Some((3, 19)), live), (10, 20));
+        assert_eq!(grid_extent(20, 16), 16);
+        assert_eq!(grid_size(None, (0, 0)), (0, 0));
     }
 
     #[test]
