@@ -30,6 +30,16 @@ Use `[Priority][Type][Module] Imperative outcome`, e.g. `[P0][Bug][Editor] Fix i
 - Exactly one `agent:<name>` ownership label is required for each implementation Issue. Use `agent:unassigned` until claimed, then replace it with the responsible bot's label (not both). Existing labels: `agent:gpt`, `agent:grok`, `agent:claude`, `agent:gemini`, `agent:codex`, `agent:copilot`, `agent:cursor`, `agent:antigravity`, `agent:qwen`, `agent:opencode`, `agent:unassigned`. Reserve unused identities; do not assign a bot without agreement. Agent labels indicate developer ownership only, not model selection or reviewer identity. Non-task rule/index Issues are exempt. Keep the responsible bot and branch in the body as well. Preserve unrelated labels.
 - Check existing Issues before creating one; preserve the original issue number and discussion when renaming. Keep the [repository rules index (#9)](https://github.com/patui/Nomder/issues/9) open for easy discovery; this file is authoritative.
 
+### Newly discovered bugs and features (all bots)
+
+- Every newly discovered bug or feature must have a properly formatted GitHub Issue (`[Priority][Type][Module] Imperative outcome`, with exactly one `agent:<name>` label) created before or alongside implementation, unless the owner explicitly instructs not to create an Issue (e.g. a trivial version bump). Check existing Issues first; if the finding belongs to an existing Issue, use that Issue instead of duplicating it.
+
+### Reopening failed or incomplete fixes (all bots)
+
+- Whenever a previously closed Issue is reported as still reproducing or incompletely fixed, immediately **reopen** it. Never leave it `CLOSED` while working on a follow-up fix.
+- Post a detailed reopen reason / failure record comment on the reopened Issue covering: the prior PR or commit that attempted the fix, the exact reproduction symptoms observed, and why the prior fix missed or failed to cover the case.
+- Close the Issue again via `Fixes #<num>` only when the verified follow-up PR merges.
+
 ### Claiming unassigned Issues
 
 - Before picking a new task, fetch the latest `master` and list open `agent:unassigned` Issues together with active `agent:*` Issues, open PRs, and remote branches.
