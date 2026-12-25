@@ -160,13 +160,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             // Source has a line-number gutter at this edge. Put its Outline
             // control in the document toolbar rather than cover gutter text.
             if d.editable()&&d.mode.editor(){wrapper}
-            else {
-                // Compact Preview padding (#149) leaves no top-left margin, so the
-                // collapsed Outline control sits at the top-right, clear of the
-                // scrollbar and of leading content such as task checkboxes.
-                let host = row().absolute(0., 3.).w_full().justify_end().pr(16.);
-                wrapper.child(host.child(outline::toggle_button(s, &p, false)))
-            }
+            else{wrapper.child(outline::toggle_button(s, &p, false).absolute(2., 3.))}
         };
         body = body.child(if d.editable() && d.mode.editor() {
             let band = formatting_toolbar::toolbar(s, &k, &p, doc_width, &mut overlays);
