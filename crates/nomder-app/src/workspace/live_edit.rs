@@ -888,7 +888,14 @@ impl State {
                 "Use a table cell or Source to paste across embedded objects. Your Markdown is unchanged.".into();
             return true;
         }
-        if c.text().is_empty() && (c.image().is_some() || !c.files().is_empty()) {
+        if c.text().is_empty() && c.image().is_some() && c.files().is_empty() {
+            // Clipboard PNG paste: saved to assets and linked at the certified
+            // Live Edit caret (refused without writing when unsafe).
+            let id = target.doc;
+            self.paste_image(id, c, tx);
+            return true;
+        }
+        if c.text().is_empty() && !c.files().is_empty() {
             self.status = "Use Source to insert files or images. The document is unchanged.".into();
             return true;
         }
