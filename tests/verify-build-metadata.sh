@@ -122,7 +122,11 @@ cd "$scratch/linked" && bash bootstrap.sh --prepare-only && scenario linked && c
 mkdir -p "$scratch/nogit/deps"
 git -C "$repo" archive HEAD | tar -x -C "$scratch/nogit"
 cp -a "$repo/deps/rune" "$scratch/nogit/deps/rune"
-cd "$scratch/nogit" && bash bootstrap.sh --prepare-only && check "no .git fallback" any && check "no .git unchanged rebuild" fresh && cd "$repo"
+# `git archive` stamps files with the commit time, which can be older than the
+# artifacts built above in the shared target; Cargo would then treat the
+# different sources as fresh. Build the source archive in its own target dir.
+target="${target}-nogit"
+cd "$scratch/nogit" && bash bootstrap.sh --prepare-only && check "no .git fallback" rebuilt && check "no .git unchanged rebuild" fresh && cd "$repo"
 
 if ((failures)); then
   printf '%d build metadata check(s) failed\n' "$failures" >&2
