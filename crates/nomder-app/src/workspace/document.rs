@@ -198,6 +198,31 @@ pub(crate) struct ReadingPosition {
     pub(crate) outline_follow: bool,
     pub(crate) pending_reload: Option<super::reload_anchor::PendingReloadRestore>,
     pub(crate) pre_error_anchor: Option<super::reload_anchor::CapturedReloadAnchor>,
+    /// Outline panel enhancements (#102): per-document filter text (memory only),
+    /// cached match list, and panel-follow suspension state.
+    pub(crate) outline_ui: OutlineUi,
+}
+
+/// In-memory Outline panel state for one document (#102). Never persisted.
+#[derive(Default)]
+pub(crate) struct OutlineUi {
+    pub(crate) filter: rune::TextEdit,
+    /// Matches for `(preview_revision, epoch, query)`; recomputed only when that key changes.
+    pub(crate) matches: std::cell::RefCell<Option<(u64, Option<u64>, String, Vec<usize>)>>,
+    /// Bumped whenever the visible row set changes, so virtual rows rebuild.
+    pub(crate) filter_generation: u64,
+    /// The user scrolled the Outline panel directly; cleared by the next reading scroll.
+    pub(crate) user_scrolled: bool,
+    /// Last panel scroll offset and viewport height, for visibility checks.
+    pub(crate) panel: Option<(f32, f32)>,
+    /// Displayed row the panel last followed.
+    pub(crate) followed: Option<(u64, Option<u64>, usize)>,
+    /// A reading scroll happened; the panel layout decides whether to follow.
+    pub(crate) follow_request: Option<&'static str>,
+    /// Last logged active heading `(revision, epoch, index)`.
+    pub(crate) logged_active: Option<(u64, Option<u64>, usize)>,
+    /// Jump awaiting observed placement: `(revision, epoch, index, input, filtered)`.
+    pub(crate) pending_jump: Option<(u64, Option<u64>, usize, &'static str, bool)>,
 }
 
 impl ReadingPosition {

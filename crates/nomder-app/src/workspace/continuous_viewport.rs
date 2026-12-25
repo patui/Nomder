@@ -688,6 +688,7 @@ impl State {
                     if outline_visible&&d.reading_position.outline_follow{
                         d.reading_position.outline_follow=false;
                         outline_changed=crate::ui::outline::mark_byte(d,bookmark.byte());
+                        crate::ui::outline::note_reading_scroll(s,id,tx);
                     }
                 }
                 let saved=persist&&s.persist_session();
