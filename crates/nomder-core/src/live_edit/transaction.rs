@@ -105,6 +105,17 @@ impl Projection {
             return Err(Refusal::Structural);
         }
         let insert = new.get(start..after).ok_or(Refusal::Boundary)?;
+        self.certify_field_splice(raw, sa..sb, insert, new, code)
+    }
+
+    /// The shared proof for a native field delta and an explicit physical line
+    /// break. The latter may use a structural affinity outside a concealed
+    /// opening/closing delimiter, but must meet exactly the same postconditions.
+    pub(super) fn certify_field_splice(
+        &self, raw: &str, range: std::ops::Range<usize>, insert: &str,
+        new: &str, code: Option<usize>,
+    ) -> Result<Change, Refusal> {
+        let (sa, sb) = (range.start, range.end);
         let mut candidate = String::with_capacity(raw.len() + insert.len());
         candidate.push_str(raw.get(..sa).ok_or(Refusal::Stale)?);
         candidate.push_str(insert);

@@ -2,10 +2,11 @@
 //! Every accepted edit is a single exact-range transaction in the existing source editor.
 use super::{Document, Mode, State};
 use nomder_core::live_edit::{
-    BodyClass, Change, MAX_SOURCE_BYTES, Projection, Refusal, StructuralChange, StructuralEdit,
+    BodyClass, Change, LineBreak, MAX_SOURCE_BYTES, Projection, Refusal, StructuralChange, StructuralEdit,
 };
 use rune::{Key, KeyEvent, TextEdit, Tx};
 mod tables;
+mod newline_diag;
 mod images;
 mod body;
 pub(crate) use body::{BodyDraftState,BodyTarget,MathTarget,draft_body_key};
@@ -47,6 +48,28 @@ impl InputTarget {
     }
 }
 
+/// A source escape is a transient action on the exact refused field and
+/// canonical selection, not a new mode preference or persistent editor state.
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct LineBreakEscape{
+    target:InputTarget, source_model:u64, source_revision:u64, field_revision:u64,
+    source:(usize,usize),visible:(usize,usize),
+}
+impl LineBreakEscape{
+    fn bind(d:&Document)->Option<Self>{
+        let l=d.live.as_ref()?;let source=d.editor();
+        if !d.editable()||d.disk_changed||l.guarded()||l.cell.is_some()||!l.current(source)
+            ||l.field_revision!=l.field.content_revision()||l.field.text!=l.view.visible
+        {return None}
+        let visible=(l.field.anchor,l.field.focus);
+        let canonical=(source.anchor,source.focus);
+        if l.view.source_selection(visible.0,visible.1)!=Ok(canonical){return None}
+        Some(Self{target:InputTarget::bind(d)?,source_model:source.model_id(),source_revision:source.content_revision(),
+            field_revision:l.field_revision,source:canonical,visible})
+    }
+    fn matches(self,d:&Document)->bool{Self::bind(d)==Some(self)}
+}
+
 /// Structural controls preserve the real source selection; normal text edits move it
 /// to the mapped visible caret. Both share the exact same canonical undo transaction.
 enum AnchorPermission {
@@ -84,6 +107,7 @@ pub(crate) struct Surface {
     pub(crate) pending_cell: Option<String>,
     pub(crate) view: Projection,
     pub(crate) pending: Option<String>,
+    line_break_escape:Option<LineBreakEscape>,
     input_epoch: u64,
     source_model: u64,
     source_revision: u64,
@@ -121,6 +145,7 @@ impl Surface {
             pending_cell: None,
             view,
             pending: None,
+            line_break_escape:None,
             input_epoch: 0,
             source_model: source.model_id(),
             source_revision: source.content_revision(),
@@ -175,13 +200,8 @@ impl Surface {
     /// A structural command has no permission to infer a different canonical
     /// target or participate in a pinned IME commit. No field/clipboard/history
     /// change may precede this preflight.
-    fn structural_plan(
-        &self,
-        d: &Document,
-        command: StructuralEdit,
-    ) -> Result<Option<StructuralChange>, Refusal> {
+    fn structural_preflight(&self, d: &Document) -> Result<(), Refusal> {
         let source = d.editor();
-        let selection = (self.field.anchor, self.field.focus);
         if !d.editable()
             || d.disk_changed
             || !self.current(source)
@@ -202,6 +222,17 @@ impl Surface {
         {
             return Err(Refusal::Stale);
         }
+        Ok(())
+    }
+
+    fn structural_plan(
+        &self,
+        d: &Document,
+        command: StructuralEdit,
+    ) -> Result<Option<StructuralChange>, Refusal> {
+        self.structural_preflight(d)?;
+        let source = d.editor();
+        let selection = (self.field.anchor, self.field.focus);
         let plan = self
             .view
             .structural_edit(&source.text, selection, command)?;
@@ -212,6 +243,47 @@ impl Surface {
             return Err(Refusal::Stale);
         }
         Ok(plan)
+    }
+
+    fn line_break_plan(&self, d: &Document, shift: bool) -> Result<LineBreak, Refusal> {
+        self.structural_preflight(d)?;
+        let source=d.editor();
+        let visible=(self.field.anchor,self.field.focus);
+        let mut plan=self.view.line_break(&source.text,visible,shift)?;
+        let actual=(source.anchor,source.focus);
+        if plan.change.source_before!=actual {
+            // An initial empty/list/heading display caret can be unchanged by
+            // a real click; Rune then has no selection change callback. Only
+            // a current collapsed canonical boundary of this same disposable
+            // lens, projecting to the exact same visible caret, may use the
+            // planner's certified affinity. Undo stores the actual before
+            // selection; never change it speculatively on a denied command.
+            if visible.0!=visible.1||actual.0!=actual.1||self.canonical_selection!=actual
+                ||!source.text.is_char_boundary(actual.0)
+                ||(actual.0>0&&source.text.as_bytes().get(actual.0-1)==Some(&b'\r')&&source.text.as_bytes().get(actual.0)==Some(&b'\n'))
+                ||self.view.to_display(actual.0)!=visible.0
+            {return Err(Refusal::Stale)}
+            plan.change.source_before=actual;
+        }
+        Ok(plan)
+    }
+
+    /// A recognized replacement of an already selected physical EOL can
+    /// collapse the selection without manufacturing a content revision, file
+    /// save or Undo point. Content changes use the same canonical writer.
+    fn apply_line_break_source(&mut self,source:&mut TextEdit,change:StructuralChange)->bool{
+        if change.expected!=change.candidate{return self.apply_structural_source(source,change)}
+        let after=change.source_after;
+        let visible=(change.next.to_display(after.0),change.next.to_display(after.1));
+        if !self.current(source)||source.text!=change.expected
+            ||change.source_before!=(source.anchor,source.focus)
+            ||change.next.visible!=self.field.text||change.next.source_selection(visible.0,visible.1)!=Ok(after)
+        {return false}
+        source.set_selection(after.0,after.1);
+        self.field.set_selection(visible.0,visible.1);
+        self.canonical_selection=after;
+        self.finish_field();
+        true
     }
 
     /// One exact source snapshot transaction, never several fallible insertions.
@@ -292,7 +364,7 @@ impl Surface {
         change: Change,
         after: SelectionAfter,
     ) -> bool {
-        let exact_code = change.exact_code;
+        let exact = change.exact_code || change.replacement.contains("\r\n");
         let range = change.source;
         let replacement = change.replacement;
         if let Some(b) = source.input_budget()
@@ -314,10 +386,11 @@ impl Surface {
             }
             SelectionAfter::Preserve => prior,
         };
-        let applied = if exact_code {
-            // The validated body splice may contain a CRLF. Rune insert()
-            // sanitizes LF and could invalidate the proven projection.
-            // Use the same recorded single-source transaction as list edits.
+        let applied = if exact {
+            // A validated code/body or explicitly supplied CRLF splice must
+            // retain its exact EOL spelling. Rune insert() normalizes CRLF;
+            // a proven projection may not be followed by a different write.
+            // Use the same canonical recorded transaction as line breaks.
             if !source.text.is_char_boundary(range.start)
                 || !source.text.is_char_boundary(range.end)
                 || range.start > range.end
@@ -365,6 +438,7 @@ impl Surface {
     }
     fn finish_field(&mut self) {
         self.conflict_ime = None;
+        self.line_break_escape=None;
         self.before = (self.field.anchor, self.field.focus);
         self.field_revision = self.field.content_revision();
         self.field.clear_history();
@@ -435,6 +509,9 @@ impl Document {
                 .live
                 .as_ref()
                 .is_some_and(|l| l.view.touches_code(l.field.anchor, l.field.focus))
+    }
+    pub(crate) fn live_line_break_escape_ready(&self)->bool{
+        self.live.as_ref().and_then(|l|l.line_break_escape).is_some_and(|e|e.matches(self))
     }
     pub(crate) fn mapped_live_selection(&self) -> bool {
         if self.mode != Mode::Live {
@@ -645,6 +722,7 @@ impl State {
             d.editor_mut().set_selection(a, b);
             if let Some(l) = d.live.as_mut() {
                 l.canonical_selection = (a, b);
+                if l.line_break_escape.is_some_and(|e|e.source!=(a,b)||e.visible!=(l.field.anchor,l.field.focus)){l.line_break_escape=None;}
             }
         }
     }
@@ -770,21 +848,25 @@ impl State {
             self.status="This paste exceeds Live Edit’s 256 KiB limit. Use Source; your clipboard is unchanged.".into();
             return true;
         }
-        // Rune's native paste intentionally normalizes CRLF. In certified
-        // code bodies, preserve the supplied CRLF payload as an exact source
-        // splice instead; the same single canonical undo owner writes.
-        if c.text().contains('\r') && d.live_code_selection() {
-            return self.live_paste_exact_code(target, c.text(), tx);
+        // Clipboard contents are new intentional bytes. Preserve explicit
+        // CRLF received by the native paste hook (even in an LF document),
+        // not normalize the clipboard or all existing document lines. Retain
+        // the earlier exact-code route for other CR-containing code payloads.
+        if c.text().contains("\r\n") || (c.text().contains('\r') && d.live_code_selection()) {
+            return self.live_paste_exact(target, c.text(), tx);
         }
         false
     }
-    fn live_paste_exact_code(&mut self, target: InputTarget, content: &str, tx: &mut Tx) -> bool {
+    fn live_paste_exact(&mut self, target: InputTarget, content: &str, tx: &mut Tx) -> bool {
+        use newline_diag::{Outcome as O,Snapshot};
+        let started=std::time::Instant::now();
         let Some(d) = self
             .active_doc_mut()
             .filter(|d| target.matches(d) && d.editable())
         else {
             return true;
         };
+        let before=Snapshot::read(d);
         let Some(mut l) = d.live.take() else {
             return true;
         };
@@ -794,9 +876,11 @@ impl State {
             || l.field_revision != l.field.content_revision()
             || l.field.text != l.view.visible
         {
+            let outcome=if l.field.is_composing(){O::ImeGuard}else if l.pending.is_some(){O::Pending}else{O::Stale};
             d.live = Some(l);
             self.status =
                 "Finish the current Live Edit before pasting. Your clipboard is unchanged.".into();
+            newline_diag::exact_paste(before,before,content.len(),outcome,started);
             return true;
         }
         let selection = (l.field.anchor, l.field.focus);
@@ -807,7 +891,7 @@ impl State {
         let accepted = l
             .plan_input(d, selection, &proposed, after, false)
             .is_some_and(|change| {
-                change.exact_code
+                (change.exact_code || change.replacement.contains("\r\n"))
                     && l.apply_source(d.editor_mut(), change, SelectionAfter::Caret(after))
             });
         l.input_epoch = l.input_epoch.wrapping_add(1);
@@ -816,12 +900,15 @@ impl State {
             l.field.set_selection(after, after);
             l.finish_field();
             d.live = Some(l);
+            let actual=Snapshot::read(d);
+            newline_diag::exact_paste(before,actual,content.len(),if actual.rev!=before.rev{O::Accepted}else{O::SelectionOnly},started);
             self.status.clear();
-            self.note_source_change(target.doc, tx);
+            if actual.rev!=before.rev { tx.instant(); self.note_source_change(target.doc, tx); }
             tx.focus("input", false);
         } else {
             l.pending = Some(proposed);
             d.live = Some(l);
+            newline_diag::exact_paste(before,Snapshot::read(d),content.len(),if d.disk_changed{O::Conflict}else{O::Structural},started);
             self.status = "Live Edit kept the original Markdown. Review the unapplied edit.".into();
         }
         true
@@ -934,7 +1021,14 @@ impl State {
         let Some(l) = d.live.as_ref() else {
             return Some(true);
         };
+        let enter_trace=if command==StructuralEdit::Enter{Some((newline_diag::Snapshot::read(d),std::time::Instant::now()))}else{None};
         let plan = l.structural_plan(d, command);
+        let enter_refusal=if l.field.is_composing(){newline_diag::Outcome::ImeGuard}
+            else if l.pending.is_some(){newline_diag::Outcome::Pending}
+            else if d.disk_changed{newline_diag::Outcome::Conflict}
+            else{match &plan{Err(Refusal::Limit)=>newline_diag::Outcome::Limit,Err(Refusal::Boundary)=>newline_diag::Outcome::Boundary,
+                Err(Refusal::Stale)=>newline_diag::Outcome::Stale,Err(Refusal::Structural)=>newline_diag::Outcome::Structural,
+                _=>newline_diag::Outcome::CommitRefused}};
         let refusal = if l.field.is_composing() {
             "Finish or cancel the current input composition first. Your Markdown is unchanged."
         } else if l.pending.is_some() {
@@ -956,6 +1050,11 @@ impl State {
             }
             Err(_) => false,
         };
+        if let Some((before,started))=enter_trace{
+            let after=newline_diag::Snapshot::read(d);
+            let outcome=if accepted&&after.rev!=before.rev{newline_diag::Outcome::Accepted}else{enter_refusal};
+            newline_diag::code_break(before,after,ev.mods.shift,outcome,started);
+        }
         if accepted {
             self.status.clear();
             self.note_source_change(target.doc, tx);
@@ -1028,8 +1127,83 @@ impl State {
         if let Some(handled) = self.live_structural_key(target, ev, tx) {
             return handled;
         }
+        if ev.key==Key::Enter&&!ev.mods.ctrl&&!ev.mods.cmd&&!ev.mods.alt&&!ev.mods.logo {
+            return self.live_line_break(target,ev.mods.shift,tx);
+        }
         self.live_key(target, ev, tx)
     }
+
+    fn live_line_break(&mut self,target:InputTarget,shift:bool,tx:&mut Tx)->bool{
+        use newline_diag::{Outcome as O,Snapshot};
+        let started=std::time::Instant::now();
+        let Some(d)=self.active_doc().filter(|d|target.matches(d))else{return true};
+        let before=Snapshot::read(d);
+        let l=d.live.as_ref().expect("bound native field");
+        if l.field.is_composing(){
+            // Do not turn the IME candidate-confirmation key into a document
+            // break or cancel its preedit. The native composition owner keeps
+            // precisely its existing event route.
+            newline_diag::line_break(before,before,shift,None,None,O::ImeDeferred,started);
+            return false
+        }
+        let guard=if l.pending.is_some()||l.pending_cell.is_some(){Some(O::Pending)}
+            else if d.disk_changed{Some(O::Conflict)}
+            else if !self.live_image_command_context()||self.menu||self.recent_menu||self.tab_context.is_some()||self.formatting.menu.is_some(){Some(O::Modal)}
+            else{None};
+        #[cfg(feature="table-structure-edit")]
+        let guard=guard.or_else(||self.table_menu().is_some().then_some(O::Modal));
+        if let Some(reason)=guard{
+            self.status=reason.notice().into();
+            newline_diag::line_break(before,before,shift,None,None,reason,started);
+            return true
+        }
+        let planned=l.line_break_plan(d,shift);
+        let (kind,eol,outcome)=match planned{
+            Ok(plan)=>{
+                let kind=plan.kind;let eol=plan.eol;
+                let d=self.active_doc_mut().expect("validated live target");
+                let mut l=d.live.take().expect("validated live lens");
+                let content_change=plan.change.expected!=plan.change.candidate;
+                let accepted=l.apply_line_break_source(d.editor_mut(),plan.change);
+                d.live=Some(l);
+                (Some(kind),Some(eol),if accepted&&content_change{O::Accepted}else if accepted{O::SelectionOnly}else{O::CommitRefused})
+            }
+            Err(e)=>(None,None,O::from(e)),
+        };
+        let after=self.active_doc().map_or(before,Snapshot::read);
+        if outcome==O::Accepted&&after.rev!=before.rev{
+            self.status.clear();
+            // A physical row insertion repositions embedded/native adornments.
+            // Publish the new source and hit geometry as one layout transition.
+            tx.instant();
+            self.note_source_change(target.doc,tx);
+            tx.focus("input",false);
+            newline_diag::line_break(before,after,shift,kind,eol,outcome,started);
+        }else if outcome==O::SelectionOnly&&after.rev==before.rev{
+            self.status.clear();
+            tx.focus("input",false);
+            newline_diag::line_break(before,after,shift,kind,eol,outcome,started);
+        }else{
+            let outcome=if matches!(outcome,O::Accepted|O::SelectionOnly){O::CommitRefused}else{outcome};
+            let escape=self.active_doc().filter(|d|target.matches(d)&&matches!(outcome,O::Structural|O::Boundary|O::Limit|O::CommitRefused))
+                .and_then(LineBreakEscape::bind);
+            if let Some(l)=self.active_doc_mut().filter(|d|target.matches(d)).and_then(|d|d.live.as_mut()){l.line_break_escape=escape;}
+            self.status=outcome.notice().into();
+            newline_diag::line_break(before,after,shift,kind,eol,outcome,started);
+        }
+        true
+    }
+
+    pub(crate) fn open_live_line_break_source(&mut self,target:InputTarget,tx:&mut Tx){
+        if !self.live_image_command_context(){return}
+        let Some(d)=self.active_doc().filter(|d|target.matches(d)&&d.live_line_break_escape_ready())else{return};
+        let before=newline_diag::Snapshot::read(d);
+        self.open_in_source(tx);
+        if let Some(d)=self.active_doc().filter(|d|d.id==target.doc){
+            newline_diag::source_escape(before,newline_diag::Snapshot::read(d),d.mode==Mode::Editor);
+        }
+    }
+
     pub(crate) fn live_key(&mut self, target: InputTarget, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.body_draft().is_some(){return true}
         let redo = match ev.edit_command() {
@@ -1040,10 +1214,12 @@ impl State {
         let Some(d) = self.active_doc_mut().filter(|d| target.matches(d)) else {
             return false;
         };
+        let history_before=newline_diag::Snapshot::read(d);
         if let Some(c) = d.live.as_mut().and_then(|l| l.cell.as_mut())
             && c.field.is_composing()
         {
             c.field.cancel_composition();
+            newline_diag::history(redo,history_before,newline_diag::Snapshot::read(d),newline_diag::Outcome::ImeCancelled);
             return true;
         }
         if let Some(l) = d.live.as_mut()
@@ -1051,11 +1227,14 @@ impl State {
         {
             // Match Rune Undo during composition: cancel preedit, do not undo source text.
             l.field.cancel_composition();
+            newline_diag::history(redo,history_before,newline_diag::Snapshot::read(d),newline_diag::Outcome::ImeCancelled);
             return true;
         }
         if !d.live.as_ref().is_some_and(|l| {
             l.current(d.editor()) && l.pending.is_none() && l.pending_cell.is_none()
         }) {
+            let reason=if d.live.as_ref().is_some_and(|l|l.pending.is_some()||l.pending_cell.is_some()){newline_diag::Outcome::Pending}else{newline_diag::Outcome::Stale};
+            newline_diag::history(redo,history_before,history_before,reason);
             return true;
         }
         let rev = d.editor().content_revision();
@@ -1085,6 +1264,7 @@ impl State {
         }
         if rev != d.editor().content_revision() {
             d.sync_live();
+            newline_diag::history(redo,history_before,newline_diag::Snapshot::read(d),newline_diag::Outcome::Accepted);
             let table_changed = d.live.as_ref().map_or(!previous_tables.is_empty(), |l| {
                 !l.view
                     .tables
@@ -1120,6 +1300,8 @@ impl State {
                 .unwrap_or_else(|| "input".into());
             self.note_source_change(target.doc, tx);
             tx.focus(key, false);
+        }else{
+            newline_diag::history(redo,history_before,newline_diag::Snapshot::read(d),newline_diag::Outcome::Noop);
         }
         true
     }

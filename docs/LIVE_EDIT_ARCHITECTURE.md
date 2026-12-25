@@ -401,3 +401,68 @@ native code 或可交互对象。
   source、真实输入/IME、失败、Undo/Redo、暗色缩放/宽图、首呈现布局、真实
   表格/图片/公式/代码/任务等共存。该阶段只是独立 Mermaid；未认证行内混合对象、
   转义/实体变换、W3c2b 行内公式，以及 W4 完整产品级整合仍需独立证据。
+
+## P1 #96 — Live 原生换行与真实新段落输入边界
+
+- Rune 多行 text_input 的普通 Return 默认为 submit；Shift Return 虽可插
+  入换行，但普通路径会将 CRLF 变成 LF。当 Live 只特殊处理列表、代码和
+  对象时，普通段落/空白行的 Return 空操作，与写入能力无关。不能简单切
+  换 Toolkit flag：本地 EOL、隐藏 marker 亲和、焦点/IME 及原文事务必须
+  同时成立。
+- 在一个源/一个事务/一个 Undo owner 下，outer Live Enter 由
+  Projection::line_break 纯规划，使用既有字段 splice 证明，不引入新模型。
+  普通/Shift 一次物理本地 EOL（连续两次产生 Markdown 段落分隔）；当前行
+  EOL 优先，EOF 用上一物理 EOL，单行/空文档默认 LF。选择有方向，UTF8 /
+  CRLF 边界及所有未触及 marker 和 native object source/cell/row 身份校验。
+  结构换行在明确的全开启/全闭合 token 边界选择外侧亲和；普通输入继承样式
+  规则不变。选择恰为相同的物理 EOL 仅折叠选择，不能造出内容历史。
+- 复用现有 plan_list_enter 对真实编号、checkbox 和缩进的证明，不重写
+  marker grammar；先前空列表项目删除 marker 后的第一空行会成为不可编辑
+  的 CommonMark lazy continuation。Live 退出必须有可用独立新段落：先复
+  用现有 spare blank，必要时最小补足局部 EOL，验证后续普通字形可使独立
+  paragraph 且同级 marker/parent、其他块/对象不变；纯探针不写原文。单级
+  明确 quote 继续使用原 quote prefix，并复用同一空块退出证明。未认证复杂
+  嵌套或跨保护范围拒绝并保留 Source 路线。Source/Split 的现有列表和键路由
+  不变；W2 A06 预期增加的最少 CRLF 是有独立实际失败/修复证据的行为更正，
+  不是格式规范化。
+- 同一元数据/epoch/pre-image 证书通过后只调用既有 canonical source
+  transaction。初始空 marker 对应同一可视 collapsed caret 但 source 亲和
+  不同且无实际 Rune selection change 事件时，仅当前同模型/修订/选择票据、
+  物理边界有效且同一确切可视 caret 可采用已认证命令亲和；Undo 保留真实
+  原前置方向/选择。代码/对象激活优先，原生 IME 持有组合时 Return 留给
+  native composition，外部冲突/未应用输入/旧票据/模态防绕行。
+- 实际 Copy/Paste 的显式 CRLF payload 复用既有代码块的精确粘贴路径及原文
+  记录事务；保留实际收到的新字节，不擅改 LF 剪贴板内容或旧文件 EOL。
+  普通无 CRLF 粘贴、Source/Split 与二进制/外部对象规则不改变。失败保留
+  原文及既有可复制/丢弃的尝试，而非先归一化再修补。
+- typed local live_input:line_break / paste / history，有限 gesture/route/
+  outcome/EOL/临时model及修订、源和可视方向选择偏移、字节长度/微秒。
+  仅真实合入修订后记录 accepted；相同 EOL 只折叠 selection_only；代码
+  优先路线与 IME deferred/guard、拒绝、Undo/Redo 实际结果分开。沿用已有
+  bounded queue/rotation；相同拒绝/空操作有界去重；无文档正文/路径/URL/
+  clipboard/IME payload/外传。tests/verify-live-newline.py 使用实际 native
+  inspector 键鼠/滚动/选区、Copy/Paste、IME、精确文件哈希、源与可视状态、
+  真实截图/逐步 UTC+monotonic 记录、实际 Linux version 和 ELF identity，
+  实测创建新行、段落、列表/quote 后续输入、Undo/Redo、模式切换/保存重开
+  与失败数据保护。独立 #95 各模式逻辑锚点仍按自身验收，不以本修复冒称
+  完成整合 WYSIWYG。
+
+- 普通同一已认证列表正文的方向选区 Return 先纯证明可见文本删除，再在临时
+  projection 复用 collapsed 列表规划，合成唯一原始 preimage 事务，不写中
+  间状态。列表分词处源 suffix 既有 ASCII 分隔空格按 CommonMark 新 marker
+  边界做有限精确亲和，不删除或归一化。当前 W2 native list 仅证明单物理正文
+  行，未认证 Shift soft continuation/跨列表项选择时明确 Source 回退（旧 Shift
+  先换行下一字必拒实证不能当有效编辑）。完整多物理列表正文作为后续核心扩展。
+- 结构换行拒绝后，如当前方向选择与 canonical 精确映射且仍无 pending/IME/冲突，
+  显示一次临时 Open in Source 操作。绑定当前 document/model/revision/field/epoch
+  与方向选择，成功输入或选择/版本变更立即失效，不继承到另一标签；复用既有隐藏
+  Source 临时逃生入口，不变更用户模式偏好或原文/选择。实际 Source 方向选区及回返后保留隐藏偏好
+  通过原生窗口验证，typed source_escape 仅记录真实保真导航。
+
+- 固定 Rune runtime 的键路由在任何 App hook 之前消费 composing 的
+  Return/Escape。因此未到达 Nomder 的首个 IME Return **不生成伪造日志**；
+  实际验收逐步记录其已呈现 frame、preedit/focus/caret/selection、原文件
+  hash 均不变，随后真实 commit、第二次 Return 和两个各自 Undo，唯一
+  accepted 换行日志必须落在第二次动作时间区间。诊断脚本对字段/枚举实施
+  白名单，Source 回退使用固定 target_mode=source，不使用可能与链接
+  destination 混淆的命名。

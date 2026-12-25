@@ -456,6 +456,11 @@ pub(super) fn pane(
         }
         pane = pane.child(hint);
     }
+    if d.live_line_break_escape_ready(){
+        pane=pane.child(row().key("live-line-break-refusal").w_full().h(24.).px(18.).gap(8.).items_center()
+            .child(text("This line break requires Source.").font(k.ty.small).color(k.c.text_muted))
+            .child(super::controls::button("live-line-break-source","Open in Source",s.dark,move |s,tx|s.open_live_line_break_source(target,tx)).py(2.).px(6.)));
+    }
     if let Some(hint) = source_hint {
         pane.child(hint)
     } else {

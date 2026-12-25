@@ -214,7 +214,7 @@ mod math;
 pub use math::{MathObject,MathKind,MathDiagnostic,MathProjectionReason,MAX_MATH_BODY,MAX_MATH_OBJECTS,MAX_MATH_DIAGNOSTICS,draft_body};
 pub use image::{ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
 mod inline_map;
-pub use boundary::{CellChange, TableActionChange};
+pub use boundary::{CellChange, TableActionChange, LineBreak, LineBreakKind, LineEnding};
 pub use table::{
     CellAddress, CellLens, MAX_TABLE_NATIVE_CELLS, MAX_TABLE_NATIVE_COLUMNS, MAX_TABLE_OBJECTS,
     TableObject, TableResolver, TableDiagnostic, TableProjectionReason, MAX_TABLE_DIAGNOSTICS,
@@ -244,3 +244,6 @@ mod math_tests;
 
 #[cfg(test)]
 mod diagram_tests;
+
+#[cfg(test)]
+mod newline_tests;

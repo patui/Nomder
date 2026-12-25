@@ -82,12 +82,12 @@
       "title": "Existing empty nested item exit",
       "bom": true,
       "source": "- Parent\r\n  - Leaf\r\n  - ",
-      "expected_source": "- Parent\r\n  - Leaf\r\n",
+      "expected_source": "- Parent\r\n  - Leaf\r\n\r\n",
       "steps": "Caret on empty third body, Enter; save.",
-      "additional_assertions": "Existing planner removes empty item marker/indent, preserves preceding CRLF. Undo restores exact empty original.",
+      "additional_assertions": "The #96 Live-only planner removes exactly the empty item marker/indent, then supplies the minimum extra local CRLF for an independently usable paragraph. Original preceding CRLF and all other bytes remain. Enter and subsequent typing have separate Undo/Redo.",
       "sha256": {
         "before.md": "06244b1851d3eb789452856281abfce1d1946421ef440584089f654610138b5b",
-        "expected.md": "e73d888a349e25d33828da38663e3ad7adecb103d4186a339f1a4dc864215dbe"
+        "expected.md": "5fa3958c15cf8bca46f836ab926ace1b25fd4f591272d14c6261c7b455651040"
       },
       "executed": false
     },

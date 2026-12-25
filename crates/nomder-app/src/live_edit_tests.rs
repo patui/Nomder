@@ -412,3 +412,107 @@ fn plain_select_all_delete_and_undo_remains_a_native_edit_with_exact_crlf() {
     assert_eq!(d.live.as_ref().unwrap().field.text, raw);
     assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
 }
+
+#[test]
+fn live_return_exact_crlf_directional_selection_single_canonical_undo_and_epoch(){
+    use crate::workspace::live_edit::InputTarget;
+    let f=Fixture::new();let raw="Earlier\r\nBefore 中文 tail\r\nAfter";let path=f.file("Return.md",raw);
+    let mut rt=runtime(&[path.clone()]);rt.click("mode-live");settle(&mut rt);
+    let a=raw.find("中文").unwrap();let b=a+"中文".len();
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(b,a);d.sync_live();});
+    let d=rt.state.active_doc().unwrap();let old=InputTarget::bind(d).unwrap();let model=d.live.as_ref().unwrap().field.model_id();
+    key(&mut rt,Key::Enter);settle(&mut rt);
+    let want=format!("{}\r\n{}",&raw[..a],&raw[b..]);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.editor().text,want);
+    assert_eq!((d.editor().anchor,d.editor().focus),(a+2,a+2));
+    assert_eq!(d.live.as_ref().unwrap().field.model_id(),model);
+    assert!(!d.live.as_ref().unwrap().field.has_history());
+    let rev=d.editor().content_revision();
+    rt.update(|s,tx|{assert!(s.live_input_key(old,&KeyEvent{key:Key::Enter,mods:Mods::NONE},tx));});
+    assert_eq!(rt.state.active_doc().unwrap().editor().content_revision(),rev);
+    rt.key(KeyEvent{key:Key::Command('z'),mods:Mods{ctrl:true,cmd:true,..Mods::NONE}});settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.editor().text,raw);assert_eq!((d.editor().anchor,d.editor().focus),(b,a));
+    rt.key(KeyEvent{key:Key::Command('z'),mods:Mods{ctrl:true,cmd:true,shift:true,..Mods::NONE}});settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,want);
+    assert_eq!(std::fs::read(&path).unwrap(),raw.as_bytes());
+}
+
+#[test]
+fn live_return_same_visible_initial_empty_item_affinity_and_usable_exit(){
+    let f=Fixture::new();let path=f.file("Empty-list.md","- ");
+    let mut rt=runtime(&[path.clone()]);rt.click("mode-live");settle(&mut rt);
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(0,0);d.sync_live();});
+    let d=rt.state.active_doc().unwrap();
+    assert_eq!((d.editor().anchor,d.editor().focus),(0,0));assert_eq!(d.live.as_ref().unwrap().field.text,"");
+    assert_eq!(d.live.as_ref().unwrap().view.caret(0),Ok(2));
+    key(&mut rt,Key::Enter);settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.editor().text,"");assert!(!d.live.as_ref().unwrap().field.has_history());
+    rt.paste("新");settle(&mut rt);assert_eq!(rt.state.active_doc().unwrap().editor().text,"新");
+    rt.key(KeyEvent{key:Key::Command('z'),mods:Mods{ctrl:true,cmd:true,..Mods::NONE}});settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"");
+    rt.key(KeyEvent{key:Key::Command('z'),mods:Mods{ctrl:true,cmd:true,..Mods::NONE}});settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.editor().text,"- ");assert_eq!((d.editor().anchor,d.editor().focus),(0,0));assert_eq!(std::fs::read(&path).unwrap(),b"- ");
+}
+
+#[test]
+fn live_selected_identical_eol_collapses_without_content_revision_or_undo(){
+    let f=Fixture::new();let raw="Before\r\nAfter";let p=f.file("Same-eol.md",raw);
+    let mut rt=runtime(&[p]);rt.click("mode-live");settle(&mut rt);
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(8,6);d.sync_live();});
+    let d=rt.state.active_doc().unwrap();let rev=d.editor().content_revision();
+    key(&mut rt,Key::Enter);settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();
+    assert_eq!(d.editor().text,raw);assert_eq!((d.editor().anchor,d.editor().focus),(8,8));
+    assert_eq!(d.editor().content_revision(),rev);assert!(!d.editor().has_history());
+    assert_eq!((d.live.as_ref().unwrap().field.anchor,d.live.as_ref().unwrap().field.focus),(8,8));
+    assert!(!d.live.as_ref().unwrap().field.has_history());
+}
+
+#[test]
+fn live_return_does_not_intercept_preedit_as_a_source_break(){
+    let f=Fixture::new();let raw="Before\r\nAfter";let p=f.file("Composition.md",raw);
+    let mut rt=runtime(&[p]);rt.click("mode-live");settle(&mut rt);
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(6,6);d.sync_live();});
+    rt.ime(rune::Ime::Preedit("候选".into(),Some((6,6)),Vec::new()));settle(&mut rt);
+    assert!(rt.state.active_doc().unwrap().live.as_ref().unwrap().field.is_composing());
+    key(&mut rt,Key::Enter);settle(&mut rt);assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);
+    rt.ime(rune::Ime::Commit("新".into()));settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"Before新\r\nAfter");
+    key(&mut rt,Key::Enter);settle(&mut rt);assert_eq!(rt.state.active_doc().unwrap().editor().text,"Before新\r\n\r\nAfter");
+}
+
+#[test]
+fn live_crlf_clipboard_paste_keeps_explicit_new_bytes_and_one_undo(){
+    let f=Fixture::new();let raw="Before\r\n\r\nAfter";let path=f.file("Clipboard.md",raw);
+    let mut rt=runtime(&[path.clone()]);rt.click("mode-live");settle(&mut rt);
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(8,8);d.sync_live();});
+    rt.paste("ONE\r\nTWO");settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.editor().text,"Before\r\nONE\r\nTWO\r\nAfter");
+    assert_eq!(d.live.as_ref().unwrap().field.text,d.editor().text);assert!(!d.live.as_ref().unwrap().field.has_history());
+    rt.key(KeyEvent{key:Key::Command('z'),mods:Mods{ctrl:true,cmd:true,..Mods::NONE}});settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,raw);assert_eq!(std::fs::read(&path).unwrap(),raw.as_bytes());
+}
+
+#[test]
+fn live_list_soft_return_refused_source_escape_keeps_direction_and_retires_stale_notice(){
+    use crate::workspace::live_edit::InputTarget;
+    let f=Fixture::new();let raw="- Item chosen tail\r\n\r\nAfter";let p=f.file("Soft.md",raw);
+    let mut rt=runtime(&[p.clone()]);rt.click("mode-live");settle(&mut rt);
+    let pair=(13,6);
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(pair.0,pair.1);d.sync_live();});
+    let target=InputTarget::bind(rt.state.active_doc().unwrap()).unwrap();
+    rt.key(KeyEvent{key:Key::Enter,mods:Mods{shift:true,..Mods::NONE}});settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.editor().text,raw);
+    assert_eq!((d.editor().anchor,d.editor().focus),pair);assert!(d.live_line_break_escape_ready());
+    rt.update(|s,tx|{
+        let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(6,6);d.sync_live();
+        s.open_live_line_break_source(target,tx);
+    });settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode,Mode::Live);
+    rt.update(|s,_|{let d=s.active_doc_mut().unwrap();d.editor_mut().set_selection(pair.0,pair.1);d.sync_live();});
+    rt.key(KeyEvent{key:Key::Enter,mods:Mods{shift:true,..Mods::NONE}});settle(&mut rt);
+    assert!(rt.state.active_doc().unwrap().live_line_break_escape_ready());
+    rt.click("live-line-break-source");settle(&mut rt);
+    let d=rt.state.active_doc().unwrap();assert_eq!(d.mode,Mode::Editor);assert_eq!(d.editor().text,raw);
+    assert_eq!((d.editor().anchor,d.editor().focus),pair);assert_eq!(std::fs::read(&p).unwrap(),raw.as_bytes());
+}

@@ -31,7 +31,7 @@ VIEWS = {
     "A03": ("First\r\n中文", "First\r\n中文\r\n"),
     "A04": ("已完成\n待处理\n\nTail\n", "已完成\n待处理\n\nTail\n"),
     "A05": ("Parent\r\nChild", "Parent\r\nChild\r\n"),
-    "A06": ("Parent\r\nLeaf\r\n", "Parent\r\nLeaf\r\n"),
+    "A06": ("Parent\r\nLeaf\r\n", "Parent\r\nLeaf\r\n\r\n"),
     "A07": ("Before\r\n中文\r\n\r\nTail\r\n", "Before\r\n中好文\r\n\r\nTail\r\n"),
     "A08": ("Before 中文 after\r\n\r\nTail", "Before 中字文 after\r\n\r\nTail"),
     "A09": (
@@ -547,10 +547,18 @@ def a06(binary,root,c):
         bullet=adornment(ui,root,"existing-empty-nested-item",at,"bullet")
         click_boundary(ui,at);key(ui,"Enter")
         accepted(ui,p,c,VIEWS["A06"][1])
-        # Visible body has no text delta, canonical indent+marker removal does.
-        selected(ui,[eof(ui),eof(ui)])
-        undo_redo(ui,p,c)
-    return dict(empty_marker_before=bullet,exact_removed_bytes=True)
+        # #96: removing the marker alone left typed text as an uneditable
+        # CommonMark lazy continuation. The minimum extra CRLF is now the
+        # true paragraph slot. Preserve both the former exact marker removal
+        # proof and the new actual typing/Undo acceptance.
+        caret=eof(ui);selected(ui,[caret,caret])
+        undo_redo(ui,p,c,expected_before=[at,at],expected_after=[caret,caret])
+        event(ui,type="type",text="X");display(ui,VIEWS["A06"][1]+"X");no_pending(ui)
+        wanted=c["expected_source"]+"X";save(ui,p,c,wanted);selected(ui,[caret+1,caret+1])
+        key(ui,"z",cmd=True);display(ui,VIEWS["A06"][1]);selected(ui,[caret,caret]);save(ui,p,c,c["expected_source"])
+        key(ui,"z",cmd=True,shift=True);display(ui,VIEWS["A06"][1]+"X");save(ui,p,c,wanted)
+        key(ui,"z",cmd=True);display(ui,VIEWS["A06"][1]);save(ui,p,c,c["expected_source"])
+    return dict(empty_marker_before=bullet,exact_removed_bytes=True,usable_independent_blank_paragraph=True)
 
 
 def clipboard_body(ui,run,c,needle):
