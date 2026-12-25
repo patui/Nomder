@@ -10,6 +10,8 @@ mod indentation;
 mod image_commands;
 mod body_commands;
 mod joins;
+mod newline;
+pub use newline::{LineBreak, LineBreakKind, LineEnding};
 mod proof;
 mod table_commands;
 mod table_delete;
