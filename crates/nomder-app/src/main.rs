@@ -58,6 +58,8 @@ mod diagnostics_tests;
 #[cfg(test)]
 mod live_edit_tests;
 #[cfg(test)]
+mod live_all_widgets_delete_tests;
+#[cfg(test)]
 mod version_tests;
 
 #[cfg(test)]

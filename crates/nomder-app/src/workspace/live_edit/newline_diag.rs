@@ -29,6 +29,8 @@ impl Outcome{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(super) struct Snapshot{
     model:u64,pub(super) rev:u64,bytes:u64,source:[u64;2],field:u64,field_rev:u64,visible:[u64;2],epoch:u64,
+    /// #148: count of deletable Live Edit block objects (never their content).
+    objects:u64,
 }
 impl Snapshot{
     pub(super) fn read(d:&Document)->Self{
@@ -37,7 +39,8 @@ impl Snapshot{
     pub(super) fn read_parts(s:&rune::TextEdit,l:Option<&super::Surface>)->Self{
         Self{model:s.model_id(),rev:s.content_revision(),bytes:s.text.len()as u64,source:[s.anchor as u64,s.focus as u64],
             field:l.map_or(0,|l|l.field.model_id()),field_rev:l.map_or(0,|l|l.field.content_revision()),
-            visible:l.map_or([0;2],|l|[l.field.anchor as u64,l.field.focus as u64]),epoch:l.map_or(0,|l|l.input_epoch)}
+            visible:l.map_or([0;2],|l|[l.field.anchor as u64,l.field.focus as u64]),epoch:l.map_or(0,|l|l.input_epoch),
+            objects:l.map_or(0,|l|l.view.block_object_count()as u64)}
     }
 }
 impl Snapshot{
@@ -139,6 +142,7 @@ pub(super) fn deletion(before:Snapshot,after:Snapshot,gesture:&'static str,range
         ("has_intent_range",V::Flag(range.is_some())),
         ("intent_range_start",V::Count(range.map_or(0,|r|r.0)as u64)),
         ("intent_range_end",V::Count(range.map_or(0,|r|r.1)as u64)),
+        ("block_objects_before",V::Count(before.objects)),("block_objects_after",V::Count(after.objects)),
         ("repeat",V::Flag(repeat)),("coalesced_repeats",V::Count(suppressed)),
         ("elapsed_us",V::Count(start.elapsed().as_micros().min(u64::MAX as u128)as u64))]);
     app_log::log(outcome.level(),"live_input","delete_intent",&fields);
