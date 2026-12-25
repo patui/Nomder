@@ -252,13 +252,11 @@ pub(super) fn diagram_frame(
         .group_opacity(if copied_now { 1. } else { 0. }, 1.);
 
     let enlarge_source = source.clone();
+    let trigger_key = format!("zoom-diagram-{doc_id}-{index}");
+    let trigger_key_cb = trigger_key.clone();
     let enlarge = IconButton::new(k.glyph.search)
         .on_press(TxHandler::new(move |s: &mut State, tx| {
-            s.diagram_zoom = rune_kit::ZoomPan::new();
-            s.diagram_size = [0., 0.];
-            s.viewing_diagram = Some(enlarge_source.to_string());
-            s.viewing_image = None;
-            tx.live_only();
+            s.open_diagram_viewer(enlarge_source.to_string(), trigger_key_cb.clone(), tx);
         }))
         .variant(IconButtonVariant::GhostMuted)
         .press_on_return(true)
@@ -267,7 +265,7 @@ pub(super) fn diagram_frame(
         .control_size(ControlSize::Small)
         .side(20.)
         .build(k)
-        .key(format!("zoom-diagram-{doc_id}-{index}"))
+        .key(trigger_key)
         .keeps_text_selection()
         .group_opacity(0., 1.);
 

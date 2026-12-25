@@ -53,7 +53,12 @@ impl State {
         self.format_modal_context()&&self.insertion_dialog().is_none()
     }
     fn format_modal_context(&self) -> bool {
-        self.body_draft().is_none()
+        self.active_modal().is_none_or(|m| matches!(
+            m,
+            super::modal::ModalKind::InsertLink
+                | super::modal::ModalKind::InsertImage
+                | super::modal::ModalKind::EditImage
+        ))
             && !self.settings.is_open()
             && !self.history.workbench.open()
             && !self.file_picker_is_open()
@@ -61,8 +66,6 @@ impl State {
             && !self.folders.trash_running
             && self.tab_rename.is_none()
             && self.history.naming.is_none()
-            && self.viewing_image.is_none()
-            && self.viewing_diagram.is_none()
             && !self.tab_picker.is_open()
     }
 

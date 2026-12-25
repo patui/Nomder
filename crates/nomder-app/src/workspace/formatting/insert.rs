@@ -1,5 +1,6 @@
 //! Modal inputs are private drafts. Only the reviewed, current source can be changed.
 use super::{State, Target, slash::Slot};
+use crate::workspace::modal::{ModalCloseReason, ModalKind};
 use crate::workspace::live_edit::{ImageTarget,image_diag};
 use nomder_core::{
     files::linked_image_in,
@@ -47,6 +48,16 @@ impl InsertDialog {
     }
 
     pub(crate) fn editing_live_image(&self)->bool{self.live_image.is_some()}
+    pub(crate) fn modal_kind(&self) -> ModalKind {
+        if self.live_image.is_some() {
+            ModalKind::EditImage
+        } else {
+            match self.kind {
+                Kind::Link => ModalKind::InsertLink,
+                Kind::Image => ModalKind::InsertImage,
+            }
+        }
+    }
     fn current(&self, state: &State) -> bool {
         let Some(doc) = state.active_doc() else { return false };
         doc.editable() && !doc.disk_changed && !doc.editor().is_secure() && !doc.editor().is_rich()
@@ -71,16 +82,25 @@ fn message(error: Error) -> &'static str {
 
 impl State {
     pub(crate) fn insertion_dialog(&self) -> Option<&InsertDialog> {
-        self.formatting.insert.dialog.as_ref().filter(|draft|draft.current(self)
-            || draft.live_image.is_some_and(|t|self.active_doc().is_some_and(|d|d.id==t.input.doc)))
+        self.formatting.insert.dialog.as_ref().filter(|draft| {
+            draft.current(self)
+                || self.active_doc().is_some_and(|d| d.id == draft.target.id)
+                || draft.live_image.is_some_and(|t| self.active_doc().is_some_and(|d| d.id == t.input.doc))
+        })
     }
 
-    /// A stale existing-image draft stays visible and copyable in the same
-    /// active document. It never becomes authority for the replacement source.
-    pub(crate) fn stale_live_image_form(&self,serial:u64)->bool{
-        self.formatting.insert.dialog.as_ref().is_some_and(|d|d.serial==serial&&d.live_image.is_some()&&!d.current(self))
+    /// Any stale insert/edit draft stays visible and copyable in the same
+    /// active document with commit disabled. It never becomes authority for
+    /// mutating the replacement source.
+    pub(crate) fn stale_insert_form(&self, serial: u64) -> bool {
+        self.formatting.insert.dialog.as_ref().is_some_and(|d| d.serial == serial && !d.current(self))
     }
-    pub(crate) fn begin_live_image_form(&mut self,image:ImageTarget,_tx:&mut Tx){
+
+    #[cfg(test)]
+    pub(crate) fn stale_live_image_form(&self, serial: u64) -> bool {
+        self.formatting.insert.dialog.as_ref().is_some_and(|d| d.serial == serial && d.live_image.is_some() && !d.current(self))
+    }
+    pub(crate) fn begin_live_image_form(&mut self,image:ImageTarget,tx:&mut Tx){
         if !self.live_image_command_context(){return}
         let Some(doc)=self.active_doc().filter(|d|image.current(d))else{return};
         let Some(object)=image.image(doc)else{return};
@@ -92,8 +112,11 @@ impl State {
         self.dismiss_table_edit();
         let form=&mut self.formatting.insert;
         form.next=form.next.wrapping_add(1);dialog.serial=form.next;
+        let serial = dialog.serial;
         form.label=label;form.destination=destination;form.error=None;form.external_image=None;form.auto_label=None;form.dialog=Some(dialog);
         self.formatting.menu=None;self.formatting.notice=None;
+        self.modal_note_open(ModalKind::EditImage, serial, "format-insert-label");
+        tx.focus("format-insert-label", false);
     }
     pub(crate) fn dismiss_source_insert(&mut self) {
         self.dismiss_live_body_draft();
@@ -153,17 +176,41 @@ impl State {
         form.error = None;
         form.external_image = None;
         form.auto_label = None;
+        let serial = dialog.serial;
+        let modal_kind = dialog.modal_kind();
         form.dialog = Some(dialog);
         self.formatting.notice = None;
+        self.modal_note_open(modal_kind, serial, "format-insert-label");
+        tx.focus("format-insert-label", false);
     }
 
     pub(crate) fn cancel_insert(&mut self, serial: u64, tx: &mut Tx) {
-        if !self.formatting.insert.dialog.as_ref().is_some_and(|d| d.serial == serial) { return; }
-        let restore = self.insertion_dialog().is_some();
-        if let Some(target)=self.formatting.insert.dialog.as_ref().and_then(|d|d.live_image){
-            image_diag::command(target,image_diag::Command::Cancel,image_diag::Outcome::Noop,target.revision,std::time::Instant::now());
+        self.cancel_insert_with_reason(serial, ModalCloseReason::CancelButton, tx);
+    }
+
+    pub(crate) fn cancel_insert_with_reason(&mut self, serial: u64, reason: ModalCloseReason, tx: &mut Tx) {
+        let Some((modal_kind, live_image, stale)) = self
+            .formatting
+            .insert
+            .dialog
+            .as_ref()
+            .filter(|d| d.serial == serial)
+            .map(|d| (d.modal_kind(), d.live_image, !d.current(self)))
+        else {
+            return;
+        };
+        let restore = self.insertion_dialog().is_some()
+            && self.active_doc().is_some_and(|d| d.editable() && d.mode.editor());
+        if let Some(target) = live_image {
+            image_diag::command(target, image_diag::Command::Cancel, image_diag::Outcome::Noop, target.revision, std::time::Instant::now());
         }
+        let effective_reason = if stale && matches!(reason, ModalCloseReason::CancelButton) {
+            ModalCloseReason::StaleDismiss
+        } else {
+            reason
+        };
         self.dismiss_source_insert();
+        self.modal_note_close(modal_kind, effective_reason, if restore { "input" } else { "none" });
         if restore { tx.focus("input", false); }
     }
 
@@ -209,6 +256,20 @@ impl State {
         if self.formatting.insert.dialog.as_ref().is_some_and(|d|d.serial==serial&&d.live_image.is_some()){
             self.submit_live_image_form(serial,tx);return
         }
+        let Some((modal_kind, is_current)) = self
+            .insertion_dialog()
+            .filter(|d| d.serial == serial)
+            .map(|d| (d.modal_kind(), d.current(self)))
+        else {
+            return;
+        };
+        if !is_current {
+            self.modal_note_stale(modal_kind, serial, true);
+            self.formatting.insert.error = Some(
+                "The document changed. Copy your draft if needed, cancel, then reopen the dialog.".into(),
+            );
+            return;
+        }
         if !self.format_surface() { return; }
         let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial) else { return };
         let form = &self.formatting.insert;
@@ -247,6 +308,7 @@ impl State {
             self.formatting.insert.error=Some("This command would change an embedded image or formula boundary. Use Source; your Markdown is unchanged.".into());return
         }
         self.dismiss_source_insert();
+        self.modal_note_close(modal_kind, ModalCloseReason::Confirm, "input");
         self.apply_format_patch(target, patch, tx);
     }
 
@@ -260,6 +322,7 @@ impl State {
             s.formatting.insert.error=Some(reason.into());
         };
         if !dialog.current(self){
+            self.modal_note_stale(ModalKind::EditImage, serial, true);
             refusal(self,Outcome::Stale,"The document changed. Copy your draft if needed, cancel, then reopen the image.");return
         }
         let form=&self.formatting.insert;
@@ -280,7 +343,9 @@ impl State {
         }
         match self.apply_live_image_edit(target,&alt,&dest,tx){
             Ok(_)=>{
-                self.dismiss_source_insert();tx.focus("input",false);
+                self.dismiss_source_insert();
+                self.modal_note_close(ModalKind::EditImage, ModalCloseReason::Confirm, "input");
+                tx.focus("input",false);
             }
             Err(_)=>self.formatting.insert.error=Some("This image change cannot be applied safely. Your Markdown is unchanged.".into()),
         }
@@ -357,6 +422,7 @@ impl State {
             self.formatting.insert.error=Some("Image was copied, but a protected image or formula boundary would change. Your Markdown is unchanged.".into());return
         }
         self.dismiss_source_insert();
+        self.modal_note_close(ModalKind::InsertImage, ModalCloseReason::Confirm, "input");
         self.apply_format_patch(target, patch, tx);
     }
 

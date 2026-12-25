@@ -1,14 +1,17 @@
 //! Image lightbox and Mermaid enlarge overlays. Pixels come from the existing preview cache.
-use super::{controls::button, preview, preview_style};
-use crate::workspace::State;
+use super::{preview, preview_style};
+use crate::workspace::{
+    State,
+    modal::{ModalCloseReason, ModalKind},
+};
 use nomder_core::{images::markdown_images, preview_style::Style};
 use rune::{
-    Color, El, Image, Key, KeyEvent, Tx, TxHandler, col, el, row, text,
+    Color, Cursor, El, Image, Key, KeyEvent, Tx, TxHandler, col, el, row, text,
     tok::{self, type_},
 };
 use rune_kit::{
-    Canvas, ControlSize, IconButton, IconButtonVariant, ImageZoom, Kit, Preview, WheelMode, ZoomPan,
-    glyphs,
+    Button, ButtonVariant, Canvas, ControlSize, IconButton, IconButtonVariant, ImageZoom, Kit,
+    Preview, WheelMode, ZoomPan, glyphs,
 };
 
 #[derive(Clone)]
@@ -53,6 +56,7 @@ pub(crate) fn open(s: &mut State, image: Image, size: [f32; 2], alt: String, src
         items,
         index,
     });
+    s.modal_note_open(ModalKind::ImageViewer, 0, "image-preview");
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -191,6 +195,7 @@ pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<
             .on_close(|s: &mut State, _tx| {
                 s.viewing_image = None;
                 s.image_zoom = ImageZoom::new();
+                s.modal_note_close(ModalKind::ImageViewer, ModalCloseReason::CloseButton, "none");
             })
             .on_key(|s: &mut State, ev: &KeyEvent, _tx| match ev.key {
                 Key::Left => {
@@ -245,11 +250,59 @@ pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<
         );
     }
     if let Some(source) = &s.viewing_diagram {
-        overlays.push(diagram_overlay(s, k, source, window));
+        diagram_overlay(s, k, source, window, overlays);
     }
 }
 
-fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2]) -> El {
+fn prominent_close_button(k: &Kit) -> El {
+    let (bg, hover, press, fg) = if k.dark {
+        (
+            Color::srgb_u8(244, 244, 245),
+            Color::srgb_u8(228, 228, 231),
+            Color::srgb_u8(212, 212, 216),
+            Color::srgb_u8(24, 24, 27),
+        )
+    } else {
+        (
+            Color::srgb_u8(24, 24, 27),
+            Color::srgb_u8(39, 39, 42),
+            Color::srgb_u8(9, 9, 11),
+            Color::srgb_u8(255, 255, 255),
+        )
+    };
+    let label_style = rune::TextStyle {
+        weight: 600.,
+        ..k.ty.ui_compact
+    };
+    let btn = row()
+        .key("diagram-close")
+        .min_w(88.)
+        .min_h(32.)
+        .px(14.)
+        .py(6.)
+        .gap(6.)
+        .items_center()
+        .justify_center()
+        .radius(7.)
+        .fill(bg)
+        .hover(hover)
+        .press(press)
+        .cursor(Cursor::Pointer)
+        .role("button")
+        .label("Close diagram")
+        .help("Close diagram (Esc)")
+        .focusable(true)
+        .autofocus()
+        .press_on_return()
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.close_diagram_viewer(ModalCloseReason::CloseButton, tx);
+        })
+        .child(text("×").font(label_style).color(fg))
+        .child(text("Close").font(label_style).color(fg));
+    k.focus_ring(btn, 2., 1.)
+}
+
+fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2], overlays: &mut Vec<El>) {
     let t = tok::theme(s.dark);
     let style = if s.preview_style.selected() == Style::GitHub {
         preview_style::GitHub::new(s.dark).markdown(k)
@@ -267,57 +320,121 @@ fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2]) -> El {
             .font(rune::TextStyle::new(12., 400.).mono())
             .color(t.text)
     });
-    let pane = [
-        (window[0] - 48.).max(240.),
-        (window[1] - 120.).max(180.),
-    ];
+    let card_w = (window[0] - 48.).clamp(280., 1160.).min((window[0] - 16.).max(200.));
+    let card_h = (window[1] - 48.).clamp(220., 860.).min((window[1] - 16.).max(180.));
+    let pane = [(card_w - 40.).max(200.), (card_h - 92.).max(140.)];
     let content = s.diagram_size;
-    col()
+    let card_bg = if s.dark {
+        Color::srgb_u8(28, 28, 32)
+    } else {
+        Color::srgb_u8(255, 255, 255)
+    };
+    let card_border = if s.dark {
+        Color::srgb_u8(63, 63, 70)
+    } else {
+        Color::srgb_u8(212, 212, 216)
+    };
+    let canvas_bg = if s.dark {
+        Color::srgb_u8(20, 20, 23)
+    } else {
+        Color::srgb_u8(248, 249, 250)
+    };
+    let copy_btn = Button::new("Copy source")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Regular)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            if let Some(source) = s.viewing_diagram.clone() {
+                tx.copy(source);
+            }
+        })
+        .build(k)
+        .key("diagram-copy-source")
+        .label("Copy to clipboard");
+
+    let header = row()
+        .key("diagram-preview-header")
+        .w_full()
+        .items_center()
+        .gap(10.)
+        .child(text("Diagram").font(k.ty.ui_medium).color(k.c.text_base))
+        .child(text("Esc to close").font(k.ty.small).color(k.c.text_muted))
+        .child(el().grow(1.))
+        .child(copy_btn)
+        .child(prominent_close_button(k));
+
+    let viewport = col()
+        .key("diagram-preview-viewport")
+        .w_full()
+        .grow(1.)
+        .min_w(0.)
+        .min_h(0.)
+        .center()
+        .fill(canvas_bg)
+        .border(1., k.c.border_muted)
+        .radius(8.)
+        .clip_rounded(8.)
+        .child(if content[0] < 2. || content[1] < 2. {
+            diagram
+                .key("diagram-zoom-content")
+                .on_layout_tx(|s: &mut State, rect, _tx: &mut Tx| {
+                    s.diagram_size = [rect[2].max(1.), rect[3].max(1.)];
+                })
+        } else {
+            Canvas::new(
+                |s: &mut State| &mut s.diagram_zoom,
+                content,
+                diagram.key("diagram-zoom-content"),
+            )
+            .key("diagram-zoom")
+            .label("Diagram preview")
+            .grows(true)
+            .build(&s.diagram_zoom, pane)
+        });
+
+    let mut card = col()
         .key("diagram-preview")
-        .absolute(0., 0.)
-        .w(window[0])
-        .h(window[1])
-        .fill(Color::srgb_u8(0, 0, 0).alpha(0.55))
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .padding(24.)
-                .gap(12.)
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(8.)
-                        .child(text("Diagram").font(type_::LABEL).color(t.text))
-                        .child(el().grow(1.))
-                        .child(button("diagram-copy-source", "Copy to clipboard", s.dark, |s, tx| {
-                            if let Some(source) = s.viewing_diagram.clone() {
-                                tx.copy(source);
-                            }
-                        }))
-                        .child(button("diagram-close", "Close", s.dark, |s, _| {
-                            s.viewing_diagram = None;
-                            s.diagram_zoom = ZoomPan::new();
-                        })),
-                )
-                .child(if content[0] < 2. || content[1] < 2. {
-                    diagram
-                        .key("diagram-zoom-content")
-                        .on_layout_tx(|s: &mut State, rect, tx: &mut Tx| {
-                            s.diagram_size = [rect[2].max(1.), rect[3].max(1.)];
-                            tx.live_only();
-                        })
-                } else {
-                    Canvas::new(
-                        |s: &mut State| &mut s.diagram_zoom,
-                        content,
-                        diagram.key("diagram-zoom-content"),
-                    )
-                    .key("diagram-zoom")
-                    .label("Diagram preview")
-                    .grows(true)
-                    .build(&s.diagram_zoom, pane)
-                }),
-        )
+        .w(card_w)
+        .h(card_h)
+        .padding(16.)
+        .gap(12.)
+        .radius(12.)
+        .fill(card_bg)
+        .border(1., card_border)
+        .role("dialog")
+        .label("Diagram viewer")
+        .modal_tx(true, |s: &mut State, tx: &mut Tx| {
+            s.close_diagram_viewer(ModalCloseReason::Backdrop, tx);
+        })
+        .on_key(|s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            if ev.key == Key::Escape {
+                s.close_diagram_viewer(ModalCloseReason::Escape, tx);
+                true
+            } else {
+                false
+            }
+        })
+        .child(header)
+        .child(viewport);
+    if let Some(ret) = s.diagram_focus_return() {
+        card = card.focus_return(ret.to_owned());
+    }
+
+    overlays.push(
+        el()
+            .key("diagram-preview-scrim")
+            .absolute(0., 0.)
+            .w(window[0])
+            .h(window[1])
+            .fill(Color::srgb_u8(0, 0, 0).alpha(0.62))
+            .a11y_hidden(),
+    );
+    overlays.push(
+        col()
+            .key("diagram-preview-layer")
+            .absolute(0., 0.)
+            .w(window[0])
+            .h(window[1])
+            .center()
+            .child(card),
+    );
 }

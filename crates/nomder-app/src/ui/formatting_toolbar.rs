@@ -229,7 +229,7 @@ fn control_with_icon(k: &Kit, key: impl Into<String>, caption: &str, label: &str
 // an existing-image draft is open. Its stale, copyable form stays explicit
 // even without a formatting toolbar; deliberate mode/tab changes dismiss it.
 pub(super) fn detached_live_image_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
-    if s.insertion_dialog().is_some_and(|d|d.editing_live_image())
+    if s.insertion_dialog().is_some()
         &&s.active_doc().is_some_and(|d|!d.editable()||!d.mode.editor()){
         insert::dialog(s,k,overlays);
     }
