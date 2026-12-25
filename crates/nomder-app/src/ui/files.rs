@@ -230,7 +230,7 @@ fn confirm_trash(s:&mut State,tx:&mut Tx){
     let (root,path)=match s.folders.verified_trash(){Ok(result)=>result,Err(e)=>{s.folders.action_notice=Some(e);return}};
     let affected=s.docs.iter().filter_map(|d|d.path.as_ref().filter(|p|matches_trash(&path,directory,p))
         .map(|p|(d.id,p.clone()))).collect::<Vec<_>>();
-    s.dismiss_source_insert();s.dismiss_slash();
+    s.dismiss_source_insert();s.dismiss_slash();s.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
     s.folders.trash_running=true;
     let destination=path.clone();
     if let Err(e)=tx.trash_paths([path],move|s:&mut State,result,tx|{

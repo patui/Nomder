@@ -183,6 +183,7 @@ pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
     let Some(d) = s.active_doc() else { return };
     let needs_preview = !d.mode.preview();
     s.find_open = true;
+    s.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
     s.replace_open = false;
     if needs_preview {
         s.request_mode(Mode::Split, tx);

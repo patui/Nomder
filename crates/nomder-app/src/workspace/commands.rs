@@ -51,6 +51,7 @@ impl State {
         self.menu = false;
         self.tab_context = None;
         self.recent_menu = true;
+        self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
         if !self.recent.paths().is_empty() {
             tx.focus("recent-item-0", true);
         }
@@ -116,6 +117,7 @@ impl State {
     pub(crate) fn request_exit(&mut self, tx: &mut Tx) {
         self.dismiss_source_insert();
         self.dismiss_slash();
+        self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
         if !self.defer_exit_if_dirty() {
             tx.quit();
         }
@@ -332,6 +334,7 @@ impl State {
     }
     pub(crate) fn set_mode(&mut self, mode: Mode, tx: &mut Tx) {
         self.dismiss_source_insert();
+        self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
         self.dismiss_slash();
         #[cfg(feature = "table-structure-edit")]
         self.dismiss_table_edit();
@@ -368,6 +371,7 @@ impl State {
         if self.docs.get(i).is_some_and(Document::live_guarded){self.status="Resolve the unapplied Live Edit before closing.".into();return}
         self.dismiss_source_insert();
         self.dismiss_slash();
+        self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
         let Some(doc) = self.docs.get(i) else { return };
         if doc.dirty() && !(self.autosave && self.auto_commit(i)) {
             self.pending_close = Some(Close::Tab(self.docs[i].id));
