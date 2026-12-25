@@ -127,6 +127,18 @@ pub(crate) struct ViewAnchorState {
     pub(crate) live_serial: u64,
     /// Last Split pane scrolled directly by the user (0 = Source, 1 = Preview).
     pub(crate) last_split_side: usize,
+    /// Source/Split editor anchor restored by the latest mode switch, kept until the
+    /// user scrolls the editor so a later wrap-width change (Editor <-> Split changes
+    /// the source pane width) can re-place the same source line at the viewport top.
+    pub(crate) editor_watch: Option<EditorAnchorWatch>,
+}
+
+/// Editor restore that must follow source layout changes after a mode switch.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EditorAnchorWatch {
+    pub(crate) anchor: DocumentAnchor,
+    /// `(text width, content height)` bits of the source layout the restore used.
+    pub(crate) layout_sig: Option<(u32, u32)>,
 }
 
 impl ViewAnchorState {
@@ -136,6 +148,7 @@ impl ViewAnchorState {
     }
 
     pub(crate) fn reset_for_reload(&mut self) {
+        self.editor_watch = None;
         self.current = None;
         self.pending = None;
         self.live_pos = ScrollPos::default();
@@ -507,6 +520,14 @@ pub(crate) fn prepare_mode_switch(d: &mut Document, from: Mode, to: Mode) {
     };
 
     d.view_anchor.current = Some(anchor);
+    // Editor <-> Split changes the source pane width, and the source layout snapshot
+    // can still describe the previous width when the editor restore first runs.
+    // Keep the anchor so the restore can be redone once the new layout is published.
+    d.view_anchor.editor_watch =
+        matches!(to, Mode::Editor | Mode::Split).then_some(EditorAnchorWatch {
+            anchor,
+            layout_sig: None,
+        });
     // Supersede any stale Preview-only snapshot restore so returning to Preview
     // uses the unified anchor rather than an outdated pre-switch Preview offset.
     d.reading_position.needs_restore = false;
@@ -553,6 +574,7 @@ pub(crate) fn record_heading_anchor(d: &mut Document, source_byte: usize) {
 }
 
 pub(crate) fn cancel_pending_by_user_scroll(d: &mut Document, pane: &'static str, scroll_y_after: f32) {
+    d.view_anchor.editor_watch = None;
     if let Some(pending) = d.view_anchor.pending.take() {
         if !pending.is_done() {
             log_restore(
@@ -569,6 +591,7 @@ pub(crate) fn cancel_pending_by_user_scroll(d: &mut Document, pane: &'static str
 }
 
 pub(crate) fn supersede_pending(d: &mut Document, pane: &'static str) {
+    d.view_anchor.editor_watch = None;
     if let Some(pending) = d.view_anchor.pending.take() {
         if !pending.is_done() {
             log_restore(

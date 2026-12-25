@@ -66,6 +66,9 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             if let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.view_anchor.pending.as_ref().is_some_and(|p| p.need_editor)) {
                 super::scroll_sync::try_apply_editor_restore(d, None, tx);
             }
+            if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
+                super::scroll_sync::reconcile_editor_anchor_after_layout(d, tx);
+            }
         }));
     // The outer container owns scrolling, so it also owns the scrollbar. Match the
     // preview and continuous reading viewports: native, inside, always visible, 8 px.
