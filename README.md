@@ -12,7 +12,7 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 
 ### 专业编辑与阅读
 
-- **三种视图**：仅预览（Preview）、仅源码编辑（Source）、编辑与预览（Split）。每个标签可独立切换；分栏同步滚动，支持拖动分隔线。
+- **四种视图**：源码编辑（Source Editor）、实时编辑（Live Edit）、分栏（Split View）、预览（Preview）。默认四种都可用，可在 Settings → Appearance → Available View Modes 中关闭其中几种，但至少保留一种。每个标签可独立切换；分栏同步滚动，支持拖动分隔线。Live Edit 已随源码提供，可直接选用；其稳定性仍在 [#6](https://github.com/patui/Nomder/issues/6) 跟踪，部分复杂结构的输入、删除和模式切换仍有未完成验收，不等同于全部 WYSIWYG 能力已经完成。
 - **原生编辑工具栏**：语法高亮、行号、撤销／重做，标题、粗体、斜体、删除线、行内代码、引用、列表、任务列表、链接、图片与横线等快捷命令。支持斜杠菜单和代码块、公式、Mermaid、表格模板；有选区时处理选区，无选区时在已能安全判断的上下文中编辑。
 - **列表与表格**：普通、有序及任务列表按 Enter 自动续行，空项退出；支持表格行列插入、删除、移动和对齐，操作可通过正常编辑事务撤销。普通预览表格按可用宽度换行，极宽表格保留横向滚动。
 - **Markdown 渲染**：支持 CommonMark、GFM 表格、删除线、任务列表、代码高亮及受支持的 Mermaid 和 LaTeX；本地图和合规的公开 HTTPS 图片可显示。原始 HTML 以文本显示，不执行脚本。可编辑文档的预览任务列表可勾选。
@@ -40,7 +40,7 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 
 ## 开发状态
 
-已发布的源码功能见 [验收矩阵](docs/QA_MATRIX.md) 和 [测试报告](TEST_REPORT.md)。原生所见即所得模式（Live Edit/WYSIWYG）、本地历史快照节奏优化等仍在开发或验收中，不等同于已交付功能。PDF 导出与系统打印暂缓，实验连续阅读默认关闭。具体任务见 [TODO](TODO.md) 与 [GitHub Issues](https://github.com/patui/Nomder/issues)。
+已发布的源码功能见 [验收矩阵](docs/QA_MATRIX.md) 和 [测试报告](TEST_REPORT.md)。Live Edit 已可使用，但仍有稳定性与验收工作（[#6](https://github.com/patui/Nomder/issues/6)）。本地历史自动快照节奏已随源码交付：只在成功保存且内容确实变化后计入；停止编辑 30 秒后记录一次最终版本，连续编辑期间最多每 120 秒记录一次。PDF 导出与系统打印暂缓，实验连续阅读默认关闭。具体任务见 [TODO](TODO.md) 与 [GitHub Issues](https://github.com/patui/Nomder/issues)。
 
 ## 界面截图
 

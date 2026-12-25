@@ -146,6 +146,19 @@ entries=0
       expected="${expected} M $path"$'\n'
       ready="${ready}$piece"$'\n'
       empty_cells_upgrade="$PWD/patches/rune-preview-empty-table-cells.patch"
+    elif [[ "$piece" == rune-preview-image-placement.patch ]]; then
+      # Placement identity is applied after every prerequisite patch (see below).
+      case "$blob" in
+        "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
+        "$base") expected="${expected}" ;;
+        *) refuse "modified source $path" ;;
+      esac
+    elif [[ "$path" == crates/rune-kit-core/src/markdown/render/blocks/window.rs &&
+            "$blob" == 223f88877e6b0ee5d212695aa0564030d6132537 &&
+            "$patched" == 018106a0ab5cf3941684926994c9451a9a1653a2 ]]; then
+      # Already carrying the Preview image placement identity.
+      expected="${expected} M $path"$'\n'
+      ready="${ready}$piece"$'\n'
     else
       case "$blob" in
         "$patched") expected="${expected} M $path"$'\n'; ready="${ready}$piece"$'\n' ;;
@@ -230,12 +243,17 @@ if [[ -n "$titlebar_guard_pending" ]]; then
   rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-win32-titlebar-dblclick-guard.patch"
   rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-win32-titlebar-dblclick-guard.patch"
 fi
+# Preview image placement identity (#162): applied last, over the patched window rows.
+if [[ "$(rune hash-object --path=crates/rune-kit-core/src/markdown/image.rs crates/rune-kit-core/src/markdown/image.rs)" == b47c946f0ac8234709cfa98ecdc935c8a2be8018 ]]; then
+  rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-image-placement.patch"
+  rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-image-placement.patch"
+fi
 # Check the prerequisite before applying the overlay, then check the complete
 # final lock (including exact untracked content and the complete status set).
 if [[ "$table_present" -eq 0 ]]; then
   for i in "${!targets[@]}"; do
     path="${targets[$i]}"
-    [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" || ( "$path" == crates/rune-kit-core/src/markdown/table.rs && "${patched_blobs[$i]}" == 781e0a963ca0814325551e2ede377feadad1eae1 && "$(rune hash-object --path="$path" "$path")" == b00fbeb5d96ee74942e459d380f6c1720718b246 ) ]] ||
+    [[ "$(rune hash-object --path="$path" "$path")" == "${patched_blobs[$i]}" || ( "$path" == crates/rune-kit-core/src/markdown/table.rs && "${patched_blobs[$i]}" == 781e0a963ca0814325551e2ede377feadad1eae1 && "$(rune hash-object --path="$path" "$path")" == b00fbeb5d96ee74942e459d380f6c1720718b246 ) || ( "$path" == crates/rune-kit-core/src/markdown/render/blocks/window.rs && "${patched_blobs[$i]}" == 018106a0ab5cf3941684926994c9451a9a1653a2 && "$(rune hash-object --path="$path" "$path")" == 223f88877e6b0ee5d212695aa0564030d6132537 ) ]] ||
       refuse "patch output did not match the lock for $path"
   done
   overlay="$PWD/patches/rune-table-structure.patch"
@@ -248,6 +266,7 @@ for i in "${!targets[@]}"; do
   path="${targets[$i]}"
   want="${patched_blobs[$i]}"
   if [[ "$path" == crates/rune-kit-core/src/markdown/table.rs && "$want" == 781e0a963ca0814325551e2ede377feadad1eae1 ]]; then want=b00fbeb5d96ee74942e459d380f6c1720718b246; fi
+  if [[ "$path" == crates/rune-kit-core/src/markdown/render/blocks/window.rs && "$want" == 018106a0ab5cf3941684926994c9451a9a1653a2 ]]; then want=223f88877e6b0ee5d212695aa0564030d6132537; fi
   table_index "$path"
   if [[ "$table_idx" -ge 0 ]]; then want="${table_after[table_idx]}"; fi
   [[ "$(rune hash-object --path="$path" "$path")" == "$want" ]] ||

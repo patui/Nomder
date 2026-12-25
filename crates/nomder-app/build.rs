@@ -78,6 +78,7 @@ fn verify_rune_patch() {
     println!("cargo:rerun-if-changed={TABLE_LOCK}");
     println!("cargo:rerun-if-changed={TABLE_PATCH}");
     println!("cargo:rerun-if-changed=../../patches/rune-preview-empty-table-cells.patch");
+    println!("cargo:rerun-if-changed=../../patches/rune-preview-image-placement.patch");
     let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../patches/rune.lock"));
     let mut rows = lock.lines();
     let pin = rows.next().expect(HINT);
@@ -130,10 +131,21 @@ fn verify_rune_patch() {
         let actual = git(&["hash-object", &format!("--path={source}"), source]);
         // Preview empty table cells: the shipped table renderer blob may carry the
         // follow-up patch that keeps every row's empty cells mounted.
-        let upgraded_table = source == "crates/rune-kit-core/src/markdown/table.rs"
+        // Preview empty table cells (#158): only the upgraded renderer blob is accepted.
+        // The previously shipped sparse renderer (781e0a9) is a missing follow-up patch.
+        let expected_blob = if source == "crates/rune-kit-core/src/markdown/table.rs"
             && patched == "781e0a963ca0814325551e2ede377feadad1eae1"
-            && actual.trim() == "b00fbeb5d96ee74942e459d380f6c1720718b246";
-        assert!(actual.trim() == patched || upgraded_table, "{HINT}");
+        {
+            "b00fbeb5d96ee74942e459d380f6c1720718b246"
+        } else if source == "crates/rune-kit-core/src/markdown/render/blocks/window.rs"
+            && patched == "018106a0ab5cf3941684926994c9451a9a1653a2"
+        {
+            // Preview image placement identity (#162) is applied over the windowed rows.
+            "223f88877e6b0ee5d212695aa0564030d6132537"
+        } else {
+            patched
+        };
+        assert!(actual.trim() == expected_blob, "{HINT}");
         expected.insert(format!("{} {source}", if source == TABLE_NEW { "??" } else { " M" }));
     }
     let status = git(&["status", "--porcelain=v1", "--untracked-files=all"]);

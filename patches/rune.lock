@@ -32,3 +32,6 @@ rune-static-window-shape.patch	crates/rune-kit-core/src/markdown/render/blocks/w
 rune-win32-titlebar-dblclick-guard.patch	crates/rune-host/src/platform/win32/frame.rs	69ce56440c8a5e45fdb8ccfcafb8ff1508d7590f	583b5a39c80232c7ce2641a6b3662d75406ddd9b
 rune-win32-titlebar-dblclick-guard.patch	crates/rune-host/src/platform/win32/frame/procedure.rs	11e4103ac9cbfbf679b4351fffd5b86444350a4a	31bfecabd4447b633b750c18a738ba8c41e165e8
 rune-win32-titlebar-dblclick-guard.patch	crates/rune/src/platform/win32/frame_tests.rs	db668b77d8d7979515170e9b74462a19e23ff461	0018a6262ac402889c622d8c5705223b695e3a97
+rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/image.rs	b47c946f0ac8234709cfa98ecdc935c8a2be8018	53b9aeb83d157a55b3f4afd8ae18da1c96de1f8a
+rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/render/blocks/stack.rs	71a4c155c2eb75876852b9dcc30954baa932e558	e233378d23005e3a3beb5e5b1ed14c6c08a3f2a1
+rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs	cae7045bfc2b62dcf0a12b86adc9914d0ef7c1eb	f99d672a90881c1bc0e6c2afac9474d0e272a213

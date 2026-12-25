@@ -300,7 +300,15 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 {
                     menu = menu.save_path(path);
                 }
-                let el = crate::animated_images::preview_frame(el, &image, src.clone());
+                // Each rendered placement owns its visibility: the same source embedded twice
+                // must not share one playback slot, or scrolling one copy offscreen pauses the
+                // other copy that is still visible (#162).
+                let slot = if frame.placement.is_empty() {
+                    format!("preview-{doc_id}-{src}")
+                } else {
+                    format!("preview-{doc_id}-{}", frame.placement)
+                };
+                let el = crate::animated_images::preview_frame(el, &image, slot);
                 el.image_menu(menu).on_press(move |s: &mut State, _tx: &mut Tx| {
                     super::preview_media::open(s, image.clone(), size, alt.clone(), src.clone());
                 })
