@@ -110,7 +110,12 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
 
     menu = replay("more-menu", "TEST_REPORT.md", 0.9)
     assert all(node(menu, key) for key in
-               ["open", "new", "save", "save-as", "show-find", "outline", "reload", "settings", "exit"])
+               ["open", "new", "save", "save-as", "show-find", "reload", "settings", "exit"])
+    # #173: Outline left the More menu; its current entry is the independent
+    # outline-direct toggle (collapsed: top-left of the document area).
+    assert node(menu, "outline") is None, "retired More > Outline entry reappeared"
+    outline_entry = node(menu, "outline-direct")
+    assert outline_entry and outline_entry.get("label") == "Show Outline", outline_entry
     assert all(node(menu, key) is None for key in
                ("copy-menu", "copy-markdown", "copy-rich", "file-associations",
                 "theme", "image-settings", "preview-style", "open-diagnostics"))
@@ -188,6 +193,8 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     )
     replay("outline", outline_file, 1.5, "0.55,1.5")
     before, after = (elements(tmp / f"outline.{i}.json") for i in range(2))
+    assert node(before, "outline-direct")["label"] == "Show Outline"
+    assert node(after, "outline-panel-1") and node(after, "outline-direct")["label"] == "Hide Outline"
     target = "heading-1-5"
     assert node(before, target)["rect"][1] > 522
     assert node(after, "heading-1-0")["rect"][1] < 0

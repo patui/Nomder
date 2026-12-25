@@ -754,18 +754,22 @@ def empty_eof(binary,run,trailing=False):
 def cut_all_body(binary,run):
     run.mkdir();sink=run/"Clipboard.md";sink.write_bytes(BOM+b"target:\r\n")
     raw,shown=fenced("Alpha"+EOL+"Beta"+EOL)
-    empty,empty_view=fenced(EOL)
+    # Whole fence removed: Before and After keep their authored blank separators.
+    removed="Before"+EOL*2+EOL*2+"After"+EOL
+    removed_view=removed
     with host(binary,run/"native",raw,shown,extra=[sink]) as (ui,p,st):
         a=offset(ui,"Alpha");b=offset(ui,"Beta",4)
         directed(ui,b,a);selected(ui,[b,a]);key(ui,"x",cmd=True)
-        display(ui,empty_view);selected(ui,[a,a]);no_pending(ui);no_write(p,raw,st)
-        save(ui,p,empty)
-        screenshot(ui,run/"whole-body-cut-empty-code-window.png")
+        # #172: #145 requires removing the entire fence when all visible body
+        # text is selected, so Cut leaves only the surrounding Before/After.
+        display(ui,removed_view);selected(ui,[a,a]);no_pending(ui)
+        save(ui,p,removed)
+        screenshot(ui,run/"whole-body-cut-removed-code-block.png")
         copied=clipboard_sink(ui,sink,"Alpha"+EOL+"Beta")
-        tap_tab(ui,"Actual.md");mode(ui,"live",empty_view);selected(ui,[a,a])
+        tap_tab(ui,"Actual.md");mode(ui,"live",removed_view);selected(ui,[a,a])
         key(ui,"z",cmd=True);display(ui,shown);selected(ui,[b,a]);save(ui,p,raw)
-        key(ui,"z",cmd=True,shift=True);display(ui,empty_view);selected(ui,[a,a]);save(ui,p,empty)
-        return dict(exact_empty_body_after_cut=True,copied_only_body=copied,one_undo_redo=True)
+        key(ui,"z",cmd=True,shift=True);display(ui,removed_view);selected(ui,[a,a]);save(ui,p,removed)
+        return dict(exact_whole_fence_removed_after_cut=True,copied_only_body=copied,one_undo_redo=True)
 
 
 BASELINES={

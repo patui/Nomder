@@ -224,7 +224,12 @@ def main():
 
     m("drag-across-paragraph","AlphaBeta\r\n\r\nGammaDelta","AlphaBeta\r\n\r\nGammaDelta","Beta\r\n\r\nGamma","AlphaDelta","Delete")
     m("drag-across-list","- AlphaBeta\n- GammaDelta","AlphaBeta\nGammaDelta","Beta\nGamma","- AlphaDelta","Backspace")
-    m("refuse-heading-mixed-all","# Heading\n\n**word**","Heading\n\nword","Heading\n\nword","# Heading\n\n**word**","Delete",full=True,refusal=True)
+    # #172: after #110 / PR #144 a certified selection of the whole visible
+    # document is a supported deletion (saved result is BOM only; one Undo
+    # restores the exact source and selection). Verify Delete, Backspace and
+    # Cut separately instead of the obsolete refusal expectation.
+    for whole_action in ("Delete","Backspace","Cut"):
+        m("certified-heading-mixed-all-"+whole_action.lower(),"# Heading\n\n**word**","Heading\n\nword","Heading\n\nword","",whole_action,full=True)
     m("refuse-partial-hidden","Alpha **word** tail","Alpha word tail","ha wo","Alpha **word** tail","Delete",refusal=True)
     cases["narrow-genuine-recovery"]=lambda out:narrow_recovery(a.binary,out,trace,baseline=a.baseline)
     cases["narrow-with-files"]=lambda out:narrow_recovery(a.binary,out,trace,baseline=a.baseline,files=True)
