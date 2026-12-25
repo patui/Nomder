@@ -24,6 +24,9 @@ mod tests;
 mod menu_tests;
 
 #[cfg(test)]
+mod animated_placement_tests;
+
+#[cfg(test)]
 mod feature_tests;
 #[cfg(test)]
 mod code_fold_tests;

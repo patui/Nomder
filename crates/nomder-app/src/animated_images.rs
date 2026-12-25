@@ -281,6 +281,27 @@ pub(crate) fn test_set_visible(image: &Image, slot: &str, visible: bool) {
     });
 }
 
+
+/// Test view of every preview playback slot attached to `image`: `(slot, playing, visible)`.
+#[cfg(test)]
+pub(crate) fn test_playback_slots(image: &Image) -> Vec<(String, bool, bool)> {
+    PLAYBACK.with(|map| {
+        let mut rows: Vec<_> = map
+            .borrow()
+            .iter()
+            .filter(|((id, _), _)| *id == image.id())
+            .map(|((_, slot), p)| (slot.clone(), p.control.is_playing(), p.visible))
+            .collect();
+        rows.sort();
+        rows
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn test_clear_playback() {
+    PLAYBACK.with(|map| map.borrow_mut().clear());
+}
+
 #[cfg(test)]
 mod viewer_tests {
     use super::*;

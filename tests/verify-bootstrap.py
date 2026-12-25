@@ -25,6 +25,8 @@ NEW_TABLE = {p for p, (before, _) in TABLE_LAYER.items() if before == "absent"}
 FINAL = {p: sha for _, p, _, sha in FILES} | {p: sha for p, (_, sha) in TABLE_LAYER.items()}
 # Issue 130: follow-up renderer patch keeps every Preview table row empty cell mounted.
 FINAL["crates/rune-kit-core/src/markdown/table.rs"] = "b00fbeb5d96ee74942e459d380f6c1720718b246"
+# Issue 162: placement identity is applied over the windowed Markdown rows.
+FINAL["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
 
 
 def call(args, *, cwd, env=None, ok=True):

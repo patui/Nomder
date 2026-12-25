@@ -122,6 +122,20 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
         $expected += " M $path"
         $ready += $piece
         $emptyCellsUpgrade = Join-Path $PSScriptRoot 'patches/rune-preview-empty-table-cells.patch'
+    } elseif ($piece -ceq 'rune-preview-image-placement.patch') {
+        # Placement identity is applied after every prerequisite patch (see below).
+        if ($blob -ceq $patched) {
+            $expected += " M $path"
+            $ready += $piece
+        } elseif ($blob -cne $base) {
+            Refuse-Rune "modified source $path"
+        }
+    } elseif ($path -ceq 'crates/rune-kit-core/src/markdown/render/blocks/window.rs' -and
+              $blob -ceq '223f88877e6b0ee5d212695aa0564030d6132537' -and
+              $patched -ceq '018106a0ab5cf3941684926994c9451a9a1653a2') {
+        # Already carrying the Preview image placement identity.
+        $expected += " M $path"
+        $ready += $piece
     } elseif ($blob -ceq $base) {
         $pending += $piece
     } else {
@@ -190,10 +204,16 @@ if ($titlebarGuardPending) {
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $titlebarGuardPatch
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $titlebarGuardPatch
 }
+# Preview image placement identity (#162): applied last, over the patched window rows.
+if ((Invoke-Git -C deps/rune hash-object --path=crates/rune-kit-core/src/markdown/image.rs crates/rune-kit-core/src/markdown/image.rs) -ceq 'b47c946f0ac8234709cfa98ecdc935c8a2be8018') {
+    $placementPatch = Join-Path $PSScriptRoot 'patches/rune-preview-image-placement.patch'
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $placementPatch
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $placementPatch
+}
 if (!$tableReady) {
     foreach ($file in $pieces) {
         $path = $file.Path
-        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched -and -not ($path -ceq 'crates/rune-kit-core/src/markdown/table.rs' -and $file.Patched -ceq '781e0a963ca0814325551e2ede377feadad1eae1' -and (Invoke-Git -C deps/rune hash-object "--path=$path" $path) -ceq 'b00fbeb5d96ee74942e459d380f6c1720718b246')) {
+        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $file.Patched -and -not ($path -ceq 'crates/rune-kit-core/src/markdown/table.rs' -and $file.Patched -ceq '781e0a963ca0814325551e2ede377feadad1eae1' -and (Invoke-Git -C deps/rune hash-object "--path=$path" $path) -ceq 'b00fbeb5d96ee74942e459d380f6c1720718b246') -and -not ($path -ceq 'crates/rune-kit-core/src/markdown/render/blocks/window.rs' -and $file.Patched -ceq '018106a0ab5cf3941684926994c9451a9a1653a2' -and (Invoke-Git -C deps/rune hash-object "--path=$path" $path) -ceq '223f88877e6b0ee5d212695aa0564030d6132537')) {
             Refuse-Rune "patch output did not match the lock for $path"
         }
     }
@@ -206,6 +226,7 @@ foreach ($file in $pieces) {
     $path = $file.Path
     $want = $file.Patched
     if ($path -ceq 'crates/rune-kit-core/src/markdown/table.rs' -and $want -ceq '781e0a963ca0814325551e2ede377feadad1eae1') { $want = 'b00fbeb5d96ee74942e459d380f6c1720718b246' }
+    if ($path -ceq 'crates/rune-kit-core/src/markdown/render/blocks/window.rs' -and $want -ceq '018106a0ab5cf3941684926994c9451a9a1653a2') { $want = '223f88877e6b0ee5d212695aa0564030d6132537' }
     if ($tableOverlay.ContainsKey($path)) { $want = $tableOverlay[$path].After }
     if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $want) {
         Refuse-Rune "patch output did not match the lock for $path"

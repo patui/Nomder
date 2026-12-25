@@ -1,0 +1,217 @@
+diff --git a/crates/rune-kit-core/src/markdown/image.rs b/crates/rune-kit-core/src/markdown/image.rs
+index b47c946..53b9aeb 100644
+--- a/crates/rune-kit-core/src/markdown/image.rs
++++ b/crates/rune-kit-core/src/markdown/image.rs
+@@ -40,6 +40,62 @@ pub struct ImageFrame<'a> {
+     pub alt: &'a str,
+     /// The picture it shows.
+     pub image: &'a Image,
++    /// Stable identity of this rendered placement within one Markdown view.
++    ///
++    /// Distinct placements of the same source (the same file or URL embedded more than once,
++    /// including inside lists and quotes) get different values. The value stays the same across
++    /// rebuilds and while virtualized rows unmount and remount, so an app can keep per-placement
++    /// state such as animation visibility. It is not a source offset and carries no document text.
++    pub placement: &'a str,
++}
++
++thread_local! {
++    // Enclosing quote / list / list-item placement paths for the block being rendered.
++    static PLACEMENT_ANCESTORS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
++    // Placement path of the block currently being rendered.
++    static PLACEMENT_CURRENT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
++}
++
++fn join_placement(prefix: &str, segment: &str) -> String {
++    if prefix.is_empty() {
++        segment.to_owned()
++    } else {
++        format!("{prefix}/{segment}")
++    }
++}
++
++/// Starts a top-level block. Rows are rendered independently, so no ancestor survives.
++pub(in crate::markdown) fn placement_begin_top(key: &str) {
++    PLACEMENT_ANCESTORS.with(|a| a.borrow_mut().clear());
++    PLACEMENT_CURRENT.with(|c| *c.borrow_mut() = key.to_owned());
++}
++
++/// Starts a nested block beneath the current ancestors.
++pub(in crate::markdown) fn placement_begin_nested(key: &str) {
++    let path = PLACEMENT_ANCESTORS.with(|a| join_placement(a.borrow().last().map_or("", String::as_str), key));
++    PLACEMENT_CURRENT.with(|c| *c.borrow_mut() = path);
++}
++
++/// Enters the quote or list whose path is current, so its children extend that path.
++pub(in crate::markdown) fn placement_push_current() {
++    let cur = PLACEMENT_CURRENT.with(|c| c.borrow().clone());
++    PLACEMENT_ANCESTORS.with(|a| a.borrow_mut().push(cur));
++}
++
++/// Enters list item `segment` of the list that is the innermost ancestor.
++pub(in crate::markdown) fn placement_push_item(segment: &str) {
++    let path = PLACEMENT_ANCESTORS.with(|a| join_placement(a.borrow().last().map_or("", String::as_str), segment));
++    PLACEMENT_ANCESTORS.with(|a| a.borrow_mut().push(path));
++}
++
++pub(in crate::markdown) fn placement_pop() {
++    PLACEMENT_ANCESTORS.with(|a| {
++        a.borrow_mut().pop();
++    });
++}
++
++fn placement_current() -> String {
++    PLACEMENT_CURRENT.with(|c| c.borrow().clone())
+ }
+ 
+ /// Chromium's 16 point broken-image glyph, as straight-alpha RGBA.
+@@ -117,7 +173,10 @@ impl Renderer<'_> {
+             e = e.help(title);
+         }
+         match &self.on_image {
+-            Some(frame) => frame(e, &ImageFrame { src, alt, image: &picture }),
++            Some(frame) => {
++                let placement = placement_current();
++                frame(e, &ImageFrame { src, alt, image: &picture, placement: &placement })
++            }
+             None => e,
+         }
+     }
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs b/crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs
+index cae7045..f99d672 100644
+--- a/crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs
+@@ -268,6 +268,7 @@ impl Renderer<'_> {
+                     continue;
+                 }
+             }
++            crate::markdown::image::placement_push_item(&format!("i{k}"));
+             let body = self.run_frames(
+                 vec![RenderFrame::blocks(
+                     item,
+@@ -283,6 +284,7 @@ impl Renderer<'_> {
+                 quote_plain_cache,
+                 None,
+             );
++            crate::markdown::image::placement_pop();
+             let item_el = self.finish_list_item(
+                 ctx.start, k, ctx.indent, space, gap_mt, item, body, item_dir, task, is_deep_tail,
+                 ctx.set_size,
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks/stack.rs b/crates/rune-kit-core/src/markdown/render/blocks/stack.rs
+index 71a4c15..e233378 100644
+--- a/crates/rune-kit-core/src/markdown/render/blocks/stack.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks/stack.rs
+@@ -323,6 +323,8 @@ impl Renderer<'_> {
+                 RenderFrame::Blocks { blocks, pre, maps, names, base_idx, top_level, trailing_end, trailing_row: _, in_item, open_tail, allow_memo, idx, prev_mb, after_heading, last_dir, col: cur_col, pending } => {
+                     if let Some(child_el) = ret.take() {
+                         let (key, top, prose, cap_prose, own) = pending.take().unwrap();
++                        // The finished child is a quote or a list; leave its placement scope.
++                        crate::markdown::image::placement_pop();
+                         let dir = prose.then(|| own.or(*last_dir)).flatten();
+                         if own.is_some() { *last_dir = own; }
+                         let drawn = finish_block_el(
+@@ -378,6 +380,11 @@ impl Renderer<'_> {
+                         if *top_level && self.on_task.is_some() && !self.tasks_read_only {
+                             self.current_block_key.replace(Rc::from(&*key));
+                         }
++                        if *top_level {
++                            crate::markdown::image::placement_begin_top(&key);
++                        } else {
++                            crate::markdown::image::placement_begin_nested(&key);
++                        }
+                         if abs_i > 0 { self.flow.set(Flow { lead: None, ..self.flow.get() }); }
+                         let map = maps_slice.get(i).unwrap_or(EMPTY);
+                         let pb = pre_slice.and_then(|ps| ps.get(i)).map(Rc::as_ref);
+@@ -441,6 +448,7 @@ impl Renderer<'_> {
+                                 let saved = self.flow.get();
+                                 let first_task = self.next_task.get();
+                                 self.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, quoted: true, ..saved });
++                                crate::markdown::image::placement_push_current();
+                                 stack.push(RenderFrame::quote(b, own, inner, inner_maps, saved, first_task));
+                                 stack.push(RenderFrame::blocks(inner, pb.map(memo::PreBlock::inner), inner_maps, false, false, child_open_tail, am, col().w_full()));
+                                 descended = true;
+@@ -450,6 +458,7 @@ impl Renderer<'_> {
+                                 *pending = Some((key, top, prose, cap_prose, own));
+                                 let item_maps = match map { BlockMap::List(m) => m.as_slice(), _ => &[][..] };
+                                 let saved = self.flow.get();
++                                crate::markdown::image::placement_push_current();
+                                 stack.push(RenderFrame::list(self.s, own, *start, items, pb.map(memo::PreBlock::items), item_maps, saved, child_open_tail, am));
+                                 descended = true;
+                                 break;
+@@ -532,6 +541,7 @@ impl Renderer<'_> {
+                     let real_n = list_real_count(n, item_maps);
+                     let set_size = (!(self.streaming && *open_tail)).then_some(real_n);
+                     if let Some(item_body) = ret.take() {
++                        crate::markdown::image::placement_pop();
+                         let (k, gap_mt, task, is_deep_tail) = pending_item.take().unwrap();
+                         let item_dir = (*pre_items)
+                             .and_then(|ps| ps.get(k))
+@@ -563,6 +573,7 @@ impl Renderer<'_> {
+                         let task = if is_deep_tail { None } else { self.task_at(task_idx).flatten() };
+                         self.flow.set(self.list_item_flow(sf, ind, st, k, task, is_deep_tail));
+                         if is_deep_tail {
++                            crate::markdown::image::placement_push_item(&format!("i{k}"));
+                             *pending_item = Some((k, gap_mt, None, true));
+                             stack.push(RenderFrame::blocks(item, ipre.map(|p| &*p.inner), imap, false, true, item_open_tail, false, col().w_full()));
+                         } else {
+@@ -602,6 +613,7 @@ impl Renderer<'_> {
+                                     continue;
+                                 }
+                             }
++                            crate::markdown::image::placement_push_item(&format!("i{k}"));
+                             *pending_item = Some((k, gap_mt, task, false));
+                             stack.push(RenderFrame::blocks(item, ipre.map(|p| &*p.inner), imap, false, true, item_open_tail, am, col().w_full()));
+                         }
+diff --git a/crates/rune-kit-core/src/markdown/render/blocks/window.rs b/crates/rune-kit-core/src/markdown/render/blocks/window.rs
+index 018106a..223f888 100644
+--- a/crates/rune-kit-core/src/markdown/render/blocks/window.rs
++++ b/crates/rune-kit-core/src/markdown/render/blocks/window.rs
+@@ -695,6 +695,7 @@ impl WindowedBlocks {
+         let dirs = bidi::Dirs::default();
+         memo::with_renderer(&r, || {
+             let (b, pb) = (block, blk.pre.as_deref());
++            crate::markdown::image::placement_begin_top(&blk.key);
+             let prose = !matches!(b, Block::Code(_) | Block::Diff(_) | Block::Mermaid(_) | Block::Image { .. } | Block::Rule);
+             let cap_prose = is_prose_block(b) || (r.s.prose_center && !matches!(b, Block::Table(_)));
+             let dir = prose.then(|| blk.inherited_dir.or(r.tentative)).flatten();
+@@ -729,22 +730,28 @@ impl WindowedBlocks {
+                     let (q, saved, first_task) = (r.s.quote, r.flow.get(), r.next_task.get());
+                     let own = pb.map_or_else(|| own_block_dir(b), |p| p.dir);
+                     r.flow.set(Flow { ink: q.text.or(saved.ink), inset: saved.inset + q.width + q.pad, quoted: true, ..saved });
+-                    r.run_frames(
++                    crate::markdown::image::placement_push_current();
++                    let drawn = r.run_frames(
+                         vec![
+                             RenderFrame::quote(b, own, inner, inner_maps, saved, first_task),
+                             RenderFrame::blocks(inner, pb.map(memo::PreBlock::inner), inner_maps, false, false, child_open_tail, true, col().w_full()),
+                         ],
+                         &dirs, &mut qpc, None,
+-                    )
++                    );
++                    crate::markdown::image::placement_pop();
++                    drawn
+                 }
+                 Block::List { start, items } => {
+                     let item_maps = match map { BlockMap::List(m) => m.as_slice(), _ => &[][..] };
+                     let saved = r.flow.get();
+                     let own = pb.map_or_else(|| own_block_dir(b), |p| p.dir);
+-                    r.run_frames(
++                    crate::markdown::image::placement_push_current();
++                    let drawn = r.run_frames(
+                         vec![RenderFrame::list(r.s, own, *start, items, pb.map(memo::PreBlock::items), item_maps, saved, child_open_tail, true)],
+                         &dirs, &mut qpc, None,
+-                    )
++                    );
++                    crate::markdown::image::placement_pop();
++                    drawn
+                 }
+                 _ => {
+                     let mut el = r.leaf_block(b, pb, map, true, child_open_tail, &blk.key);
+@@ -769,6 +776,7 @@ impl WindowedBlocks {
+             let cap_prose = is_prose_block(b) || r.s.prose_center;
+             let dir = blk.inherited_dir.or(r.tentative);
+             let prose_width = r.s.prose_width.filter(|_| cap_prose);
++            crate::markdown::image::placement_begin_top(&blk.key);
+             let child_el = r.leaf_block(b, pb, map, true, false, &blk.key).trailing_on_last_line(gap, trailing_child);
+             finish_windowed_block_el(child_el, dir, prose_width, r.s.prose_center, top)
+         })
