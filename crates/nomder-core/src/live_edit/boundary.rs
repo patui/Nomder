@@ -18,6 +18,7 @@ mod cross_block_delete;
 mod code_block_delete;
 pub(super) mod object_delete;
 mod quote_join;
+mod emptied_construct;
 #[cfg(test)]
 pub(super) use object_delete::ObjectKind;
 pub use newline::{LineBreak, LineBreakKind, LineEnding};
@@ -382,3 +383,6 @@ impl Projection {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod emptied_construct_tests;

@@ -75,3 +75,5 @@ mod view_mode_tests;
 mod live_reload_tests;
 #[cfg(test)] mod literal_input_tests;
 #[cfg(test)] mod inline_exit_tests;
+
+#[cfg(test)] mod live_inline_last_char_tests;

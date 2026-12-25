@@ -88,7 +88,15 @@ impl Projection {
                 // A non-empty selection may still be a certified complete-roots
                 // or rich-run delete below; only collapsed structural refusals
                 // stay hard errors here.
-                Err(e) if lo == hi => return Err(e),
+                Err(e) if lo == hi => {
+                    return match self.delete_emptied_construct(raw, original, range, command)? {
+                        Some(mut ch) => {
+                            ch.source_before = source_before;
+                            Ok(Some(ch))
+                        }
+                        None => Err(e),
+                    };
+                }
                 Err(_) => {}
             }
         }
@@ -145,7 +153,13 @@ impl Projection {
                 Ok(Some(ch)) => Ok(Some(ch)),
                 _ => Err(e),
             },
-            Err(e) => Err(e),
+            Err(e) => match self.delete_emptied_construct(raw, original, range, command)? {
+                Some(mut ch) => {
+                    ch.source_before = source_before;
+                    Ok(Some(ch))
+                }
+                None => Err(e),
+            },
         }
     }
 
@@ -398,8 +412,8 @@ impl Projection {
             // These are already-existing bytes; no newline/indent insertion
             // or unselected trimming is authorized by this proof.
             if !left.bytes().chain(right.bytes()).all(|b|matches!(b,b' '|b'\t'|b'\r'|b'\n'))
-                || (!left.is_empty()&&!left.contains('\n'))
-                || (!right.is_empty()&&!right.contains('\n')){
+                || (!left.is_empty()&&!left.contains('\n')&&!left.bytes().all(|b|matches!(b,b' '|b'\t')))
+                || (!right.is_empty()&&!right.contains('\n')&&!right.bytes().all(|b|matches!(b,b' '|b'\t'))){
                 return Err(Refusal::Structural)
             }
         }
