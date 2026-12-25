@@ -352,3 +352,119 @@ fn candidate(source: &str, range: &Range<usize>, replacement: &str) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Largest table the toolbar grid picker offers on either axis.
+pub const TABLE_GRID_MAX: usize = 20;
+
+fn line_is_blank(line: &str) -> bool {
+    line.trim_matches([' ', '\t', '\r']).is_empty()
+}
+
+/// The caret or selection touches code, HTML, metadata, math, a table or a
+/// definition, where an inserted table would be literal text or corrupt a block.
+fn protected_inline_context(source: &str, at: &Range<usize>) -> bool {
+    Parser::new_ext(source, options()).into_offset_iter().any(|(event, span)| {
+        if !touches(&span, at) { return false }
+        match event {
+            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::Table(_)
+                | Tag::TableHead | Tag::TableRow | Tag::TableCell | Tag::FootnoteDefinition(_) | Tag::DefinitionList
+                | Tag::List(_) | Tag::Item | Tag::BlockQuote(_))
+            | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_) | Event::DisplayMath(_) | Event::InlineMath(_) => true,
+            _ => false,
+        }
+    })
+}
+
+/// Plan a \`cols\` x \`rows\` GFM table (one header row, one delimiter row and
+/// \`rows - 1\` empty body rows) at the caret or in place of the selection.
+///
+/// A caret on a blank line reuses that line like the fixed block templates. A
+/// caret or selection inside text splits the line at the selection edges and
+/// separates the table from neighbouring text with blank lines, so the table is
+/// always recognised as its own block. The caret lands inside the first header
+/// cell. Protected contexts (code, HTML, math, existing tables) are refused.
+pub fn table_grid(source: &str, selection: [usize; 2], cols: usize, rows: usize) -> Result<Patch, Error> {
+    if cols == 0 || rows == 0 || cols > TABLE_GRID_MAX || rows > TABLE_GRID_MAX {
+        return Err(Error::Context);
+    }
+    let at = selected(source, selection)?;
+    let header = format!("|{}", "  |".repeat(cols));
+    let delimiter = format!("|{}", "---|".repeat(cols));
+    let caret_in_header = 2;
+    if at.is_empty() && let Ok((range, eol, leading)) = blank_block_slot(source, selection) {
+        let mut lines = vec![header.clone(), delimiter.clone()];
+        lines.extend(std::iter::repeat_n(header.clone(), rows - 1));
+        let body = lines.join(eol);
+        let replacement = format!("{leading}{body}{eol}");
+        let start = range.start + leading.len();
+        let probe = candidate(source, &range, &replacement);
+        if !table_confirmed(&probe, start, start + body.len()) {
+            return Err(Error::Context);
+        }
+        let caret = start + caret_in_header;
+        return Ok(Patch { range, replacement, selection: [caret; 2] });
+    }
+    if protected_inline_context(source, &at) {
+        return Err(Error::Context);
+    }
+    let first_line = line_start(source, at.start);
+    let last_line = line_end(source, at.end);
+    // Whitespace-only edges of the selection are absorbed into block boundaries.
+    let range = if source[first_line..at.start].trim().is_empty() { first_line } else { at.start }
+        ..if source[at.end..last_line].trim().is_empty() { last_line } else { at.end };
+    let before = &source[..range.start];
+    let tail = &source[range.end..];
+    let eol = if tail.starts_with("\r\n") || before.ends_with("\r\n") || (tail.is_empty() && source.contains("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let starts_line = range.start == line_start(source, range.start);
+    let ends_line = range.end == line_end(source, range.end);
+    let previous = before.strip_suffix('\n').map(|s| s.rsplit('\n').next().unwrap_or(""));
+    let leading = if !starts_line {
+        format!("{eol}{eol}")
+    } else if previous.is_some_and(|p| !line_is_blank(p)) {
+        eol.to_owned()
+    } else {
+        String::new()
+    };
+    let rest = tail.strip_prefix("\r\n").or_else(|| tail.strip_prefix('\n'));
+    let trailing = if !ends_line {
+        format!("{eol}{eol}")
+    } else if rest.is_none() {
+        eol.to_owned()
+    } else if rest.is_some_and(|r| !line_is_blank(r.split('\n').next().unwrap_or(""))) {
+        eol.to_owned()
+    } else {
+        String::new()
+    };
+    let mut lines = vec![header.clone(), delimiter];
+    lines.extend(std::iter::repeat_n(header, rows - 1));
+    let body = lines.join(eol);
+    let replacement = format!("{leading}{body}{trailing}");
+    let start = range.start + leading.len();
+    let probe = candidate(source, &range, &replacement);
+    if !table_confirmed(&probe, start, start + body.len()) {
+        return Err(Error::Context);
+    }
+    let caret = start + caret_in_header;
+    Ok(Patch { range, replacement, selection: [caret; 2] })
+}
+
+fn table_confirmed(probe: &str, start: usize, body_end: usize) -> bool {
+    let mut depth = 0usize;
+    for (event, span) in Parser::new_ext(probe, options()).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if matches!(tag, Tag::Table(_)) && depth == 0 && span.start == start && span.end >= body_end {
+                    return true;
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}

@@ -71,6 +71,7 @@ impl State {
                 ("tabs", crate::app_log::Value::Count(self.docs.len() as u64))]);
             self.dismiss_source_insert();
             self.dismiss_slash();
+            self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
             #[cfg(feature = "table-structure-edit")]
             self.dismiss_table_edit();
             if let Some(d) = self.active_doc_mut()

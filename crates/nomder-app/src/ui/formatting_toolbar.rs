@@ -1,6 +1,7 @@
 //! A native document toolbar. It never owns a document buffer, caret or undo stack.
 mod icons;
 mod insert;
+mod table_grid;
 #[cfg(feature = "table-structure-edit")]
 mod table;
 use super::Palette;
@@ -28,6 +29,10 @@ pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> 
     } else if ev.is_command('y') && !ev.mods.alt && !cfg!(target_os = "macos") {
         crate::op_log::operation(crate::app_log::Level::Info, "redo",
             &[("trigger", crate::app_log::Value::Code("shortcut")), ("mode", crate::app_log::Value::Code("source"))]);
+    }
+    if ev.key == Key::Escape && s.table_grid_picker().is_some() {
+        s.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::Escape);
+        return true;
     }
     if !s.can_format_source() || s.active_id() != Some(id) { return false; }
     if ev.key == Key::Function(6) && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl && !ev.mods.cmd {
@@ -107,7 +112,14 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
             if templates_layout{
                 for (i,spec) in TEMPLATES.into_iter().enumerate(){
                     if i==2{body=body.child(separator(p));}
-                    body=body.child(direct(spec));
+                    if spec.key=="table"{
+                        // The Table button opens the interactive grid picker (#127).
+                        let cell=spec.cell_inline_action().and_then(|a|s.live_cell_format_target(a));
+                        if cell.is_some(){body=body.child(direct(spec));}
+                        else{body=body.child(table_grid::trigger(k,spec,enabled,id,s,overlays));}
+                    }else{
+                        body=body.child(direct(spec));
+                    }
                 }
             }
             body=body.child(separator(p));
@@ -151,6 +163,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
             #[cfg(feature = "table-structure-edit")]
             s.dismiss_table_edit();
             s.formatting.hidden = !s.formatting.hidden;
+            s.dismiss_table_grid(table_grid_reason());
             s.formatting.menu = None;
             tx.focus("format-visibility", false);
         }),
@@ -220,4 +233,8 @@ pub(super) fn detached_live_image_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
         &&s.active_doc().is_some_and(|d|!d.editable()||!d.mode.editor()){
         insert::dialog(s,k,overlays);
     }
+}
+
+fn table_grid_reason() -> crate::workspace::formatting::table_grid::DismissReason {
+    crate::workspace::formatting::table_grid::DismissReason::ModeChange
 }

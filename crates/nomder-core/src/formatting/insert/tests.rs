@@ -153,3 +153,77 @@ fn verified_block_templates_keep_neighbors_and_select_editable_placeholder(){
         assert!(template("",[0,0],kind).is_ok(),"{kind:?}");
     }
 }
+
+#[test]
+fn table_grid_builds_header_delimiter_and_body_rows() {
+    let patch = table_grid("", [0, 0], 6, 4).unwrap();
+    let after = apply("", patch.clone());
+    assert_eq!(after, "|  |  |  |  |  |  |\n|---|---|---|---|---|---|\n|  |  |  |  |  |  |\n|  |  |  |  |  |  |\n|  |  |  |  |  |  |\n");
+    assert_eq!(patch.selection, [2, 2]);
+    // One row is a valid GFM table: header plus delimiter only.
+    let one = apply("", table_grid("", [0, 0], 2, 1).unwrap());
+    assert_eq!(one, "|  |  |\n|---|---|\n");
+    let two = apply("", table_grid("", [0, 0], 2, 2).unwrap());
+    assert_eq!(two, "|  |  |\n|---|---|\n|  |  |\n");
+    for (cols, rows) in [(0, 2), (2, 0), (21, 2), (2, 21)] {
+        assert_eq!(table_grid("", [0, 0], cols, rows), Err(Error::Context));
+    }
+    assert!(table_grid("", [0, 0], 20, 20).is_ok());
+}
+
+#[test]
+fn table_grid_on_blank_line_keeps_neighbors_and_crlf() {
+    let source = "First\r\n\r\nLast\r\n";
+    let patch = table_grid(source, [7, 7], 3, 2).unwrap();
+    let selection = patch.selection;
+    let after = apply(source, patch);
+    assert_eq!(after, "First\r\n\r\n|  |  |  |\r\n|---|---|---|\r\n|  |  |  |\r\n\r\nLast\r\n");
+    assert_eq!(&after[selection[0]..selection[0] + 1], " ");
+    assert_eq!(&after[selection[0] - 2..selection[0]], "| ");
+}
+
+#[test]
+fn table_grid_mid_line_splits_with_blank_lines_around_the_table() {
+    let source = "Hello world\n";
+    let at = "Hello".len();
+    let patch = table_grid(source, [at, at], 2, 2).unwrap();
+    let selection = patch.selection;
+    let after = apply(source, patch);
+    assert_eq!(after, "Hello\n\n|  |  |\n|---|---|\n|  |  |\n\n world\n");
+    assert_eq!(&after[selection[0] - 2..selection[0] + 1], "|  ");
+}
+
+#[test]
+fn table_grid_at_line_edges_separates_adjacent_text() {
+    // Start of a paragraph line: blank line before, blank line after.
+    let source = "Intro\nBody text\nOutro\n";
+    let at = "Intro\n".len();
+    let after = apply(source, table_grid(source, [at, at], 1, 3).unwrap());
+    assert_eq!(after, "Intro\n\n|  |\n|---|\n|  |\n|  |\n\nBody text\nOutro\n");
+    // End of a line.
+    let at = "Intro".len();
+    let after = apply(source, table_grid(source, [at, at], 2, 2).unwrap());
+    assert_eq!(after, "Intro\n\n|  |  |\n|---|---|\n|  |  |\n\nBody text\nOutro\n");
+    // End of document without trailing newline.
+    let source = "Tail";
+    let after = apply(source, table_grid(source, [4, 4], 2, 2).unwrap());
+    assert_eq!(after, "Tail\n\n|  |  |\n|---|---|\n|  |  |\n");
+    // Between blank lines nothing extra is added.
+    let source = "A\n\n\n\nB\n";
+    let after = apply(source, table_grid(source, [3, 3], 2, 2).unwrap());
+    assert_eq!(after, "A\n\n|  |  |\n|---|---|\n|  |  |\n\n\nB\n");
+}
+
+#[test]
+fn table_grid_replaces_a_selection_and_refuses_protected_contexts() {
+    let source = "Keep remove me\n";
+    let after = apply(source, table_grid(source, [5, 14], 2, 2).unwrap());
+    assert_eq!(after, "Keep \n\n|  |  |\n|---|---|\n|  |  |\n");
+    assert_eq!(table_grid("\u{60}\u{60}\u{60}\ncode\n\u{60}\u{60}\u{60}\n", [6, 6], 2, 2), Err(Error::Context));
+    let table = "| a | b |\n| --- | --- |\n| c | d |\n";
+    assert_eq!(table_grid(table, [3, 3], 2, 2), Err(Error::Context));
+    assert_eq!(table_grid("Use \u{60}x\u{60} here", [6, 6], 2, 2), Err(Error::Context));
+    // Lists and quotes are refused rather than split.
+    assert_eq!(table_grid("- item\n", [3, 3], 2, 2), Err(Error::Context));
+    assert_eq!(table_grid("> quoted\n", [4, 4], 2, 2), Err(Error::Context));
+}

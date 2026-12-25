@@ -157,7 +157,6 @@ fn template_buttons_insert_native_undoable_source_without_saving() {
         ("format-code-block","code","```text"),
         ("format-math","x^2","$$"),
         ("format-mermaid","Start","flowchart TD"),
-        ("format-table","Column 1","| --- | --- |"),
     ] {
         rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_caret(6));
         assert!(rt.find(key).is_some(),"missing {key}");
@@ -169,4 +168,37 @@ fn template_buttons_insert_native_undoable_source_without_saving() {
         rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().undo());
         assert_eq!(rt.state.active_doc().unwrap().editor().text,"First\n\nLast\n");
     }
+}
+
+#[test]
+fn table_button_opens_grid_picker_and_inserts_one_undoable_table() {
+    let fixture=Fixture::new();
+    let path=fixture.file("table-grid.md","First\n\nLast\n");
+    let mut rt=crate::app::build().with_state(State::default())
+        .headless_runtime((1440.,900.),rune::Env::new(false,1.0));
+    rt.update(|s,_|s.open(&[path.clone()]));rt.frame(0.);
+    rt.click("mode-split");settle(&mut rt);
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().set_caret(6));
+    assert!(rt.find("format-table").is_some(),"missing format-table");
+    rt.click("format-table");settle(&mut rt);
+    assert!(rt.state.table_grid_picker().is_some(),"Table button opens the grid picker");
+    assert!(rt.find("table-grid-cell-10-10").is_some(),"default 10 x 10 grid");
+    assert!(rt.find("table-grid-cell-11-1").is_none());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"First\n\nLast\n","opening does not edit");
+    // Toggle closes without editing.
+    rt.click("format-table");settle(&mut rt);
+    assert!(rt.state.table_grid_picker().is_none());
+    rt.click("format-table");settle(&mut rt);
+    let serial=rt.state.table_grid_picker().unwrap().serial;
+    rt.update(|s,tx|s.hover_table_grid(serial,Some((6,4))));settle(&mut rt);
+    rt.click("table-grid-cell-6-4");settle(&mut rt);
+    assert!(rt.state.table_grid_picker().is_none(),"confirm closes the picker");
+    let editor=rt.state.active_doc().unwrap().editor();
+    assert_eq!(editor.text,"First\n\n|  |  |  |  |  |  |\n|---|---|---|---|---|---|\n|  |  |  |  |  |  |\n|  |  |  |  |  |  |\n|  |  |  |  |  |  |\n\nLast\n");
+    assert_eq!(&editor.text[editor.focus-2..editor.focus],"| ","caret inside the first header cell");
+    assert_eq!(std::fs::read(&path).unwrap(),b"First\n\nLast\n");
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().undo());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text,"First\n\nLast\n");
+    rt.update(|s,_|s.active_doc_mut().unwrap().editor_mut().redo());
+    assert!(rt.state.active_doc().unwrap().editor().text.contains("|---|---|---|---|---|---|"));
 }

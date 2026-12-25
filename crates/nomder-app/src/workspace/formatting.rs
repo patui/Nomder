@@ -5,6 +5,7 @@ use nomder_core::formatting::{Action, Patch, Rejection, plan, plan_caret};
 pub(crate) mod insert;
 pub(crate) mod slash;
 pub(crate) mod editor_commands;
+pub(crate) mod table_grid;
 use rune::{Tx, edit::ImeText};
 
 #[derive(Default)]
@@ -13,6 +14,7 @@ pub(crate) struct Formatting {
     pub(crate) menu: Option<Target>,
     pub(crate) heading_menu: bool,
     pub(crate) insert: insert::Insertion,
+    pub(crate) table_grid: table_grid::TableGridState,
     pub(crate) body_draft: crate::workspace::live_edit::BodyDraftState,
     slash: slash::Slash,
     pub(crate) notice: Option<(u64, &'static str)>,

@@ -429,7 +429,7 @@ impl State {
         });
     }
 
-    fn insert_notice(&mut self, id: u64, error: Error, tx: &mut Tx) {
+    pub(super) fn insert_notice(&mut self, id: u64, error: Error, tx: &mut Tx) {
         self.formatting.notice = Some((id, message(error)));
         tx.focus("input", false);
     }

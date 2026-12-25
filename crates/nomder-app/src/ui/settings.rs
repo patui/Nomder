@@ -44,6 +44,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     s.font_picker.dismiss();
     s.dismiss_source_insert();
     s.dismiss_slash();
+    s.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
     #[cfg(feature = "table-structure-edit")]
     s.dismiss_table_edit();
     s.menu = false;
