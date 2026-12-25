@@ -3,6 +3,31 @@
 use super::preview;
 use crate::workspace::{BlockId, Document, Mode, State};
 use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
+
+/// The one document scrollbar shared by the Editor, Preview, Continuous and Live
+/// Edit viewports: native, inside, always visible, 8 px. `hover_width` matches
+/// `width`, so hovering or dragging the thumb never changes its width (Rune's
+/// `native` default `hover_width` is 4 px). Equal widths also keep Rune's
+/// certified `PoseOnly` GPU scroll-chrome fast path.
+pub(super) fn document_scrollbar(dark: bool) -> rune_kit::ScrollBarStyle {
+    rune_kit::ScrollBarStyle::native(
+        if dark {
+            super::theme::rgb(95, 98, 105)
+        } else {
+            super::theme::rgb(211, 211, 211)
+        },
+        if dark {
+            super::theme::rgb(125, 128, 135)
+        } else {
+            super::theme::rgb(173, 175, 179)
+        },
+    )
+    .inside()
+    .always_visible()
+    .width(8.)
+    .hover_width(8.)
+}
+
 pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
     el.on_scroll_offset_state(move |s: &mut State, pos, tx| {
         let dismissed = matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum)
