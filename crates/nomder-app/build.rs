@@ -156,31 +156,63 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Watches a git metadata file only when it exists, so builds without `.git`
-/// (or with a worktree `.git` file) never rerun the build script endlessly.
-fn watch_if_file(path: &str) {
-    let path = std::path::Path::new(path);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::path::Path::new("../..").join(path)
-    };
-    watch_if_exists(path.to_str().unwrap_or_default(), false);
+/// Workspace root; Cargo runs build scripts with the package directory as cwd.
+fn workspace_root() -> PathBuf {
+    PathBuf::from("../..")
 }
 
-/// Emits a rerun directive for an existing file, or for an existing directory when `dir` is set.
-fn watch_if_exists(path: &str, dir: bool) {
-    let path = std::path::Path::new(path);
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::path::Path::new("../..").join(path)
-    };
-    if !path.as_os_str().is_empty()
-        && (path.is_file() || (dir && path.is_dir()))
-        && let Some(path) = path.to_str()
-    {
+/// Resolves a path reported by git (`rev-parse --git-path`) or `git ls-files`.
+///
+/// Relative paths are relative to the workspace root because git runs with
+/// `-C ../..`; linked worktrees report absolute git metadata paths instead.
+/// Resolved exactly once, so a relative `.git/HEAD` is never joined twice.
+fn resolve_git_reported_path(path: &str) -> PathBuf {
+    build_support::resolve_git_reported_path(&workspace_root(), path)
+}
+
+fn emit_rerun_if_changed(path: &std::path::Path) {
+    if let Some(path) = path.to_str().filter(|p| !p.is_empty()) {
         println!("cargo:rerun-if-changed={path}");
+    }
+}
+
+/// Watches a git metadata file only when it exists, so builds without `.git`
+/// (source archives) never rerun the build script on every invocation.
+fn watch_git_file(path: &str) {
+    let path = resolve_git_reported_path(path);
+    if path.is_file() {
+        emit_rerun_if_changed(&path);
+    }
+}
+
+/// Watches an existing directory (for example `refs/tags`).
+fn watch_git_dir(path: &str) {
+    let path = resolve_git_reported_path(path);
+    if path.is_dir() {
+        emit_rerun_if_changed(&path);
+    }
+}
+
+/// Watches the branch (or other ref) that `HEAD` symbolically points at.
+///
+/// A new commit on the current branch rewrites that ref, not `HEAD` itself.
+/// When the ref is packed (no loose file), watch the nearest existing parent
+/// directory instead: creating the loose ref then changes that directory.
+fn watch_selected_ref() {
+    let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) else {
+        return; // Detached HEAD: the commit id lives in HEAD itself.
+    };
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return;
+    }
+    let Some(path) = git(&["rev-parse", "--git-path", reference]) else {
+        return;
+    };
+    let path = resolve_git_reported_path(&path);
+    let target = build_support::ref_watch_target(&path, &|p| p.is_file(), &|p| p.is_dir());
+    if let Some(target) = target {
+        emit_rerun_if_changed(&target);
     }
 }
 
@@ -202,16 +234,18 @@ fn emit_build_version() -> String {
         // Tag refs live in the common git dir; watch them so adding or removing a
         // release tag on an otherwise unchanged checkout recomputes the version.
         if let Some(path) = git(&["rev-parse", "--git-path", "refs/tags"]) {
-            watch_if_exists(path.trim(), true);
+            watch_git_dir(path.trim());
         }
         for spec in ["HEAD", "index", "packed-refs"] {
             if let Some(path) = git(&["rev-parse", "--git-path", spec]) {
-                watch_if_file(path.trim());
+                watch_git_file(path.trim());
             }
         }
+        // The checked-out branch ref moves on commits, resets and ref updates.
+        watch_selected_ref();
         if let Some(files) = git(&["ls-files", "-z"]) {
             for file in files.split('\0').filter(|f| !f.is_empty()) {
-                watch_if_file(file);
+                watch_git_file(file);
             }
         }
         (dirty, release_tag)
