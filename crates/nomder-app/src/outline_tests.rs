@@ -1221,3 +1221,143 @@ fn outline_jumps_top_align_painted_lower_level_headings_in_a_windowed_preview() 
         assert_painted_near_top(&rt, id, index, "windowed mixed levels");
     }
 }
+
+fn outline_rect(rt: &rune::Runtime<crate::workspace::State>, key: &str) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .rect
+}
+
+fn first_task_rect(rt: &rune::Runtime<crate::workspace::State>) -> [f32; 4] {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.role == "checkbox" && !e.exiting)
+        .expect("first task checkbox")
+        .rect
+}
+
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+fn click_rect(rt: &mut rune::Runtime<crate::workspace::State>, r: [f32; 4]) {
+    let (x, y) = (r[0] + r[2] / 2., r[1] + r[3] / 2.);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+/// #185: Pa sky approved moving the Outline to the right. The collapsed toggle
+/// must not cover the first task checkbox or leading content, and must stay
+/// clear of the right-edge scrollbar; the expanded panel opens on the right.
+#[test]
+fn outline_sits_on_the_right_and_leaves_the_first_task_checkbox_clickable() {
+    let f = Fixture::new();
+    let source = "- [ ] First task
+
+## Outline heading
+
+Text body.
+";
+    for (width, dark) in [(1080., false), (957., true), (580., false)] {
+        for mode in ["mode-preview", "mode-split", "mode-live", "mode-editor"] {
+            let path = f.file(&format!("tasks-{mode}-{width}.md"), source);
+            let mut rt = crate::app::build()
+                .with_state(crate::workspace::State::default())
+                .headless_runtime((width, 720.), rune::Env::new(false, 1.0));
+            rt.update(|s, _| {
+                s.open(std::slice::from_ref(&path));
+                s.dark = dark;
+            });
+            rt.frame(0.);
+            rt.click(mode);
+            settle(&mut rt);
+            let id = rt.state.active_id().unwrap();
+            let label = format!("{mode} width={width} dark={dark}");
+            assert!(!rt.state.outline, "{label}: outline starts collapsed");
+
+            let toggle = outline_rect(&rt, "outline-direct");
+            let host = outline_rect(&rt, "document-with-outline");
+            let host_right = host[0] + host[2];
+            assert!(
+                toggle[0] + toggle[2] / 2. > host[0] + host[2] / 2.,
+                "{label}: collapsed Outline toggle is not on the right: {toggle:?} host {host:?}"
+            );
+            assert!(
+                toggle[0] + toggle[2] <= host_right - 8. + 0.5,
+                "{label}: collapsed Outline toggle crowds the right scrollbar: {toggle:?}"
+            );
+            if rt.state.active_doc().unwrap().mode != Mode::Preview {
+                let visibility = outline_rect(&rt, "format-visibility");
+                assert!(
+                    toggle[0] + toggle[2] <= visibility[0] + 0.5,
+                    "{label}: toolbar Outline toggle should sit just left of the visibility control"
+                );
+            }
+
+            let task_mode = rt.state.active_doc().unwrap().mode;
+            if task_mode != Mode::Editor {
+                let task = first_task_rect(&rt);
+                assert!(
+                    !overlaps(toggle, task),
+                    "{label}: collapsed Outline toggle {toggle:?} overlaps first task {task:?}"
+                );
+                if task_mode != Mode::Live {
+                    click_rect(&mut rt, task);
+                    assert_eq!(
+                        rt.state.active_doc().unwrap().editor().text,
+                        source.replacen("- [ ]", "- [x]", 1),
+                        "{label}: clicking the first task checkbox must toggle it"
+                    );
+                    assert!(!rt.state.outline, "{label}: checkbox click must not open Outline");
+                    if task_mode == Mode::Preview {
+                        chord_undo(&mut rt);
+                        assert_eq!(rt.state.active_doc().unwrap().editor().text, source, "{label}: undo");
+                    } else {
+                        click_rect(&mut rt, task);
+                        assert_eq!(rt.state.active_doc().unwrap().editor().text, source, "{label}: second click restores");
+                    }
+                }
+            }
+
+            rt.click("outline-direct");
+            settle(&mut rt);
+            assert!(rt.state.outline, "{label}: Outline opens");
+            let panel = outline_rect(&rt, &format!("outline-panel-{id}"));
+            let reading_key = if rt.state.active_doc().unwrap().mode == Mode::Live {
+                rt.elements()
+                    .into_iter()
+                    .filter_map(|e| e.key)
+                    .find(|k| k.starts_with("live-rows-scroll-"))
+                    .expect("live viewport")
+            } else {
+                format!("scroll-{id}")
+            };
+            let reading = outline_rect(&rt, &reading_key);
+            assert!(
+                panel[0] >= reading[0] + reading[2] - 1.,
+                "{label}: expanded Outline panel {panel:?} is not right of the document {reading:?}"
+            );
+            assert!(
+                panel[0] + panel[2] <= host_right + 1.,
+                "{label}: expanded Outline panel exceeds the document area"
+            );
+            if task_mode != Mode::Editor && task_mode != Mode::Live {
+                let task = first_task_rect(&rt);
+                click_rect(&mut rt, task);
+                assert_eq!(
+                    rt.state.active_doc().unwrap().editor().text,
+                    source.replacen("- [ ]", "- [x]", 1),
+                    "{label}: first task checkbox stays clickable with Outline open"
+                );
+            }
+        }
+    }
+}
+
+fn chord_undo(rt: &mut rune::Runtime<crate::workspace::State>) {
+    rt.key(KeyEvent { key: Key::Command('z'), mods: Mods::CMD });
+    settle(rt);
+}

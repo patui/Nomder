@@ -200,7 +200,7 @@ static OUTLINE_ICON: Icon = Icon {
 };
 static COLLAPSE_ICON: Icon = Icon {
     name: "nomder-document-outline-collapse", view: 24.,
-    body: r#"<path d="M6 12h13M10 8l-4 4 4 4M3 5v14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M18 12H5M14 8l4 4-4 4M21 5v14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 pub(super) fn width(document_width: f32) -> f32 {
     if document_width.is_finite() { (document_width * 0.24).clamp(100., 218.) } else { 218. }
