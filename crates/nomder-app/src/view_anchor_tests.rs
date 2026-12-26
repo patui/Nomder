@@ -495,3 +495,115 @@ fn repeated_four_mode_cycles_do_not_drift_the_source_anchor() {
         assert_eq!(rt.state.active_doc().unwrap().editor().text, content);
     }
 }
+
+// ---------- #12 reopen: active Find match stays visible across Split/Preview ----------
+
+fn find_md() -> String {
+    (0..96)
+        .map(|i| {
+            let body = if i == 39 {
+                "ALPHAmark NEEDLE".to_owned()
+            } else if i == 83 {
+                "BETAmark NEEDLE".to_owned()
+            } else {
+                format!("Plain normal text {i}")
+            };
+            format!("## Part {i:03}\n\n{body}\n\nMore words in an ordinary paragraph for chapter {i:03}.\n\n")
+        })
+        .collect()
+}
+
+fn sized_runtime(paths: &[std::path::PathBuf], size: (f32, f32)) -> rune::Runtime<crate::workspace::State> {
+    let mut rt = crate::app::build()
+        .with_state(crate::workspace::State::default())
+        .headless_runtime(size, rune::Env::new(false, 1.0));
+    rt.update(|s, _| s.open(paths));
+    rt.frame(0.0);
+    rt
+}
+
+fn press_f3(rt: &mut rune::Runtime<crate::workspace::State>) {
+    rt.key(KeyEvent { key: Key::Function(3), mods: Mods::NONE });
+    settle_more(rt);
+}
+
+fn rect_of(rt: &rune::Runtime<crate::workspace::State>, key: &str) -> Option<[f32; 4]> {
+    rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect)
+}
+
+/// `Some((visible, mark rect, viewport rect))` when the mark is mounted.
+fn mark_state(rt: &rune::Runtime<crate::workspace::State>, mark: &str) -> Option<(bool, [f32; 4], [f32; 4])> {
+    let id = rt.state.active_doc().unwrap().id;
+    let vp = rect_of(rt, &format!("scroll-{id}"))?;
+    let m = rect_of(rt, mark)?;
+    let visible = m[1] >= vp[1] - 0.5 && m[1] + m[3] <= vp[1] + vp[3] + 0.5;
+    Some((visible, m, vp))
+}
+
+#[test]
+fn find_active_match_stays_visible_across_preview_split_switches() {
+    let f = Fixture::new();
+    let source = find_md();
+    for (size, replace_row) in [((1160., 800.), false), ((957., 522.), false), ((1160., 800.), true)] {
+        let mut rt = sized_runtime(&[f.file(&format!("find-{}.md", size.1), &source)], size);
+        settle_more(&mut rt);
+        rt.click("mode-preview");
+        settle_more(&mut rt);
+        let chord = if replace_row { 'h' } else { 'f' };
+        rt.key(KeyEvent { key: Key::Command(chord), mods: Mods { cmd: true, ctrl: true, ..Mods::NONE } });
+        settle(&mut rt);
+        key_text(&mut rt, "NEEDLE");
+        press_f3(&mut rt);
+        press_f3(&mut rt);
+        assert_eq!(rt.state.search_index, Some(1));
+        let id = rt.state.active_doc().unwrap().id;
+        assert!(mark_state(&rt, "md-mark-1").is_some_and(|m| m.0), "BETAmark visible in Preview before switching");
+        let sequence: &[&str] = if replace_row {
+            &["mode-preview", "mode-split", "mode-preview", "mode-split"]
+        } else {
+            &["mode-split", "mode-preview", "mode-split", "mode-preview"]
+        };
+        for &mode in sequence {
+            rt.click(mode);
+            settle_more(&mut rt);
+            assert!(mark_state(&rt, "md-mark-1").is_some_and(|m| m.0), "active BETAmark match must stay visible after {mode} ({size:?}, replace row {replace_row})");
+            assert_eq!(rt.state.search_index, Some(1), "active match index survives {mode}");
+        }
+    }
+}
+
+fn key_text(rt: &mut rune::Runtime<crate::workspace::State>, text: &str) {
+    rt.key(KeyEvent::from(Key::Text(text.into())));
+    settle(rt);
+}
+
+#[test]
+fn find_match_visible_in_middle_does_not_scroll_on_mode_switch() {
+    let f = Fixture::new();
+    let source = find_md();
+    let mut rt = sized_runtime(&[f.file("find-mid.md", &source)], (1160., 800.));
+    settle_more(&mut rt);
+    rt.click("mode-preview");
+    settle_more(&mut rt);
+    rt.key(KeyEvent { key: Key::Command('f'), mods: Mods { cmd: true, ctrl: true, ..Mods::NONE } });
+    settle(&mut rt);
+    key_text(&mut rt, "NEEDLE");
+    press_f3(&mut rt);
+    assert_eq!(rt.state.search_index, Some(0));
+    let id = rt.state.active_doc().unwrap().id;
+    // Put ALPHAmark in the middle of the viewport by wheeling a little.
+    let (x, y) = rt.find(&format!("scroll-{id}")).unwrap();
+    for _ in 0..3 {
+        rt.wheel(x, y, -60.);
+        settle(&mut rt);
+    }
+    let mut offsets = Vec::new();
+    for mode in ["mode-split", "mode-preview", "mode-split", "mode-preview"] {
+        rt.click(mode);
+        settle_more(&mut rt);
+        assert!(mark_state(&rt, "md-mark-0").is_some_and(|m| m.0), "middle match visible after {mode}");
+        offsets.push((rt.state.active_doc().unwrap().mode, rt.scroll_offset_f64(&format!("scroll-{id}")).unwrap().1));
+    }
+    assert!((offsets[0].1 - offsets[2].1).abs() < 1.0, "no drift across repeated Split switches: {offsets:?}");
+    assert!((offsets[1].1 - offsets[3].1).abs() < 1.0, "no drift across repeated Preview switches: {offsets:?}");
+}

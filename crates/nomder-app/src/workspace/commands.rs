@@ -355,13 +355,25 @@ impl State {
         }
         if mode==Mode::Live && !d.supports_live() {self.status="Live Edit currently supports documents up to 256 KiB.".into();return}
         let from = d.mode;
+        let id = d.id;
         d.sync_mode(mode);
         if from != mode {
             crate::op_log::operation(crate::app_log::Level::Info, "mode_switch", &[
                 ("from", crate::app_log::Value::Code(crate::op_log::mode_name(from))),
                 ("to", crate::app_log::Value::Code(crate::op_log::mode_name(mode)))]);
         }
-        self.search_index = None;
+        // Keep the active Find match across Preview/Split switches while Find is
+        // open, and re-check that it is still visible in the new geometry (#12).
+        let keep_find = self.find_open
+            && matches!(from, Mode::Preview | Mode::Split)
+            && matches!(mode, Mode::Preview | Mode::Split);
+        self.preview_search.reveal_epoch.set(self.preview_search.reveal_epoch.get().wrapping_add(1));
+        if keep_find {
+            self.preview_search.reveal_after_mode.set(self.search_index.map(|index| (id, index)));
+        } else {
+            self.search_index = None;
+            self.preview_search.reveal_after_mode.set(None);
+        }
         if mode.editor() {
             let key=self.active_doc().and_then(|d|d.live.as_ref()).map(|l|l.focus_key()).unwrap_or_else(||"input".into());
             tx.focus(key,false);

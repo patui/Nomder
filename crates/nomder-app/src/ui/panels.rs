@@ -250,6 +250,109 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     tx.live_only();
 }
 
+/// After a Preview/Split switch, keep the active Find match visible (#12).
+///
+/// The unified view anchor restores the previous viewport-top position, but the
+/// preview pane changes width (wrapping) and height (the Replace row), so a match
+/// that sat near the bottom can end up outside the new viewport. Once the anchor
+/// restore has settled, measure the active match and reveal it only when it is not
+/// fully visible; an already visible match never causes a scroll.
+pub(crate) fn reveal_find_match_after_mode_switch(s: &mut State, id: u64, tx: &mut Tx) {
+    let Some((doc, index)) = s.preview_search.reveal_after_mode.get() else { return };
+    if doc != id || !s.find_open {
+        s.preview_search.reveal_after_mode.set(None);
+        return;
+    }
+    let Some(d) = s.active_doc().filter(|d| d.id == id) else {
+        s.preview_search.reveal_after_mode.set(None);
+        return;
+    };
+    if !matches!(d.mode, Mode::Preview | Mode::Split) || d.large.is_some() {
+        s.preview_search.reveal_after_mode.set(None);
+        return;
+    }
+    if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_preview) {
+        // Let the mode-switch anchor restore finish first.
+        return;
+    }
+    if s.preview_search.reveal_measuring.get() {
+        return;
+    }
+    if s.search_index != Some(index) {
+        s.preview_search.reveal_after_mode.set(None);
+        return;
+    }
+    let hits = s.preview_search.hits(d, &s.query.text, s.find_options());
+    if index >= hits.len() {
+        s.preview_search.reveal_after_mode.set(None);
+        return;
+    }
+    s.preview_search.reveal_measuring.set(true);
+    let epoch = s.preview_search.reveal_epoch.get();
+    let scope = format!("scroll-{id}");
+    let mark = Markdown::highlight_key(index);
+    tx.read_highlights_after_layout(scope, [mark], move |s: &mut State, batch, tx| {
+        s.preview_search.reveal_measuring.set(false);
+        tx.live_only();
+        if s.preview_search.reveal_epoch.get() != epoch || s.preview_search.reveal_after_mode.get() != Some((id, index)) {
+            // A user scroll, query change or another switch superseded this check.
+            return;
+        }
+        let Some(d) = s.active_doc().filter(|d| d.id == id) else {
+            s.preview_search.reveal_after_mode.set(None);
+            return;
+        };
+        if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_preview) {
+            // The restore is still moving the viewport; measure again afterwards.
+            return;
+        }
+        let viewport_h = batch.viewport_rect.map(|r| r[3]).unwrap_or(0.);
+        if viewport_h <= 0.5 {
+            return;
+        }
+        let visible = batch.highlights.first().and_then(|h| h.as_ref()).is_some_and(|h| {
+            h.top() >= -0.5 && h.bottom() <= viewport_h + 0.5
+        });
+        s.preview_search.reveal_after_mode.set(None);
+        let outcome = if visible { "already_visible" } else { "revealed" };
+        if !visible {
+            reveal_find_match(s, id, index, tx);
+        }
+        crate::op_log::operation(crate::app_log::Level::Info, "find_reveal_after_mode", &[
+            ("doc", crate::app_log::Value::Count(id)),
+            ("match_index", crate::app_log::Value::Count(index as u64)),
+            ("outcome", crate::app_log::Value::Code(outcome)),
+        ]);
+    });
+}
+
+/// Scroll the preview so Find match `index` is visible (centred), like Find navigation.
+fn reveal_find_match(s: &mut State, id: u64, index: usize, tx: &mut Tx) {
+    let Some(d) = s.active_doc().filter(|d| d.id == id) else { return };
+    let hits = s.preview_search.hits(d, &s.query.text, s.find_options());
+    if index >= hits.len() {
+        return;
+    }
+    let scope = format!("scroll-{id}");
+    let mark = Markdown::highlight_key(index);
+    let windowed_row = super::preview::windowed(d)
+        .then(|| {
+            hits[index]
+                .first()
+                .and_then(|range| super::preview::row_key_at(d, range.start).map(|row| (range.start, row)))
+        })
+        .flatten();
+    if let Some((start, row)) = windowed_row {
+        if let Some(target) = super::preview::table_find_target(s, d, start, &row) {
+            tx.scroll_center_highlight_in_instant(scope, target, mark);
+        } else {
+            tx.scroll_center_highlight_in_instant(scope, row, mark);
+        }
+    } else {
+        tx.scroll_center_in_instant(scope, mark);
+    }
+}
+
 pub(super) fn large_reader(s: &State) -> El {
     let d = s.active_doc().expect("pane requires an active tab");
     let r = d

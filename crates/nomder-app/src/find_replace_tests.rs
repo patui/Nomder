@@ -522,3 +522,111 @@ fn native_live_fence_has_no_literal_replace_route_until_source_is_explicitly_ope
     rt.state.active_doc_mut().unwrap().editor_mut().undo();
     assert_eq!(source(&rt),raw);
 }
+
+// ---------- #20 reopen: match count after Replace in Source mode ----------
+
+fn source_mode(rt: &mut Runtime<State>) {
+    rt.click("mode-editor");
+    settle(rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
+}
+
+fn open_replace(rt: &mut Runtime<State>, query: &str, replacement: &str) {
+    chord(rt, 'h', false);
+    key(rt, Key::Text(query.into()));
+    settle(rt);
+    set_replace(rt, replacement);
+}
+
+fn f3(rt: &mut Runtime<State>, shift: bool) {
+    rt.key(KeyEvent { key: Key::Function(3), mods: Mods { shift, ..Mods::NONE } });
+    settle(rt);
+}
+
+#[test]
+fn source_mode_find_count_follows_replace_and_replace_all_with_match_case_off() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("count.md", "ALPHA alpha ALPHA\n")]);
+    source_mode(&mut rt);
+    open_replace(&mut rt, "ALPHA", "X");
+    assert_eq!(count(&rt), "3");
+    rt.click("replace-one");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "X alpha ALPHA\n");
+    assert_eq!(count(&rt), "2", "count must refresh after Replace in Source mode");
+    f3(&mut rt, false);
+    assert_eq!(count(&rt), "2", "F3 must not keep a stale count");
+
+    let mut rt = runtime(&[f.file("all.md", "ALPHA alpha ALPHA\n")]);
+    source_mode(&mut rt);
+    open_replace(&mut rt, "ALPHA", "X");
+    assert_eq!(count(&rt), "3");
+    rt.click("replace-all");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "X X X\n");
+    assert_eq!(count(&rt), "0", "count must refresh after Replace All in Source mode");
+}
+
+#[test]
+fn source_mode_find_count_follows_replace_with_match_case_and_whole_word() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("case.md", "ALPHA alpha ALPHA\n")]);
+    source_mode(&mut rt);
+    open_replace(&mut rt, "ALPHA", "X");
+    rt.click("find-match-case");
+    settle(&mut rt);
+    assert_eq!(count(&rt), "2");
+    rt.click("replace-one");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "X alpha ALPHA\n");
+    assert_eq!(count(&rt), "1");
+    rt.click("replace-one");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "X alpha X\n");
+    assert_eq!(count(&rt), "0");
+
+    let mut rt = runtime(&[f.file("word.md", "ALPHA ALPHABET alpha ALPHA\n")]);
+    source_mode(&mut rt);
+    open_replace(&mut rt, "ALPHA", "X");
+    rt.click("find-whole-word");
+    settle(&mut rt);
+    assert_eq!(count(&rt), "3");
+    rt.click("replace-one");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "X ALPHABET alpha ALPHA\n");
+    assert_eq!(count(&rt), "2");
+    rt.click("replace-all");
+    settle(&mut rt);
+    assert_eq!(source(&rt), "X ALPHABET X X\n");
+    assert_eq!(count(&rt), "0");
+}
+
+#[test]
+fn source_mode_find_count_follows_typing_undo_and_redo_while_find_is_open() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("edit.md", "ALPHA alpha ALPHA\n")]);
+    source_mode(&mut rt);
+    // Ctrl+H opens Find with Replace while staying in Source; Ctrl+F would switch to Split.
+    chord(&mut rt, 'h', false);
+    key(&mut rt, Key::Text("ALPHA".into()));
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
+    assert_eq!(count(&rt), "3");
+    // Type into the source editor at the end of the document.
+    rt.click("input");
+    settle(&mut rt);
+    let end = rt.state.active_doc().unwrap().editor().text.len();
+    rt.state.active_doc_mut().unwrap().editor_mut().set_selection(end, end);
+    key(&mut rt, Key::Text("alpha".into()));
+    settle(&mut rt);
+    assert_eq!(source(&rt), "ALPHA alpha ALPHA\nalpha");
+    assert_eq!(count(&rt), "4", "typing in Source must refresh the Find count");
+    chord(&mut rt, 'z', false);
+    settle(&mut rt);
+    assert_eq!(source(&rt), "ALPHA alpha ALPHA\n");
+    assert_eq!(count(&rt), "3", "Undo must refresh the Find count");
+    chord(&mut rt, 'z', true);
+    settle(&mut rt);
+    assert_eq!(source(&rt), "ALPHA alpha ALPHA\nalpha");
+    assert_eq!(count(&rt), "4", "Redo must refresh the Find count");
+}
