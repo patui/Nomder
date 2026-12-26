@@ -195,14 +195,29 @@ fn empty_list_slot(source: &str, at: usize) -> bool {
                 empty = true;
             }
             Event::End(pulldown_cmark::TagEnd::Item) if item.as_ref() == Some(&span) => break,
-            Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::Table(_)) => {
+            Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::HtmlBlock
+                | Tag::MetadataBlock(_)
+                | Tag::Table(_)
+                | Tag::FootnoteDefinition(_)
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            )
+            | Event::Code(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_) => {
                 if span.start <= at && at <= span.end {
                     blocked = true;
                 }
+                if item.is_some() {
+                    empty = false;
+                }
             }
             Event::TaskListMarker(_) if item.is_some() => {}
-            Event::Start(_) | Event::Text(_) | Event::Code(_) | Event::Html(_) | Event::InlineHtml(_)
-            | Event::InlineMath(_) | Event::DisplayMath(_) | Event::Rule | Event::SoftBreak | Event::HardBreak
+            Event::Start(_) | Event::Text(_) | Event::Rule | Event::SoftBreak | Event::HardBreak
                 if item.is_some() =>
             {
                 empty = false;
@@ -210,7 +225,75 @@ fn empty_list_slot(source: &str, at: usize) -> bool {
             _ => {}
         }
     }
-    item.is_some() && empty && !blocked
+    if blocked {
+        return false;
+    }
+    if item.is_some() && empty {
+        return true;
+    }
+    // CommonMark parses an empty `- ` line immediately after paragraph text
+    // (such as a nested `  - ` under `- parent`) as a Setext H2 underline until
+    // content is typed. Probe inserting a single plain character at `at` to
+    // certify that the line actually forms an empty list item slot.
+    let probe = candidate(source, &(at..at), "x");
+    let mut probe_item: Option<std::ops::Range<usize>> = None;
+    let mut probe_only_placeholder = false;
+    let mut probe_saw_placeholder = false;
+    let mut probe_blocked = false;
+    for (event, span) in Parser::new_ext(&probe, options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Item) if span.start <= at && at + 1 <= span.end => {
+                probe_item = Some(span);
+                probe_only_placeholder = true;
+                probe_saw_placeholder = false;
+            }
+            Event::End(pulldown_cmark::TagEnd::Item) if probe_item.as_ref() == Some(&span) => break,
+            Event::Start(
+                Tag::CodeBlock(_)
+                | Tag::HtmlBlock
+                | Tag::MetadataBlock(_)
+                | Tag::Table(_)
+                | Tag::FootnoteDefinition(_)
+                | Tag::Heading { .. }
+                | Tag::Link { .. }
+                | Tag::Image { .. },
+            )
+            | Event::Code(_)
+            | Event::Html(_)
+            | Event::InlineHtml(_)
+            | Event::InlineMath(_)
+            | Event::DisplayMath(_) => {
+                if span.start <= at && at + 1 <= span.end {
+                    probe_blocked = true;
+                }
+                if probe_item.is_some() {
+                    probe_only_placeholder = false;
+                }
+            }
+            Event::Start(Tag::Paragraph) | Event::End(pulldown_cmark::TagEnd::Paragraph)
+                if probe_item.is_some() => {}
+            Event::TaskListMarker(_) if probe_item.is_some() => {}
+            Event::Text(_) if probe_item.is_some() => {
+                if !probe_saw_placeholder
+                    && span.start == at
+                    && span.end >= at + 1
+                    && &probe[at..at + 1] == "x"
+                    && probe[at + 1..span.end].bytes().all(|b| matches!(b, b' ' | b'\t'))
+                {
+                    probe_saw_placeholder = true;
+                } else {
+                    probe_only_placeholder = false;
+                }
+            }
+            Event::Start(_) | Event::Rule | Event::SoftBreak | Event::HardBreak
+                if probe_item.is_some() =>
+            {
+                probe_only_placeholder = false;
+            }
+            _ => {}
+        }
+    }
+    probe_item.is_some() && probe_only_placeholder && probe_saw_placeholder && !probe_blocked
 }
 
 /// Byte offset within a physical line where an empty list item's content
@@ -602,3 +685,42 @@ fn table_confirmed(probe: &str, start: usize, body_end: usize) -> bool {
     false
 }
 
+
+#[cfg(test)]
+mod issue_124_tests {
+    use super::*;
+
+    #[test]
+    fn nested_and_quoted_empty_list_slots_admit_links_and_preserve_guards() {
+        let frag = Destination::parse_link("#target").unwrap();
+        let https = Destination::parse_link("https://example.test").unwrap();
+
+        for (src, marker) in [
+            ("- parent\n  - \n\nAfter\n", "  - "),
+            ("- [First](#first)\n  - \n\nAfter\n", "  - "),
+            ("- a\n  - b\n    - \n\nAfter\n", "    - "),
+            ("- parent\n  * \n\nAfter\n", "  * "),
+            ("- parent\n  + \n\nAfter\n", "  + "),
+            ("- parent\n  1. \n\nAfter\n", "  1. "),
+            ("- parent\n  - [ ] \n\nAfter\n", "  - [ ] "),
+            ("> - parent\n>   - \n\nAfter\n", ">   - "),
+        ] {
+            let at = src.find(marker).unwrap() + marker.len();
+            assert_eq!(plain_selection(src, [at, at]), Ok(at..at), "plain_selection failed for {src:?}");
+            for dest in [&frag, &https] {
+                let patch = reference(src, [at, at], Kind::Link, "Label", dest)
+                    .unwrap_or_else(|e| panic!("reference failed ({e:?}) for {src:?} dest={}", dest.as_str()));
+                let mut out = src.to_owned();
+                out.replace_range(patch.range, &patch.replacement);
+                assert!(out.contains(&format!("{marker}[Label](<{}>)", dest.as_str())), "{out:?}");
+            }
+        }
+
+        // Negative controls stay rejected
+        assert!(plain_selection("    - \n", [6, 6]).is_err());
+        assert!(plain_selection("```\n- \n```\n", [6, 6]).is_err());
+        assert!(plain_selection("- item\n", [1, 1]).is_err());
+        assert!(plain_selection("foo\n---\n", [7, 7]).is_err());
+        assert!(plain_selection("| - |\n|---|\n", [4, 4]).is_err());
+    }
+}

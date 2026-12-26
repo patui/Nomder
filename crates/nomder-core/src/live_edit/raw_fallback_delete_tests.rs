@@ -6,7 +6,7 @@ const USER_REPRO: &str = "- 模型是否支持自动检测或夹杂，以卡 0a!
 
 const FALLBACKS: &[(&str, RawKind)] = &[
     ("- list\n  continuation ![a](b.png)\n", RawKind::List),
-    ("see ![alt][ref] here\n\n[ref]: b.png\n", RawKind::Image),
+    ("see ![alt\nwrap](b.png) here\n", RawKind::Image),
     ("> - nested ![a](b.png) text\n", RawKind::List),
     ("- item\n\n    indented code\n", RawKind::List),
     ("> quote\nlazy ![a](b.png)\n", RawKind::Quote),

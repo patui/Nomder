@@ -241,6 +241,46 @@ fn issue_124_link_inserts_at_empty_list_item_in_live_edit_and_split() {
 }
 
 #[test]
+fn issue_124_nested_empty_list_item_inserts_link_in_source_split_and_live_edit() {
+    let raw = "- parent\n  - \n\nAfter\n";
+    let at = raw.find("  - ").unwrap() + 4;
+    assert_eq!(at, 13);
+    for mode in ["mode-editor", "mode-split", "mode-live"] {
+        for dest in ["#target", "https://example.test/doc"] {
+            let f = Fixture::new();
+            let p = f.file("l124_nested.md", raw);
+            let mut rt = runtime(&[p]);
+            rt.click(mode);
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let d = s.active_doc_mut().unwrap();
+                d.editor_mut().set_caret(at);
+                d.sync_live();
+            });
+            settle(&mut rt);
+            rt.click("format-link");
+            settle(&mut rt);
+            assert!(
+                rt.find("format-insert-dialog").is_some(),
+                "{mode} ({dest}): dialog should open on nested empty list slot"
+            );
+            rt.update(|s, _| {
+                s.formatting.insert.label = rune::TextEdit::new("Label");
+                s.formatting.insert.destination = rune::TextEdit::new(dest);
+            });
+            rt.click("format-insert-submit");
+            settle(&mut rt);
+            let want = format!("- parent\n  - [Label](<{dest}>)\n\nAfter\n");
+            assert_eq!(text(&rt), want, "{mode} ({dest})");
+            rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().undo());
+            assert_eq!(text(&rt), raw, "{mode} ({dest}) undo");
+            rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().redo());
+            assert_eq!(text(&rt), want, "{mode} ({dest}) redo");
+        }
+    }
+}
+
+#[test]
 fn issue_124_protected_contexts_still_refuse_links() {
     use nomder_core::formatting::insert;
     // Caret inside a non-empty item's marker, code fence and indented code stay refused.

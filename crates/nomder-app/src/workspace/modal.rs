@@ -452,6 +452,95 @@ mod tests {
     }
 
     #[test]
+    fn stale_insert_image_dialog_ignores_late_file_picker_receipt_across_modes() {
+        use nomder_core::formatting::insert::Kind;
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n-fake-late-png-bytes";
+        for mode in ["mode-editor", "mode-split", "mode-live"] {
+            let f = Fixture::new();
+            let src = "Before\r\n\r\nAfter\r\n";
+            let path = f.file("Actual.md", src);
+            let doc_dir = path.parent().unwrap().to_path_buf();
+            let assets = doc_dir.join("assets");
+            std::fs::create_dir_all(&assets).unwrap();
+            std::fs::write(assets.join("a.png"), png).unwrap();
+            let other = Fixture::new();
+            let late_png = other.file("late.png", "not-text");
+            std::fs::write(&late_png, png).unwrap();
+
+            let mut rt = runtime(&[path.clone()]);
+            rt.click(mode);
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let d = s.active_doc_mut().unwrap();
+                d.editor_mut().set_caret(6);
+                d.sync_live();
+            });
+            settle(&mut rt);
+            rt.click("format-image");
+            settle(&mut rt);
+            let serial = rt.state.insertion_dialog().expect(mode).serial;
+            rt.update(|s, _| {
+                s.formatting.insert.label = rune::TextEdit::new("Original draft");
+                s.formatting.insert.destination = rune::TextEdit::new("assets/a.png");
+            });
+            settle(&mut rt);
+            let picker_gen = rt.state.insert_picker_generation();
+
+            // External atomic replacement makes the open modal stale.
+            rt.update(|s, _| {
+                s.active_doc_mut().unwrap().disk_changed = true;
+            });
+            settle(&mut rt);
+            assert!(rt.state.stale_insert_form(serial), "{mode}");
+
+            // A late file-picker receipt from before the external replacement must NOT mutate the stale draft.
+            rt.update(|s, _| {
+                s.apply_insert_file_picker_result(serial, picker_gen, Kind::Image, Ok(Some(late_png.clone())));
+            });
+            settle(&mut rt);
+            assert_eq!(rt.state.formatting.insert.label.text, "Original draft", "{mode}");
+            assert_eq!(rt.state.formatting.insert.destination.text, "assets/a.png", "{mode}");
+            assert!(rt.state.formatting.insert.error.is_none(), "{mode}");
+            assert_eq!(rt.state.active_doc().unwrap().editor().text, src, "{mode}");
+            let asset_names: Vec<String> = std::fs::read_dir(&assets).unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(asset_names, vec!["a.png".to_owned()], "{mode}: no late asset written");
+
+            // Cancel closes cleanly without mutating the document.
+            rt.click("format-insert-cancel");
+            settle(&mut rt);
+            assert!(rt.state.insertion_dialog().is_none(), "{mode}");
+            assert_eq!(rt.state.active_doc().unwrap().editor().text, src, "{mode}");
+
+            // Positive control: unchanged, non-stale dialog still accepts a matching picker receipt,
+            // while an old picker_gen from a prior dialog is ignored.
+            rt.update(|s, _| {
+                let d = s.active_doc_mut().unwrap();
+                d.disk_changed = false;
+                d.editor_mut().set_caret(6);
+                d.sync_live();
+            });
+            settle(&mut rt);
+            rt.click("format-image");
+            settle(&mut rt);
+            let serial2 = rt.state.insertion_dialog().expect(mode).serial;
+            let picker_gen2 = rt.state.insert_picker_generation();
+            rt.update(|s, _| {
+                s.formatting.insert.destination = rune::TextEdit::new("assets/keep.png");
+                // Stale generation from closed dialog must be ignored:
+                s.apply_insert_file_picker_result(serial2, picker_gen, Kind::Image, Ok(Some(late_png.clone())));
+            });
+            assert_eq!(rt.state.formatting.insert.destination.text, "assets/keep.png", "{mode}");
+            // Matching generation on current dialog applies normally:
+            rt.update(|s, _| {
+                s.apply_insert_file_picker_result(serial2, picker_gen2, Kind::Image, Ok(Some(assets.join("a.png"))));
+            });
+            assert_eq!(rt.state.formatting.insert.destination.text, "assets/a.png", "{mode}");
+        }
+    }
+
+    #[test]
     fn diagram_viewer_mounts_immediately_blocks_background_input_and_closes_on_escape() {
         let f = Fixture::new();
         let src = "$$x^2$$\n\n```mermaid\nflowchart TD\n  A --> B\n```\n";

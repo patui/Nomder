@@ -57,7 +57,7 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
     }else if draft.has_directory() {
         body = body.child(row().w_full().child(
             Button::new("Choose local file…").variant(ButtonVariant::Outline).control_size(ControlSize::Regular)
-                .disabled(s.file_picker_is_open()).on_press(move |s: &mut State, tx: &mut rune::Tx| s.browse_insert_file(serial, tx))
+                .disabled(s.file_picker_is_open()||stale).on_press(move |s: &mut State, tx: &mut rune::Tx| s.browse_insert_file(serial, tx))
                 .build(k).key("format-insert-browse"),
         ));
     } else {

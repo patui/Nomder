@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct Insertion {
     dialog: Option<InsertDialog>,
     next: u64,
+    picker_generation: u64,
     pub(crate) label: TextEdit,
     pub(crate) destination: TextEdit,
     pub(crate) error: Option<String>,
@@ -111,7 +112,7 @@ impl State {
         #[cfg(feature = "table-structure-edit")]
         self.dismiss_table_edit();
         let form=&mut self.formatting.insert;
-        form.next=form.next.wrapping_add(1);dialog.serial=form.next;
+        form.next=form.next.wrapping_add(1);form.picker_generation=form.picker_generation.wrapping_add(1);dialog.serial=form.next;
         let serial = dialog.serial;
         form.label=label;form.destination=destination;form.error=None;form.external_image=None;form.auto_label=None;form.dialog=Some(dialog);
         self.formatting.menu=None;self.formatting.notice=None;
@@ -122,6 +123,7 @@ impl State {
         self.dismiss_live_body_draft();
         let form = &mut self.formatting.insert;
         if form.dialog.take().is_some() {
+            form.picker_generation = form.picker_generation.wrapping_add(1);
             form.label = TextEdit::default();
             form.destination = TextEdit::default();
             form.error = None;
@@ -170,6 +172,7 @@ impl State {
         self.dismiss_table_edit();
         let form = &mut self.formatting.insert;
         form.next = form.next.wrapping_add(1);
+        form.picker_generation = form.picker_generation.wrapping_add(1);
         dialog.serial = form.next;
         form.label = label;
         form.destination = TextEdit::new("").with_input_budget(InputBudget::chars(2048));
@@ -433,71 +436,97 @@ impl State {
 
     pub(crate) fn browse_insert_file(&mut self, serial: u64, tx: &mut Tx) {
         if !self.format_surface() { return; }
-        let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial&&!d.editing_live_image()) else { return };
+        let Some(dialog) = self.insertion_dialog().filter(|d| d.serial == serial && !d.editing_live_image() && d.current(self)) else { return };
         let Some(base) = dialog.path.as_deref().and_then(Path::parent).map(Path::to_owned) else { return };
         let kind = dialog.kind;
         let filters = match kind {
             Kind::Link => vec![],
             Kind::Image => vec![("Images".into(), ["png","jpg","jpeg","gif","webp","svg"].map(String::from).to_vec())],
         };
+        let form = &mut self.formatting.insert;
+        form.picker_generation = form.picker_generation.wrapping_add(1);
+        let picker_gen = form.picker_generation;
         self.open_picker_pending = true;
         tx.open_file(FileDialogOptions {
             directory: Some(base), title: "Choose a local file".into(), add_to_recent: false,
             filters, ..Default::default()
         }, move |s: &mut State, result, _tx| {
-            s.open_picker_pending = false;
-            let Some(d) = s.insertion_dialog().filter(|d| d.serial == serial) else { return };
-            let Some(base) = d.path.as_deref().and_then(Path::parent) else { return };
-            let mut chosen_image = None;
-            let form_error;
-            let mut staged = None;
-            let plan = match result {
-                Ok(Some(chosen)) if kind == Kind::Image => {
-                    chosen_image = Some(chosen.clone());
-                    match picker_path(base, &chosen) {
-                        Ok(relative) => local_file(d.path.as_deref(), &relative, kind).map(|()| relative),
-                        Err(outside) => {
-                            if outside_document_folder(base, &chosen) {
-                                match super::super::image_assets::planned_asset_destination(base, &chosen) {
-                                    Ok(shown) => {
-                                        staged = Some(StagedImage { source: chosen.clone(), shown: shown.clone() });
-                                        Ok(shown)
-                                    }
-                                    Err(error) => Err(error),
+            s.apply_insert_file_picker_result(serial, picker_gen, kind, result.map_err(|_| ()));
+        });
+    }
+
+    /// Apply an asynchronous file-picker receipt only when it matches the
+    /// active modal serial, latest picker generation, and an unbroken,
+    /// non-stale target document revision (#118). Stale drafts remain untouched
+    /// for Copy/Cancel recovery.
+    pub(crate) fn apply_insert_file_picker_result(
+        &mut self,
+        serial: u64,
+        picker_gen: u64,
+        kind: Kind,
+        result: Result<Option<PathBuf>, ()>,
+    ) {
+        if self.formatting.insert.picker_generation == picker_gen {
+            self.open_picker_pending = false;
+        } else {
+            return;
+        }
+        let Some(d) = self.insertion_dialog().filter(|d| d.serial == serial && !d.editing_live_image() && d.current(self)) else { return };
+        let Some(base) = d.path.as_deref().and_then(Path::parent) else { return };
+        let mut chosen_image = None;
+        let form_error;
+        let mut staged = None;
+        let plan = match result {
+            Ok(Some(chosen)) if kind == Kind::Image => {
+                chosen_image = Some(chosen.clone());
+                match picker_path(base, &chosen) {
+                    Ok(relative) => local_file(d.path.as_deref(), &relative, kind).map(|()| relative),
+                    Err(outside) => {
+                        if outside_document_folder(base, &chosen) {
+                            match super::super::image_assets::planned_asset_destination(base, &chosen) {
+                                Ok(shown) => {
+                                    staged = Some(StagedImage { source: chosen.clone(), shown: shown.clone() });
+                                    Ok(shown)
                                 }
-                            } else {
-                                Err(outside)
+                                Err(error) => Err(error),
                             }
+                        } else {
+                            Err(outside)
                         }
                     }
-                }
-                Ok(Some(chosen)) => picker_path(base, &chosen)
-                    .and_then(|relative| local_file(d.path.as_deref(), &relative, kind).map(|()| relative)),
-                Ok(None) => return,
-                Err(_) => Err("Could not open the file picker. You can type a relative path instead."),
-            };
-            form_error = plan.as_ref().err().copied();
-            let form = &mut s.formatting.insert;
-            match plan {
-                Ok(relative) => {
-                    form.destination = TextEdit::new(relative).with_input_budget(InputBudget::chars(2048));
-                    form.error = None;
-                    form.external_image = staged;
-                    if let Some(chosen) = chosen_image {
-                        let auto = super::super::image_assets::default_image_alt(&chosen);
-                        let current = form.label.text.as_str();
-                        if current.is_empty() || form.auto_label.as_deref() == Some(current) {
-                            form.label = TextEdit::new(auto.clone()).with_input_budget(InputBudget::chars(1024));
-                            form.auto_label = Some(auto);
-                        }
-                    }
-                }
-                Err(_) => {
-                    form.error = form_error.map(str::to_owned);
-                    form.external_image = None;
                 }
             }
-        });
+            Ok(Some(chosen)) => picker_path(base, &chosen)
+                .and_then(|relative| local_file(d.path.as_deref(), &relative, kind).map(|()| relative)),
+            Ok(None) => return,
+            Err(()) => Err("Could not open the file picker. You can type a relative path instead."),
+        };
+        form_error = plan.as_ref().err().copied();
+        let form = &mut self.formatting.insert;
+        match plan {
+            Ok(relative) => {
+                form.destination = TextEdit::new(relative).with_input_budget(InputBudget::chars(2048));
+                form.error = None;
+                form.external_image = staged;
+                if let Some(chosen) = chosen_image {
+                    let auto = super::super::image_assets::default_image_alt(&chosen);
+                    let current = form.label.text.as_str();
+                    if current.is_empty() || form.auto_label.as_deref() == Some(current) {
+                        form.label = TextEdit::new(auto.clone()).with_input_budget(InputBudget::chars(1024));
+                        form.auto_label = Some(auto);
+                    }
+                }
+            }
+            Err(_) => {
+                form.error = form_error.map(str::to_owned);
+                form.external_image = None;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_picker_generation(&self) -> u64 {
+        self.formatting.insert.picker_generation
     }
 
     pub(super) fn insert_notice(&mut self, id: u64, error: Error, tx: &mut Tx) {

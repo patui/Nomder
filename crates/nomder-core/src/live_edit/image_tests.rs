@@ -153,7 +153,7 @@ fn inline_images_render_in_rich_paragraphs_lists_and_quotes(){
     let v=p("![A](a.png)\n");
     assert_eq!(v.images.len(),1);assert!(v.inline_images.is_empty());
     // Preview shows only alt text for images in headings and table cells.
-    for raw in ["## head ![A](a.png)\n","| a | b |\n|---|---|\n| ![A](a.png) | c |\n","![A][r]\n\n[r]: a.png\n","```\n![A](a.png)\n```\n","`![A](a.png)`\n"]{
+    for raw in ["## head ![A](a.png)\n","| a | b |\n|---|---|\n| ![A](a.png) | c |\n","![A][missing]\n","```\n![A](a.png)\n```\n","`![A](a.png)`\n"]{
         let v=p(raw);
         assert!(v.inline_images.is_empty(),"{raw:?}");
     }
@@ -169,4 +169,56 @@ fn inline_image_deletion_removes_literal_spelling_exactly(){
     assert_eq!(ch.candidate,"- item  tail\n");
     assert!(ch.next.inline_images.is_empty());
     assert!(ch.next.raw_blocks.is_empty());
+}
+
+#[test]
+fn reference_and_mixed_paragraph_images_project_consistently_with_preview() {
+    use super::StructuralEdit;
+    // Reference-style images (full, collapsed, shortcut, empty-alt, case-insensitive, list, quote)
+    for (raw, want_dest, want_alt) in [
+        ("Reference ![diagram][logo] after.\n\n[logo]: assets/pic.png\n", "assets/pic.png", "diagram"),
+        ("![diagram][logo]\n\n[logo]: assets/pic.png\n", "assets/pic.png", "diagram"),
+        ("Collapsed ![logo][] here.\n\n[logo]: assets/pic.png\n", "assets/pic.png", "logo"),
+        ("Shortcut ![logo] here.\n\n[logo]: assets/pic.png\n", "assets/pic.png", "logo"),
+        ("Empty ![][logo] here.\n\n[logo]: assets/pic.png\n", "assets/pic.png", ""),
+        ("Case ![diagram][LOGO] here.\n\n[logo]: assets/pic.png\n", "assets/pic.png", "diagram"),
+        ("- list ![diagram][logo] end\n\n[logo]: assets/pic.png\n", "assets/pic.png", "diagram"),
+        ("> quote ![diagram][logo] end\n\n[logo]: assets/pic.png\n", "assets/pic.png", "diagram"),
+    ] {
+        let v = p(raw);
+        assert!(v.images.is_empty(), "{raw:?}");
+        assert_eq!(v.inline_images.len(), 1, "{raw:?} raw_blocks={:?}", v.raw_blocks);
+        let img = &v.inline_images[0];
+        assert_eq!(img.destination, want_dest, "{raw:?}");
+        assert_eq!(img.alt, want_alt, "{raw:?}");
+        assert_eq!(&v.visible[img.display.clone()], &raw[img.source.clone()], "{raw:?}");
+    }
+
+    // #160 Comment 2 Case A: two local PNGs with same displayed name & angle-bracket paths
+    let case_a = "Before\n![Photo One](<assets/Photo One-3092d624.png>)\n![Photo One](<assets/Photo One-e2aa0688.png>)\nAfter\n";
+    let va = p(case_a);
+    assert!(va.raw_blocks.is_empty(), "{:?}", va.raw_blocks);
+    assert_eq!(va.inline_images.len(), 2);
+    assert_eq!(
+        va.inline_images.iter().map(|i| i.destination.as_str()).collect::<Vec<_>>(),
+        ["assets/Photo One-3092d624.png", "assets/Photo One-e2aa0688.png"]
+    );
+    assert_eq!(va.inline_images[0].alt, "Photo One");
+    assert_eq!(va.inline_images[1].alt, "Photo One");
+
+    // #160 Comment 2 Case B: empty alt text in mixed paragraph
+    let case_b = "Before\n![](assets/pasted-3092d624.png)\nAfter\n";
+    let vb = p(case_b);
+    assert!(vb.raw_blocks.is_empty(), "{:?}", vb.raw_blocks);
+    assert_eq!(vb.inline_images.len(), 1);
+    assert_eq!(vb.inline_images[0].destination, "assets/pasted-3092d624.png");
+    assert_eq!(vb.inline_images[0].alt, "");
+
+    // Atomic deletion of reference-style inline image keeps definition intact
+    let ref_raw = "Reference ![diagram][logo] after.\n\n[logo]: assets/pic.png\n";
+    let vr = p(ref_raw);
+    let img = &vr.inline_images[0];
+    let ch = vr.delete_intent(ref_raw, (img.display.end, img.display.end), img.display.clone(), StructuralEdit::Backspace, false).unwrap().unwrap();
+    assert_eq!(ch.candidate, "Reference  after.\n\n[logo]: assets/pic.png\n");
+    assert!(ch.next.inline_images.is_empty());
 }
