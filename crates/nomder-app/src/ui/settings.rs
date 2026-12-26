@@ -56,7 +56,24 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 fn back(s: &mut State, tx: &mut Tx) {
     s.font_picker.dismiss();
     let current = s.active_doc().map(|d| d.id);
-    match s.settings.leave(current) {
+    let refocus = s.take_view_mode_refocus();
+    let returned = s.settings.leave(current);
+    // A view-mode fallback moved the active tab into an editing mode while Settings
+    // was open, so keyboard input and Undo must work right after closing it (#82).
+    if refocus
+        && returned.is_some()
+        && let Some(d) = s.active_doc()
+        && d.mode.editor()
+    {
+        let key = d
+            .live
+            .as_ref()
+            .map(|l| l.focus_key())
+            .unwrap_or_else(|| "input".into());
+        tx.focus(key, false);
+        return;
+    }
+    match returned {
         Some(Focus::Find) if s.find_open => tx.focus("find", false),
         // CodeEditor assigns the focusable field the key "input"; "source-{id}"
         // is its outer, non-focusable view. Navigation has matched the document.

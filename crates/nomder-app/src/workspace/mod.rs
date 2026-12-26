@@ -158,7 +158,7 @@ pub(crate) struct State {
     pub(crate) images: Option<std::rc::Rc<rune::ImageCache>>,
     pub(crate) image_handles:
         std::rc::Rc<std::cell::RefCell<std::collections::HashMap<PathBuf, rune::Image>>>,
-    pub(crate) images_ready: usize,
+    pub(crate) images_ready: std::cell::Cell<usize>,
     pub(crate) remote_images: std::rc::Rc<std::cell::RefCell<crate::remote_images::RemoteImages>>,
     pub(crate) remote_images_enabled: bool,
     pub(crate) continuous_preview: bool,
@@ -234,7 +234,7 @@ impl Default for State {
             math: rune_kit::math::Client::default(),
             images: None,
             image_handles: Default::default(),
-            images_ready: 0,
+            images_ready: Default::default(),
             remote_images: Default::default(),
             remote_images_enabled: true,
             continuous_preview: false,

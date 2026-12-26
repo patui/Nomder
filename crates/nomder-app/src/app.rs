@@ -134,9 +134,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     s.remote_images.borrow_mut().trim_windowed();
     let ready = ready + s.remote_images.borrow().ready_count();
-    let image_ready_changed=ready!=s.images_ready;
+    let image_ready_changed=ready!=s.images_ready.get();
     if image_ready_changed {
-        s.images_ready = ready;
+        s.images_ready.set(ready);
         changed = true;
     }
     // Live picture dimensions are nested in the native input. Invalidate old

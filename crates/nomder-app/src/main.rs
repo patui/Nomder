@@ -25,6 +25,8 @@ mod menu_tests;
 
 #[cfg(test)]
 mod animated_placement_tests;
+#[cfg(test)]
+mod reduced_motion_image_tests;
 
 #[cfg(test)]
 mod feature_tests;
