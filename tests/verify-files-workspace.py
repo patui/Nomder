@@ -118,12 +118,11 @@ def run(binary, output, theme="light"):
             assert live(ui, key="input"), "opening the current file changed the Split mode"
             ui.tap("outline-direct")
             ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=16)
-            rect = ordered(ui, ["workspace-sidebar", f"editor-scroll-{doc}", f"scroll-{doc}", f"outline-panel-{doc}"])
+            rect = ordered(ui, ["workspace-sidebar", f"outline-panel-{doc}", f"editor-scroll-{doc}", f"scroll-{doc}"])
             tree = eventually(lambda: live(ui, key="files-panel"), "Files pane not visible")["rect"]
-            outline = eventually(lambda: live(ui, key=f"outline-panel-{doc}"), "Outline panel missing")["rect"]
+            outline = eventually(lambda: live(ui, key=f"outline-panel-{doc}"), "Outline must reuse the Files column")["rect"]
             print("logical layout", rect, "Files", tree, "Outline", outline, flush=True)
-            reading = rect[f"scroll-{doc}"]
-            assert tree[0] < 2. and outline[0] + 2 >= reading[0] + reading[2] and not live(ui,key="workspace-activity-rail")
+            assert tree[0] < 2. and outline[0] > tree[0] + tree[2] and not live(ui,key="workspace-activity-rail")
             tab_bar=live(ui,key="workspace-top-bar")["rect"]
             assert abs(tree[1]-tab_bar[1])<=1 and abs(tree[0]+tree[2]+1-tab_bar[0])<=2,(tree,tab_bar)
             assert 220 <= rect["workspace-sidebar"][2] <= 255

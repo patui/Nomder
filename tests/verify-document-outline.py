@@ -31,7 +31,7 @@ def run(binary,out,theme,width):
             ui.tap(trigger)
             ui.rpc("wait",{"idle":True,"timeout":12},timeout=20)
             outline=geometry(ui,panel);reading=geometry(ui,key)
-            assert reading[0]+reading[2]<=outline[0]+1 and outline[0]+outline[2]<=viewport[0]+viewport[2]+1 and reading[2]<viewport[2],(outline,reading,viewport)
+            assert outline[0]<=reading[0] and outline[0]+outline[2]<=reading[0]+1 and reading[2]<viewport[2],(outline,reading,viewport)
             expanded=snap(ui,out,f"{theme}-{width}-expanded")
             # Go to a real distant heading, not just its outline entry.
             ui.tap("toc-"+ident+"-7")
@@ -72,13 +72,13 @@ def run(binary,out,theme,width):
                 actual=im.convert("RGB").getpixel((int(first[0]+first[2]-8),int(first[1]+first[3]/2)))
                 assert all(abs(a-b)<=2 for a,b in zip(actual,wanted)),("scrolling to start did not update active chapter",actual,wanted)
             ui.tap(trigger)
-            # Files remains independent on the left, and Outline sits right of the reading pane.
+            # Files remains independent, and Outline starts to the right of it.
             ui.tap("workspace-toggle");ui.tap("files-open-folder");eventually(lambda:chooser(ui),"picker not shown")
             ui.rpc("input",{"event":{"t":0,"type":"file-dialog","path":str(root)}})
             eventually(lambda:node(ui,doc.name),"Files tree did not mount")
             ui.tap(trigger);ui.rpc("wait",{"idle":True,"timeout":12},timeout=20)
             files=geometry(ui,"files-panel");outline=geometry(ui,panel);reading=geometry(ui,key)
-            assert files[0]+files[2]<=reading[0]+2 and reading[0]+reading[2]<=outline[0]+2,(files,outline,reading)
+            assert files[0]+files[2]<=outline[0]+2 and outline[0]+outline[2]<=reading[0]+2,(files,outline,reading)
             file_frame=snap(ui,out,f"{theme}-{width}-files-outline")
             # No duplicate More action; Local history is reached through the tab.
             ui.tap("more");eventually(lambda:live(ui,key="exit"),"More menu not open")

@@ -1230,6 +1230,14 @@ fn outline_rect(rt: &rune::Runtime<crate::workspace::State>, key: &str) -> [f32;
         .rect
 }
 
+fn heading_text(rt: &rune::Runtime<crate::workspace::State>, key: &str) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("missing {key}"))
+        .text
+}
+
 fn first_task_rect(rt: &rune::Runtime<crate::workspace::State>) -> [f32; 4] {
     rt.elements()
         .into_iter()
@@ -1249,13 +1257,17 @@ fn click_rect(rt: &mut rune::Runtime<crate::workspace::State>, r: [f32; 4]) {
     settle(rt);
 }
 
-/// #185: Pa sky approved moving the Outline to the right. The collapsed toggle
-/// must not cover the first task checkbox or leading content, and must stay
-/// clear of the right-edge scrollbar; the expanded panel opens on the right.
+/// #185: only the standalone Preview collapsed Outline toggle moves to the
+/// top-right, clear of the right scrollbar, the H1 title, and the first task
+/// checkbox. The Source / Split / Live Edit toolbar Outline button stays at the
+/// left end of the formatting toolbar, and the expanded Outline panel stays on
+/// the left of the document in every mode.
 #[test]
-fn outline_sits_on_the_right_and_leaves_the_first_task_checkbox_clickable() {
+fn preview_collapsed_outline_toggle_sits_top_right_and_everything_else_stays_left() {
     let f = Fixture::new();
-    let source = "- [ ] First task
+    let source = "# Task list title
+
+- [ ] First task
 
 ## Outline heading
 
@@ -1277,56 +1289,76 @@ Text body.
             let id = rt.state.active_id().unwrap();
             let label = format!("{mode} width={width} dark={dark}");
             assert!(!rt.state.outline, "{label}: outline starts collapsed");
+            let task_mode = rt.state.active_doc().unwrap().mode;
 
             let toggle = outline_rect(&rt, "outline-direct");
             let host = outline_rect(&rt, "document-with-outline");
             let host_right = host[0] + host[2];
-            assert!(
-                toggle[0] + toggle[2] / 2. > host[0] + host[2] / 2.,
-                "{label}: collapsed Outline toggle is not on the right: {toggle:?} host {host:?}"
-            );
-            assert!(
-                toggle[0] + toggle[2] <= host_right - 8. + 0.5,
-                "{label}: collapsed Outline toggle crowds the right scrollbar: {toggle:?}"
-            );
-            if rt.state.active_doc().unwrap().mode != Mode::Preview {
-                let visibility = outline_rect(&rt, "format-visibility");
+            if task_mode == Mode::Preview {
                 assert!(
-                    toggle[0] + toggle[2] <= visibility[0] + 0.5,
-                    "{label}: toolbar Outline toggle should sit just left of the visibility control"
+                    toggle[0] + toggle[2] / 2. > host[0] + host[2] / 2.,
+                    "{label}: collapsed Preview Outline toggle is not on the right: {toggle:?} host {host:?}"
                 );
-            }
-
-            let task_mode = rt.state.active_doc().unwrap().mode;
-            if task_mode != Mode::Editor {
+                assert!(
+                    toggle[0] + toggle[2] <= host_right - 8. + 0.5,
+                    "{label}: collapsed Preview Outline toggle crowds the right scrollbar: {toggle:?}"
+                );
+                let heading = outline_rect(&rt, &format!("heading-{id}-0"));
+                // The heading element spans the whole content column, so compare
+                // against the painted, left-aligned title text instead: it starts
+                // at the heading's left edge and is far narrower than half the column.
+                assert_eq!(heading_text(&rt, &format!("heading-{id}-0")).as_deref(), Some("Task list title"));
+                assert!(
+                    toggle[0] >= heading[0] + heading[2] / 2.,
+                    "{label}: collapsed Outline toggle {toggle:?} reaches into the left-aligned H1 title {heading:?}"
+                );
                 let task = first_task_rect(&rt);
                 assert!(
                     !overlaps(toggle, task),
                     "{label}: collapsed Outline toggle {toggle:?} overlaps first task {task:?}"
                 );
-                if task_mode != Mode::Live {
-                    click_rect(&mut rt, task);
-                    assert_eq!(
-                        rt.state.active_doc().unwrap().editor().text,
-                        source.replacen("- [ ]", "- [x]", 1),
-                        "{label}: clicking the first task checkbox must toggle it"
+                click_rect(&mut rt, task);
+                assert_eq!(
+                    rt.state.active_doc().unwrap().editor().text,
+                    source.replacen("- [ ]", "- [x]", 1),
+                    "{label}: clicking the first task checkbox must toggle it"
+                );
+                assert!(!rt.state.outline, "{label}: checkbox click must not open Outline");
+                chord_undo(&mut rt);
+                assert_eq!(rt.state.active_doc().unwrap().editor().text, source, "{label}: undo");
+            } else {
+                let toolbar = outline_rect(&rt, "markdown-format-toolbar");
+                assert!(
+                    toggle[0] >= toolbar[0] - 0.5 && toggle[0] <= toolbar[0] + 12.,
+                    "{label}: toolbar Outline toggle {toggle:?} is not at the left end of the formatting toolbar {toolbar:?}"
+                );
+                assert!(
+                    toggle[1] >= toolbar[1] - 0.5 && toggle[1] + toggle[3] <= toolbar[1] + toolbar[3] + 0.5,
+                    "{label}: toolbar Outline toggle {toggle:?} is outside the formatting toolbar {toolbar:?}"
+                );
+                let visibility = outline_rect(&rt, "format-visibility");
+                assert!(
+                    toggle[0] + toggle[2] <= visibility[0],
+                    "{label}: toolbar Outline toggle should stay left of the visibility control"
+                );
+                if task_mode != Mode::Editor {
+                    let task = first_task_rect(&rt);
+                    assert!(
+                        !overlaps(toggle, task),
+                        "{label}: toolbar Outline toggle {toggle:?} overlaps first task {task:?}"
                     );
-                    assert!(!rt.state.outline, "{label}: checkbox click must not open Outline");
-                    if task_mode == Mode::Preview {
-                        chord_undo(&mut rt);
-                        assert_eq!(rt.state.active_doc().unwrap().editor().text, source, "{label}: undo");
-                    } else {
-                        click_rect(&mut rt, task);
-                        assert_eq!(rt.state.active_doc().unwrap().editor().text, source, "{label}: second click restores");
-                    }
                 }
             }
 
             rt.click("outline-direct");
             settle(&mut rt);
             assert!(rt.state.outline, "{label}: Outline opens");
+            if task_mode == Mode::Editor {
+                // Source mode has no inline Outline panel.
+                continue;
+            }
             let panel = outline_rect(&rt, &format!("outline-panel-{id}"));
-            let reading_key = if rt.state.active_doc().unwrap().mode == Mode::Live {
+            let reading_key = if task_mode == Mode::Live {
                 rt.elements()
                     .into_iter()
                     .filter_map(|e| e.key)
@@ -1337,14 +1369,14 @@ Text body.
             };
             let reading = outline_rect(&rt, &reading_key);
             assert!(
-                panel[0] >= reading[0] + reading[2] - 1.,
-                "{label}: expanded Outline panel {panel:?} is not right of the document {reading:?}"
+                panel[0] + panel[2] <= reading[0] + 1.,
+                "{label}: expanded Outline panel {panel:?} is not left of the document {reading:?}"
             );
             assert!(
-                panel[0] + panel[2] <= host_right + 1.,
-                "{label}: expanded Outline panel exceeds the document area"
+                panel[0] >= host[0] - 1.,
+                "{label}: expanded Outline panel {panel:?} starts outside the document area {host:?}"
             );
-            if task_mode != Mode::Editor && task_mode != Mode::Live {
+            if task_mode != Mode::Live {
                 let task = first_task_rect(&rt);
                 click_rect(&mut rt, task);
                 assert_eq!(
