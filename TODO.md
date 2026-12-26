@@ -125,3 +125,46 @@
 ### P3 架构研究（仅记录，暂不实施）
 
 - [ ] Rust 可选功能模块动态库与延迟加载：先基于同一普通发行版测量冷启动首帧、首文档可读时间、RSS/PSS、各模块首次调用延迟；区分静态链接、启动即加载 DLL 与真正按需加载，并评估 `cdylib` + C ABI 的适配、打包、升级与跨平台成本。仅记录，未经后续明确同意不修改链接方式、不实施拆库或专项性能实验。
+
+## OpenCode / Rune 框架复用路线图（待分诊与排期）
+
+参考基线（2026-12-26 核对）：OpenCode `dev` 提交 `d31628b0d7cfbd9cb68dad2ad7cdec9c70736371`（`packages/desktop`，锁定 Rune `591bc516d500b169855c176a50eab40f38c11dec`）；Nomder `master` 锁定 Rune `60cc4d6173295bc40ed772d48fe60587ee4b1669` 及 `patches/*.lock`。以下新登记项均为 `Triage` / `agent:unassigned`，功能缺陷与既有排期优先；涉及较新 Rune API 的项目须先核对版本兼容。
+
+### 已有复用规划（保持原归属）
+
+- [x] **自动化架构护栏** [#177](https://github.com/patui/Nomder/issues/177)：依赖层/环检测、Rune 锁校验、文件行数与核心结构体字段棘轮。
+- [ ] **统一原生编辑框架** [#131](https://github.com/patui/Nomder/issues/131)：Phase A 已合并，Phase B 推进中（已借鉴 `scheduler/resolve.rs` 与 `overlay/dispatcher.rs` 理念）。
+- [ ] **分阶段原生启动** [#176](https://github.com/patui/Nomder/issues/176)：CPU-first、首帧后延迟非关键工作与后台 GPU 交接。
+- [ ] **隐私安全原生诊断采集与受控回放** [#178](https://github.com/patui/Nomder/issues/178)：`.runecap` 采集与合成夹具回放。
+- [ ] **标签驻留与大文档资源调度** [#179](https://github.com/patui/Nomder/issues/179)：active/parked 模型与 `opencode-code-view` 评估。
+- [ ] **快速本地开发编译配置** [#180](https://github.com/patui/Nomder/issues/180)：本地 `dev-fast` 配置，不削弱 Release 验收。
+- [ ] **统一原生界面动效** [#190](https://github.com/patui/Nomder/issues/190)：复用 Rune 弹簧/过渡与 `reduced-motion`。
+- [ ] **原生 Settings 架构与组件复用** [#191](https://github.com/patui/Nomder/issues/191)：两栏设置壳层、存储/校验与兼容迁移。
+
+### 新增待分诊复用项（`agent:unassigned`）
+
+- [ ] **统一 Keymap 表、应用级 `CommandRegistry` 与多阶段快捷键分发** [#198](https://github.com/patui/Nomder/issues/198)：单一跨平台 `Bind` 表（匹配、标签、键帽、未来快捷键覆写）、统一 `order` 排序表与启动校验。
+- [ ] **`StateSlots`、粗时钟 `AppEnv` 与 `&dyn *Host` 边界** [#199](https://github.com/patui/Nomder/issues/199)：隔离模块状态并降低单态化重编译；需先核对锁定 Rune 对 `Tracked` / `TrackedToken` 的支持。
+- [ ] **同窗 Portal 宿主层、`DialogSize` 预设与通用 UI 组件** [#200](https://github.com/patui/Nomder/issues/200)：规范化 `DialogSize` 与护栏、`toast` / `tooltip` / `focus` 环与主题令牌；`El::portal` / `OverlayTarget` / `EscapeBand` 需先核对 Rune 版本。
+- [ ] **无头模糊检索与紧凑路径索引** [#201](https://github.com/patui/Nomder/issues/201)：参考 `opencode-search`（零 UI 依赖，`Arc`/`Weak<PackedPaths>`），统一 Quick Open、Open Tabs、Outline 过滤与 Recent Files。
+- [ ] **YAML Frontmatter 属性预览（不改写源字节）** [#202](https://github.com/patui/Nomder/issues/202)：参考 `features/files/src/frontmatter.rs`，避免闭合 `---` 误渲染为 Setext 标题；另记录后续可独立评估的 `code_paths`、`link_tip`、`cache_budget`、`tree_machine`、`delimited`、`video`。
+- [ ] **静默轮询门控与跨平台堆回收预算** [#203](https://github.com/patui/Nomder/issues/203)：`tick-cadence` 结构化戳记门控、Windows/Linux/macOS 堆回收策略、`30 fps` 装饰动效封顶与热结构体 `size_of` 编译期锁（互补 #176 / #179）；需核对 `.trim_c_heap_at_rest` 与 `AnimRate`。
+- [ ] **评估 `rune-drive` 跨平台自动化驱动与脱敏 `.zip` 诊断包导出** [#204](https://github.com/patui/Nomder/issues/204)：互补 #178，统一 Linux/Windows 回放传输并补齐 `export-logs` 式脱敏打包（默认无监听端口、不自动上传）。
+- [ ] **扩展架构护栏、Rust 编译/栈帧规范与 Windows stderr 安全** [#205](https://github.com/patui/Nomder/issues/205)：补充 #177 的 `folder-shape`、`tables-check`、`clippy.toml` `disallowed-methods`、`diag_eprintln!` 与 `momo` / `Box<*Error>` / `#[cold]` 规范（关联 #180 / #194）；保留全部 Rust 单元测试。
+- [ ] **窄窗口自适应布局状态机** [#206](https://github.com/patui/Nomder/issues/206)：参考 `features/narrow`，统一 `< 768 px` 视图切换、抽屉/Sheet 与焦点恢复（关联已暂停的 #185）。
+- [ ] **共享异步初始化的 TLS 信任库** [#207](https://github.com/patui/Nomder/issues/207)：参考 `net-trust`，保持现有公开 HTTPS 图片隐私/SSRF 防护，评估 `reqwest` 复用或 `ureq` + `rustls` 方案。
+- [ ] **纯 Rust 安全解包、增量更新与 Windows 签名/安装基础件** [#208](https://github.com/patui/Nomder/issues/208)：参考 `tar-zst`、`update-delta`、`authenticode`、`win-install`、`features/updater`（严格 opt-in 检查，不引入静默后台联网）。
+
+### 低优先级观察项（暂不单独建任务）
+
+- **Windows 薄 EXE + DLL 启动拆分**（`apps/desktop-thin` + `apps/desktop-library`）：OpenCode 实测 Windows Defender 对新 EXE 首启扫描约 30–36 ms/MiB 而对旁置 DLL 不做同等扫描；可在 #176 Windows 冷启动实测阶段单独对照评估（区别于按功能拆 DLL 的研究项）。
+- **标签悬停预览卡片**（`features/tab-preview`）：大量打开标签场景下的防抖浮动预览卡片。
+- **编译期校验多语言框架**（`crates/opencode-i18n`）：当前界面保持英文，后续设计 `CommandTitle` 时可预留 `Key` 扩展位。
+
+### 明确不复用
+
+- 不引入 Psychoscript JS 插件运行时（`plugins/`、`opencode-plugin-runtime`、`opencode-plugin-spec`）。
+- 不将 Markdown 原文件切换为 SQLite / FTS5 存储（`opencode-storage`）；仅参考其仅驱逐干净未锁定缓存的策略（#179）。
+- 不引入 AI / 多服务端 / CEF 浏览器 / 终端 PTY / Office 侧车等相关 crate。
+- 不采纳 OpenCode Rule 7（禁止自动化单元测试）；保留 `nomder-core` / `nomder-app` 单元与集成测试及原生 UI 回放。
+- 不维护 `apps/web`（`wasm32` / WebGPU）目标。
