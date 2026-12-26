@@ -374,15 +374,12 @@ impl Document {
     pub(crate) fn resident(&self) -> bool {
         self.edit.is_some()
     }
-
     pub(crate) fn editor(&self) -> &TextEdit {
         self.edit.as_deref().expect("an editor requires a resident document")
     }
-
     pub(crate) fn editor_mut(&mut self) -> &mut TextEdit {
         self.loaded_editor_mut().expect("an editor requires a resident document")
     }
-
     pub(crate) fn loaded_editor_mut(&mut self) -> Option<&mut TextEdit> {
         self.edit.as_deref_mut()
     }
@@ -470,6 +467,8 @@ impl Document {
         self.residency.was_editor |= from.editor() || mode.editor();
         self.mode = mode;
         self.sync_live();
+        // Sleeping tab: record the mode only; hydration rebuilds the index (#82).
+        if !self.resident() { self.preview_pending = None; return; }
         if !mode.preview() {
             self.preview_pending = None;
             self.preview_text = None;

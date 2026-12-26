@@ -65,6 +65,12 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if crate::animated_images::set_reduced_motion(cx.system_reduced_motion()) {
         s.image_handles.borrow_mut().clear();
         s.remote_images.borrow_mut().forget_decoded();
+        // The reloaded first frames finish decoding in the background. Readiness is
+        // tracked as a count, so the replacements can settle on the same count as the
+        // handles dropped here and never trigger a repaint; forget the old count so the
+        // next poll publishes the reloaded images instead of leaving the alt-text
+        // placeholder until unrelated input (#60).
+        s.images_ready.set(usize::MAX);
     }
     cx.help_look(
         HelpLook::system(s.dark)

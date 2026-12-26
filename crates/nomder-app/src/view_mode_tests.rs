@@ -222,3 +222,161 @@ fn fallback_is_deferred_while_source_input_is_being_composed() {
     }
     assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Live);
 }
+
+// ---- Reopened #82: dormant restored tabs and focus after fallback ----
+
+fn command_z() -> rune::KeyEvent {
+    rune::KeyEvent {
+        key: rune::Key::Command('z'),
+        mods: rune::Mods {
+            ctrl: !cfg!(target_os = "macos"),
+            cmd: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|node| node.focused)
+        .and_then(|node| node.key)
+}
+
+/// Session with `count` tabs; the last one is active. Returns the session file.
+fn saved_session(f: &crate::menu_tests::Fixture, count: usize, mode: Mode) -> PathBuf {
+    use nomder_core::session::Session;
+    let files = (0..count)
+        .map(|i| f.file(&format!("doc-{count}-{i}-{mode:?}.md"), &format!("# Tiny document {i}\n\nContent {i}.\n")))
+        .collect::<Vec<_>>();
+    let session_path = f.0.join(format!("session-{count}-{mode:?}"));
+    let mut first = State {
+        session: Session::load(session_path.clone()),
+        ..Default::default()
+    };
+    first.close(0);
+    first.open(&files);
+    for d in &mut first.docs {
+        d.mode = mode;
+    }
+    first.persist_session();
+    session_path
+}
+
+fn restored_runtime(session_path: PathBuf) -> Runtime<State> {
+    use nomder_core::session::Session;
+    let mut state = State {
+        session: Session::load(session_path),
+        ..Default::default()
+    };
+    state.restore_session();
+    let mut rt = crate::app::build()
+        .with_state(state)
+        .headless_runtime((957., 522.), rune::Env::new(false, 1.0));
+    rt.frame(0.0);
+    settle(&mut rt);
+    rt
+}
+
+#[test]
+fn hiding_modes_with_dormant_restored_tabs_never_panics_or_hydrates_them() {
+    let f = crate::menu_tests::Fixture::new();
+    // Every restorable mode, every mode that can be hidden, several tab counts.
+    for stored in [Mode::Preview, Mode::Split, Mode::Editor] {
+        for hidden in ["preview", "split", "live", "source"] {
+            for count in [2usize, 3, 5] {
+                let session = saved_session(&f, count, stored);
+                let mut rt = restored_runtime(session);
+                assert_eq!(rt.state.docs.len(), count, "{stored:?} {hidden} {count}");
+                let dormant_before = rt.state.docs.iter().filter(|d| !d.resident()).count();
+                assert_eq!(dormant_before, count - 1, "inactive restored tabs stay dormant");
+                crate::workspace::DISK_HYDRATIONS.with(|c| c.set(0));
+                open_settings(&mut rt);
+                hide(&mut rt, hidden);
+                settle(&mut rt);
+                let hydrations = crate::workspace::DISK_HYDRATIONS.with(|c| c.get());
+                assert_eq!(hydrations, 0, "hiding {hidden} must not materialize sleeping tabs");
+                assert_eq!(
+                    rt.state.docs.iter().filter(|d| !d.resident()).count(),
+                    dormant_before,
+                    "{stored:?} {hidden} {count}"
+                );
+                for d in &rt.state.docs {
+                    assert!(
+                        rt.state.mode_available(d.mode) || d.large.is_some(),
+                        "tab kept hidden mode {:?} after hiding {hidden} (stored {stored:?})",
+                        d.mode
+                    );
+                }
+                // Activating a sleeping tab later loads it in an available mode.
+                let sleeping = rt.state.docs.iter().find(|d| !d.resident()).map(|d| d.id).unwrap();
+                rt.state.activate_tab(sleeping);
+                settle(&mut rt);
+                let d = rt.state.active_doc().expect("activated tab hydrated");
+                assert!(rt.state.mode_available(d.mode), "activated tab mode {:?}", d.mode);
+                assert!(!d.editor().text.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn dormant_tab_falls_back_to_live_when_live_is_the_nearest_enabled_mode() {
+    let f = crate::menu_tests::Fixture::new();
+    let session = saved_session(&f, 2, Mode::Split);
+    let mut rt = restored_runtime(session);
+    open_settings(&mut rt);
+    hide(&mut rt, "split");
+    hide(&mut rt, "source");
+    settle(&mut rt);
+    // Split -> Live is the deterministic fallback; a sleeping tab must not be
+    // treated as "Live unsupported" merely because its body is not loaded.
+    for d in &rt.state.docs {
+        assert_eq!(d.mode, Mode::Live, "resident={}", d.resident());
+    }
+    let sleeping = rt.state.docs.iter().find(|d| !d.resident()).map(|d| d.id).unwrap();
+    rt.state.activate_tab(sleeping);
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Live);
+}
+
+#[test]
+fn closing_settings_after_active_fallback_returns_focus_and_keyboard_undo() {
+    let path = doc("focus.md", "# Title\n\nBody text\n");
+    let mut rt = runtime(&[path]);
+    rt.click("mode-split");
+    settle(&mut rt);
+    rt.state.active_doc_mut().unwrap().editor_mut().insert("X");
+    settle(&mut rt);
+    let source = rt.state.active_doc().unwrap().editor().text.clone();
+    assert!(source.starts_with('X'));
+
+    open_settings(&mut rt);
+    hide(&mut rt, "split");
+    assert_eq!(mode(&rt), Mode::Live);
+    rt.click("settings-back");
+    settle(&mut rt);
+    assert_eq!(focused(&rt).as_deref(), Some("input"), "editing surface regains focus");
+    rt.key(command_z());
+    settle(&mut rt);
+    assert_ne!(
+        rt.state.active_doc().unwrap().editor().text,
+        source,
+        "Ctrl+Z right after closing Settings undoes the edit"
+    );
+}
+
+#[test]
+fn closing_settings_without_active_fallback_keeps_previous_focus_return() {
+    let path = doc("focus-preview.md", "# Title\n\nBody text\n");
+    let mut rt = runtime(&[path]);
+    rt.click("mode-preview");
+    settle(&mut rt);
+    open_settings(&mut rt);
+    hide(&mut rt, "split");
+    assert_eq!(mode(&rt), Mode::Preview);
+    rt.click("settings-back");
+    settle(&mut rt);
+    assert_ne!(focused(&rt).as_deref(), Some("input"));
+    assert!(!rt.state.view_mode_refocus());
+}

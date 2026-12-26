@@ -4,6 +4,24 @@ use super::{Document, Mode, State};
 use nomder_core::view_modes::{Available, ViewMode};
 use rune::Tx;
 
+thread_local! {
+    // The active tab fell back to an editing mode while Settings was open; closing
+    // Settings returns keyboard focus to that editing surface (#82). Thread-local so
+    // the State record stays within its architecture ceiling.
+    static VIEW_MODE_REFOCUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl State {
+    #[cfg(test)]
+    pub(crate) fn view_mode_refocus(&self) -> bool {
+        VIEW_MODE_REFOCUS.with(|flag| flag.get())
+    }
+
+    pub(crate) fn take_view_mode_refocus(&mut self) -> bool {
+        VIEW_MODE_REFOCUS.with(|flag| flag.replace(false))
+    }
+}
+
 pub(crate) fn to_view(mode: Mode) -> ViewMode {
     match mode {
         Mode::Editor => ViewMode::Source,
@@ -49,7 +67,9 @@ impl State {
             return Mode::Editor;
         }
         let mut target = self.fallback_mode(d.mode);
-        if target == Mode::Live && !d.supports_live() {
+        // A sleeping tab has not loaded its body yet, so Live support is unknown;
+        // it is re-checked by `enforce_view_modes_if_needed` once hydrated.
+        if target == Mode::Live && d.resident() && !d.supports_live() {
             // Live cannot host this document; prefer Source, then Split, then Preview.
             let available = self.available_modes();
             target = [Mode::Editor, Mode::Split, Mode::Preview]
@@ -69,6 +89,14 @@ impl State {
     /// changes, exactly as an ordinary view switch does.
     pub(crate) fn enforce_view_modes(&mut self) {
         let mut pending = false;
+        let active = self.active_id();
+        let active_before = self
+            .docs
+            .iter()
+            .find(|d| Some(d.id) == active)
+            .map(|d| d.mode);
+        let mut switched = 0usize;
+        let mut dormant_switched = 0usize;
         for i in 0..self.docs.len() {
             let d = &self.docs[i];
             if d.mode != Mode::Editor || self.mode_available(Mode::Editor) {
@@ -85,8 +113,33 @@ impl State {
                 continue;
             }
             d.sync_mode(target);
+            switched += 1;
+            if !d.resident() {
+                dormant_switched += 1;
+            }
         }
         self.view_mode_fallback_pending = pending;
+        let active_after = self
+            .docs
+            .iter()
+            .find(|d| Some(d.id) == active)
+            .map(|d| d.mode);
+        // The fallback ran while Settings held keyboard focus. When Settings closes,
+        // return focus to the editing surface the active tab fell back into (#82).
+        if self.settings.is_open()
+            && active_before != active_after
+            && active_after.is_some_and(Mode::editor)
+        {
+            VIEW_MODE_REFOCUS.with(|flag| flag.set(true));
+        }
+        if switched > 0 || pending {
+            crate::app_log::app_log!(crate::app_log::Level::Info, "view_modes", "availability_fallback",
+                "tabs" => crate::app_log::Value::Count(self.docs.len() as u64),
+                "switched" => crate::app_log::Value::Count(switched as u64),
+                "dormant_switched" => crate::app_log::Value::Count(dormant_switched as u64),
+                "deferred" => crate::app_log::Value::Flag(pending),
+                "refocus_on_settings_close" => crate::app_log::Value::Flag(VIEW_MODE_REFOCUS.with(|flag| flag.get())));
+        }
         if pending {
             self.status = "Finish the current input before switching views.".into();
         }
