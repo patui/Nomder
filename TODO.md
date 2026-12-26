@@ -13,6 +13,16 @@
 
 不引入 Kiri 的 SSH、十六进制、PDF 批注、CSV 筛选等偏离 Markdown 主线的功能。主题/动效、启动仅参考其规范和延迟加载经验，已有 [#190](https://github.com/patui/Nomder/issues/190)、[#191](https://github.com/patui/Nomder/issues/191)、[#176](https://github.com/patui/Nomder/issues/176)、[#212](https://github.com/patui/Nomder/issues/212) 等任务保持原归属。
 
+### 统一原生主题体系（建议 P1，待认领与分期验收）
+
+- [ ] **Kiri-inspired 主题子系统** [#227](https://github.com/patui/Nomder/issues/227)。不以增加几组 HEX 为目标；用单一语义 Token、原生 Rune 适配和可生成/验证的主题模型贯通 Workspace、Source / Live Edit / Split / Preview、Outline、History 及 Settings。默认保留现有 Codex 式中性配色，避免主题强制变化；Nomder/GitHub 预览排版、字体和缩放保持独立。
+  - [ ] **T0 架构审计与设计**：核对 Kit、MarkdownStyle、编辑器/DiffView、自定义 Palette/Ink 及存储接口，明确 Token、状态/预览/持久化与复用边界，评审后再实施。
+  - [ ] **T1 默认主题迁移**：单一语义颜色模型与适配层，保持现有视觉及高对比回退；先基础壳层，再四种编辑模式、History 等真实窗口验收，不同时重构界面。
+  - [ ] **T2 生成式主题**：参考 [Kiri OKLCH 生成器](https://github.com/ErikHellman/kiri/blob/main/scripts/themes/make-themes.py)，静态确定性生成 sRGB、色域/对比度校正、完整色值测试。默认 Neutral/Graphite 类＋可选暖色、抹茶、青蓝，淡紫/樱粉经视觉审核再加；Light/Dark/High Contrast 变体。正文/代码常规 ≥4.5:1，高对比主要正文/代码 ≥7:1，焦点/光标 ≥3:1；验证选区、链接、diff、警告和实际合成像素。
+  - [ ] **T3 Settings 与瞬时主题预览**：选择、悬停/键盘预览、恢复默认、系统外观/对比度；预览不落盘，确认才保存，取消/退出/陈旧回调恢复已保存主题。版本化配置保持旧版设置兼容；磁盘失败真实提示。
+  - [ ] **T4 Style Gallery 与真实窗口验收**：复用实际控件展示全部 Token 与状态；按现有回归框架 #221 验证真实帧、浅深/高对比、宽窄/DPI、四种编辑模式、未保存内容、光标/选区/滚动及 Undo/Redo 不变，Windows ARM64 实机单独验证。静态验收后再接 #190 的原生动效，减少动效时立即切换。
+- 协作：#227 负责主题权威数据与色彩模型；[#200](https://github.com/patui/Nomder/issues/200) 负责共享控件/浮层并消费主题 Token，#191 负责 Settings 框架，#190 负责动效原语，#131 保持统一视图契约。不得并行建立两套 theme 或修改其他 BOT 的范围。不照搬 Liquid Glass、AppKit、WebView，不开启额外依赖或 CI。
+
 ## 大文件阅读
 
 - [x] **先突破 64 MiB 只读上限，不放开 16 MiB 编辑上限。**
