@@ -22,7 +22,120 @@ pub(crate) const HEADING_TOP_MARGIN: f32 = 16.;
 /// preview viewport's top, regardless of the current scroll position. The jump
 /// is programmatic and clamps at the document's ends.
 pub(crate) fn scroll_heading_to_top(tx: &mut rune::Tx, id: u64, index: usize) {
-    tx.scroll_key_to(format!("heading-{id}-{index}"), HEADING_TOP_MARGIN);
+    let generation = HEADING_JUMP_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    // The target may already be mounted: measure where its painted text sits inside the
+    // keyed block before this commit, so the jump lands the text itself at the margin.
+    tx.read_elements(move |_: &mut State, elements, tx| {
+        let inset = painted_heading_inset(elements, id, index).unwrap_or(0.);
+        tx.scroll_key_to(format!("heading-{id}-{index}"), HEADING_TOP_MARGIN - inset);
+    });
+    // A target that was not mounted yet is corrected from the polls that follow the jump.
+    HEADING_JUMP_PENDING.with(|pending| {
+        *pending.borrow_mut() = Some(PendingHeadingJump { id, index, generation, polls: 0 });
+    });
+}
+
+static HEADING_JUMP_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct PendingHeadingJump {
+    id: u64,
+    index: usize,
+    generation: u64,
+    polls: u8,
+}
+
+thread_local! {
+    static HEADING_JUMP_PENDING: std::cell::RefCell<Option<PendingHeadingJump>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Polls to keep watching a heading jump while its windowed layout settles.
+const HEADING_CORRECTION_POLLS: u8 = 12;
+
+/// Finish a heading jump whose target was not mounted when it was requested: once the
+/// windowed block is laid out, move its painted heading text (not just the keyed wrapper,
+/// which includes the collapsed top margin as padding) to [`HEADING_TOP_MARGIN`] (#59).
+pub(crate) fn poll_heading_top_align(tx: &mut rune::Tx) {
+    let Some((id, index, generation)) = HEADING_JUMP_PENDING.with(|pending| {
+        pending.borrow().as_ref().map(|p| (p.id, p.index, p.generation))
+    }) else {
+        return;
+    };
+    if HEADING_JUMP_GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+        HEADING_JUMP_PENDING.with(|pending| *pending.borrow_mut() = None);
+        return;
+    }
+    tx.read_elements(move |s: &mut State, elements, tx| {
+        let done = HEADING_JUMP_PENDING.with(|pending| {
+            let mut pending = pending.borrow_mut();
+            let Some(p) = pending.as_mut() else { return true };
+            if p.generation != generation || HEADING_JUMP_GENERATION.load(std::sync::atomic::Ordering::Relaxed) != generation {
+                return false;
+            }
+            p.polls += 1;
+            let expired = p.polls > HEADING_CORRECTION_POLLS;
+            let rect = |key: String| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key.as_str()))
+                    .map(|e| e.rect)
+            };
+            let active = s.active_id() == Some(id);
+            if !active || expired {
+                return true;
+            }
+            let (Some([_, top, _, height]), Some(inset), Some(wrapper)) = (
+                rect(format!("scroll-{id}")),
+                painted_heading_inset(elements, id, index),
+                rect(format!("heading-{id}-{index}")),
+            ) else {
+                return false;
+            };
+            let painted_rel = wrapper[1] + inset - top;
+            let wrapper_rel = wrapper[1] - top;
+            if inset <= 0.5 || (painted_rel - HEADING_TOP_MARGIN).abs() <= 0.5 {
+                return true;
+            }
+            // Only nudge a jump that left the keyed block at the margin. A block clamped at
+            // the document end, or a view the reader has since scrolled, is left alone.
+            let placed_by_jump =
+                wrapper_rel <= HEADING_TOP_MARGIN + 0.5 && wrapper_rel >= HEADING_TOP_MARGIN - inset - 1.;
+            if !placed_by_jump || painted_rel >= height {
+                return true;
+            }
+            tx.scroll_key_to(format!("heading-{id}-{index}"), HEADING_TOP_MARGIN - inset);
+            true
+        });
+        if done {
+            HEADING_JUMP_PENDING.with(|pending| {
+                let mut pending = pending.borrow_mut();
+                if pending.as_ref().is_some_and(|p| p.generation == generation) {
+                    *pending = None;
+                }
+            });
+        }
+    });
+    tx.wake_after(std::time::Duration::ZERO);
+}
+
+/// Distance from the top of the keyed element `heading-{id}-{index}` to the heading text
+/// actually painted for it, or `None` when the heading is not mounted.
+///
+/// In the ordinary preview the key sits on the heading itself (its top margin is outside the
+/// keyed box). A windowed preview instead keys the virtual block wrapper, which carries the
+/// collapsed top margin as inner padding, so the painted heading starts below the key.
+fn painted_heading_inset(elements: &[rune::ElementInfo], id: u64, index: usize) -> Option<f32> {
+    let key = format!("heading-{id}-{index}");
+    let wrapper = elements.iter().find(|e| e.key.as_deref() == Some(key.as_str()))?;
+    if wrapper.role == "heading" {
+        return Some(0.);
+    }
+    let prefix = format!("{}/", wrapper.path);
+    let painted = elements
+        .iter()
+        .filter(|e| e.role == "heading" && e.path.starts_with(&prefix))
+        .map(|e| e.rect[1])
+        .min_by(f32::total_cmp)?;
+    Some((painted - wrapper.rect[1]).max(0.))
 }
 
 pub(super) fn windowed(d: &Document) -> bool {
@@ -390,3 +503,4 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         .h_full()
         .min_w(0.)
 }
+
