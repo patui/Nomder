@@ -11,11 +11,11 @@
 在干净的独立工作树准备锁定的 Rune，设置任务专用的 `CARGO_TARGET_DIR`。下面的检查使用 Python 3.11 或更高版本及 Pillow。每次使用新的输出目录。测试只在该目录内生成合成文件、配置、日志和截图。
 
 ```powershell
-cargo build --locked -p nomder --features rune/tooling --bin nomder
+cargo rustc --locked -p nomder --features rune/tooling --bin nomder -- -C link-arg=/STACK:16777216
 py -3 -B tests/verify-history-contract.py --binary "$env:CARGO_TARGET_DIR/debug/nomder.exe" --commit (git rev-parse HEAD) --out "$env:CARGO_TARGET_DIR/history-window" --window
 ```
 
-检查取消后重新打开、未保存内容的安全快照、手动保存、一次撤销和重做，以及确认期间外部替换文件时的拒绝。省略 `--window` 可通过实时离屏模式复跑。窗口回放使用 Rune 的进程管道，不能证明物理屏幕的显示时间。迟到、重复及文档模型替换等时序由 Rust 测试单独验证。
+上述 MSVC 命令仅为本次开发版可执行文件预留 16 MiB 主线程栈，避免未优化的 ARM64 构建打开文档时栈溢出，不改变 Release 配置。检查取消后重新打开、未保存内容的安全快照、手动保存、一次撤销和重做，以及确认期间外部替换文件时的拒绝。Windows 保持原文件句柄打开，测试先移走样例文件再换入另一个文件，并验证文件身份确实变化。省略 `--window` 可通过实时离屏模式复跑。窗口回放使用 Rune 的进程管道，不能证明物理屏幕的显示时间。迟到、重复及文档模型替换等时序由 Rust 测试单独验证。
 
 ## 原有行为与兼容性
 
