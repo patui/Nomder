@@ -143,7 +143,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // row hit tickets and publish one coherent geometry when the actual
     // presentational handles resolve, including equal aggregate ready counts.
     if let Some(l)=s.active_doc_mut().and_then(|d|d.live.as_mut())
-        &&!l.view.images.is_empty()&&(image_ready_changed||remote_result||l.image_layout.needs_refresh()){
+        &&(!l.view.images.is_empty()||!l.view.inline_images.is_empty())&&(image_ready_changed||remote_result||l.image_layout.needs_refresh()){
         l.rows.invalidate();tx.instant();changed=true;
     }
     let poll_interval = Duration::from_secs(1);

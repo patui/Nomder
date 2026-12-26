@@ -166,7 +166,7 @@ pub(super) fn inline_images(src:&str,p:&Projection)->Vec<InlineImage>{
     use pulldown_cmark::{LinkType,Parser};
     let mut out=Vec::new();
     for (event,range) in Parser::new_ext(src,crate::wysiwyg_projection::editing_options()).into_offset_iter(){
-        let Event::Start(Tag::Image{link_type:LinkType::Inline,dest_url,..})=event else{continue};
+        let Event::Start(Tag::Image{link_type:LinkType::Inline|LinkType::Reference|LinkType::Collapsed|LinkType::Shortcut,dest_url,..})=event else{continue};
         if out.len()>=MAX_INLINE_IMAGES{break}
         let Some(raw)=src.get(range.clone()) else{continue};
         if !raw.starts_with("![")||raw.contains(['\r','\n'])||dest_url.is_empty(){continue}
@@ -178,8 +178,14 @@ pub(super) fn inline_images(src:&str,p:&Projection)->Vec<InlineImage>{
         if p.raw_blocks.iter().any(|b|b.range.start<end&&start<b.range.end){continue}
         if p.code_blocks.iter().any(|c|c.visible.start<end&&start<c.visible.end){continue}
         let alt={
-            let spell=spelling(raw);
-            spell.and_then(|s|punctuation_unescape(raw.get(s.alt)?)).unwrap_or_default()
+            if let Some(spell)=spelling(raw){
+                raw.get(spell.alt).and_then(punctuation_unescape).unwrap_or_default()
+            }else{
+                closer(raw.as_bytes(),2,raw.len(),b']',b"[")
+                    .and_then(|close|raw.get(2..close))
+                    .and_then(punctuation_unescape)
+                    .unwrap_or_default()
+            }
         };
         out.push(InlineImage{source:range.clone(),display:start..end,alt,destination:dest_url.to_string()});
     }
