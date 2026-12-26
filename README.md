@@ -45,7 +45,7 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 
 ## 界面截图
 
-以下六张为 **历史真实应用截图**，2026-12-23 在 Linux 软件 Vulkan 环境中采集，使用独立示例 Markdown 文件和 v0.2.23（提交 [8c52f70](https://github.com/patui/Nomder/commit/8c52f70a8085d1bb030d5eba01a19567e73e279b)）。它们展示已有工作区、编辑器、历史和设置，不代表 v0.2.24 的全部最新交互；新版本截图将由当前源码的实际运行程序采集。采集来源见 [截图记录](screenshots/current-ui-manifest.json)。
+以下七张为 **2026-12-26 采集的真实应用截图**，使用 v0.2.24 源码预览（提交 [fd7b572](https://github.com/patui/Nomder/commit/fd7b5729617d404080d56aacffa147a356bda811)）的实际 Release 程序，在 Linux x86_64 软件 Vulkan 环境中使用独立示例 Markdown 文件拍摄，尺寸为 1440 × 900。截图不是设计稿，Windows 实机表现需另行验证。采集来源见 [截图记录](screenshots/current-ui-manifest.json)。
 
 ### 多根工作区与阅读
 
@@ -54,6 +54,10 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 ### 专业源码编辑
 
 ![Nomder 原生 Markdown 编辑器：工具栏、行号和语法高亮](screenshots/nomder-editor-current.png)
+
+### 实时编辑（Live Edit）
+
+![Nomder 原生 Live Edit：格式化正文、表格及编辑工具栏](screenshots/nomder-live-current.png)
 
 ### 分栏编辑与预览
 
