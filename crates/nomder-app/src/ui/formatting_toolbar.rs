@@ -76,11 +76,8 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
             } else { false }
         });
     // The collapsed Source outline affordance stays in the document toolbar,
-    // so it never paints above editable source line numbers.
-    if !super::outline::shown(s) {
-        body=body.child(super::outline::toggle_button(s,p,false));
-        if visible{body=body.child(separator(p));}
-    }
+    // so it never paints above editable source line numbers. It is placed at
+    // the toolbar's right end below.
     if visible {
         let direct=|spec:Spec| {
             let cell=spec.cell_inline_action().and_then(|a|s.live_cell_format_target(a));
@@ -157,7 +154,15 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: &Palette, width: f32, overlays: &mu
     insert::dialog(s, k, overlays);
     let caption = if visible { "Hide" } else { "Show formatting toolbar" };
     let label = if visible { "Hide formatting toolbar" } else { caption };
-    body = body.child(el().grow(1.).min_w(0.)).child(
+    body = body.child(el().grow(1.).min_w(0.));
+    // Right-side Outline (#185): the collapsed control sits at the right end of
+    // the toolbar in Source, Split, and Live Edit, matching the top-right
+    // Preview toggle and the right-side expanded panel. It follows the spacer so
+    // the Hide/Show formatting control keeps its place at the far right.
+    if !super::outline::shown(s) {
+        body=body.child(super::outline::toggle_button(s,p,false));
+    }
+    body = body.child(
         control(k, "format-visibility", caption, label, true, |s, tx| {
             s.dismiss_source_insert();
             #[cfg(feature = "table-structure-edit")]

@@ -155,18 +155,26 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // The document owns its own Outline. It must not occupy the Files
         // workspace or the title/tab bar; the collapsed control is an overlay
         // in the document margin, rather than a permanently reserved rail.
+        // Pa sky approved placing the document Outline on the right side (#185):
+        // the collapsed toggle no longer covers leading content such as the H1
+        // title or the first task checkbox.
         let document = if show_outline {
             row().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
-                .child(outline::pane(s, &p, doc_width))
-                .child(el().w(1.).h_full().fill(divider))
                 .child(document)
+                .child(el().w(1.).h_full().fill(divider))
+                .child(outline::pane(s, &p, doc_width))
         } else {
             let wrapper=col().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
                 .child(document);
             // Source has a line-number gutter at this edge. Put its Outline
             // control in the document toolbar rather than cover gutter text.
             if d.editable()&&d.mode.editor(){wrapper}
-            else{wrapper.child(outline::toggle_button(s, &p, false).absolute(2., 3.))}
+            else {
+                // Top-right, inset past the 8pt document scrollbar so the
+                // control neither covers the scrollbar nor leading text.
+                let host = row().absolute(0., 3.).w_full().justify_end().pr(16.);
+                wrapper.child(host.child(outline::toggle_button(s, &p, false)))
+            }
         };
         body = body.child(if d.editable() && d.mode.editor() {
             let band = formatting_toolbar::toolbar(s, &k, &p, doc_width, &mut overlays);

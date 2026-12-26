@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix="nomder-ui-") as tmp:
     assert all(node(menu, key) for key in
                ["open", "new", "save", "save-as", "show-find", "reload", "settings", "exit"])
     # #173: Outline left the More menu; its current entry is the independent
-    # outline-direct toggle (collapsed: top-left of the document area).
+    # outline-direct toggle (collapsed: top-right of the document area, #185).
     assert node(menu, "outline") is None, "retired More > Outline entry reappeared"
     outline_entry = node(menu, "outline-direct")
     assert outline_entry and outline_entry.get("label") == "Show Outline", outline_entry
