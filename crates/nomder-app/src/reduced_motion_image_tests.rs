@@ -129,8 +129,10 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Writes a fresh NIMG1 cache entry in the on-disk format used by remote images.
 fn seed_remote_cache(cache_dir: &std::path::Path, url: &str, body: &[u8]) {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(cache_dir).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(cache_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -145,6 +147,7 @@ fn seed_remote_cache(cache_dir: &std::path::Path, url: &str, body: &[u8]) {
     bytes.extend_from_slice(body);
     let path = cache_dir.join(format!("{key}.nimg"));
     std::fs::write(&path, bytes).unwrap();
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
