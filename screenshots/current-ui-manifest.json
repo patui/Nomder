@@ -1,13 +1,20 @@
 {
-  "source_commit": "8c52f70a8085d1bb030d5eba01a19567e73e279b",
-  "binary_sha256": "d0b813ded17d5e9ae0d95f67e814e21ff492c39fc1a7c0e45eca695afd3b339b",
-  "capture": "Actual Linux software Vulkan framebuffer, synthetic local documents only",
+  "source_commit": "fd7b5729617d404080d56aacffa147a356bda811",
+  "binary_sha256": "2193f65dfe7b18a5fedd470f294fcb705cc9c57895a95736c9335f7f7dc1633a",
+  "capture": "Actual Nomder Rune framebuffer, Linux x86_64 software Vulkan, synthetic local documents, scale 1",
+  "captured_at_utc": "2026-12-26T06:32:05.608357+00:00",
+  "size": [
+    1440,
+    900
+  ],
   "png": {
-    "nomder-preview-current.png": "583258e32e80ff81960a9fb9c16e2a5b1323c733d10f472bb98c454128256c72",
-    "nomder-split-current.png": "0080584f79a2b477b4bd63d9a6bafd78dccb1e9db2ab64943de9f90361eb46b6",
-    "nomder-editor-current.png": "3d027ea60c78bc58c50b4f54a9f8f5afea0855b3d846f5c5e07dfc14c0e105d7",
-    "nomder-history-current.png": "040e83f452ebc8c06a0017e16a1d05dd299c31b076201e44c18265d94ff3ad63",
-    "nomder-dark-current.png": "98bdeac44c109f43f926143aa4bd13f416eaf33a433e3e55cd9171174c47e9ba",
-    "nomder-settings-current.png": "7fae2b666d487d4e5c14e56f665071e85831b723e44f857c21f5190e0a4a38b4"
-  }
+    "nomder-preview-current.png": "c52a5e1c2060da02cc0b5607e7dc65ccdf95a6d662e41ba8308999b61454c64f",
+    "nomder-editor-current.png": "c41ae5884bc5bfd36f91a5ba0eb3d2aa88439e8e5d31e77ac58a0a267b5cb421",
+    "nomder-live-current.png": "6533a41c266155ae20d0740211583c796356a3f4e7b5c2e0cbc49bdef3ea053e",
+    "nomder-split-current.png": "fffa6783bf88f37327c8476206a549d45796511d1e5349b861884562845a1495",
+    "nomder-settings-current.png": "e7ac3049ab455de99ece1939495149727c6b71c4cc406b8a0b87d0fa4a00991e",
+    "nomder-dark-current.png": "b1841c39e942bf4128a0efacc68c212f9d4f80eedab5b6a11ddca4ede4375171",
+    "nomder-history-current.png": "d4c6e9eecfe9bedf198f7499e1210ac85c291ed13515bfcf4149e985904270cd"
+  },
+  "errors": {}
 }
