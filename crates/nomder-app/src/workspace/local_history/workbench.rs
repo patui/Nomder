@@ -4,18 +4,36 @@
 use super::{Intent, Live, State};
 use crate::ui::history_view::{Host, Request, model::{Model, Ready, Stamp, rows_from_workbench}};
 use nomder_core::history::{DocId,WorkbenchPage,adapter::{Binding,Input,PreparedRestore}};
+use nomder_core::editor_contract::{
+    AccessError, DocumentId, EffectOwner, Generation, PendingReceipt, ReceiptError,
+    RequestId, ResidentWrite, Revision, SourceStamp,
+};
+use crate::app_log::{Level, Value, app_log};
 use super::{service::Text,super::{Mode,tab_rename::HistorySource}};
 use crate::ui::history_view::model::RestoreStage;
 use std::sync::Arc;
 mod whole_restore;
-#[derive(Clone)]struct VerifiedSelection{stamp:Stamp,doc:DocId,target:u64,source:Arc<HistorySource>,generation:u64}
+#[derive(Clone)]struct VerifiedSelection{stamp:Stamp,doc:DocId,target:u64,source:Arc<HistorySource>,working:SourceStamp}
+
+/// Retain the route's instance identity and confirmation, not a parallel
+/// identifier that could collide with a reopened History workbench.
+struct RestoreOwner {
+    route: Stamp,
+    confirmation: u64,
+}
+impl PartialEq for RestoreOwner {
+    fn eq(&self, other: &Self) -> bool {
+        self.route.same(&other.route) && self.confirmation == other.confirmation
+    }
+}
+impl Eq for RestoreOwner {}
 use rune::{Key, KeyEvent, Tx};
 use std::{thread::{self, JoinHandle}, time::Duration};
 
 struct Screen {
     binding: Live,
     revision: u64,
-    working: Option<(u64,bool)>,
+    working: Option<(SourceStamp,bool)>,
     origin_offset: Option<[f32; 2]>,
     source_focus: bool,
 }
@@ -29,7 +47,7 @@ pub(crate) struct Workbench {
     running: Option<(Stamp, JoinHandle<Compared>)>,
     queued: Option<Job>,
     proof: Option<VerifiedSelection>,
-    preparing: Option<u64>,
+    preparing: Option<PendingReceipt<RestoreOwner>>,
     // A rejected/stale restore must not be silently replaced by an automatic
     // comparison of the new working copy. Require deliberate re-selection.
     reselect_after_restore_change: bool,
@@ -77,8 +95,42 @@ fn when(seconds:u64)->(String,String){
     if seconds>253402300799 {return ("Unknown date".into(),"Unknown time".into())}
     format_local(rune::LocalTime::at((seconds*1000) as i64))
 }
-fn working_stamp(d:&crate::workspace::Document)->Option<(u64,bool)>{
-    (d.editable()&&d.resident()).then(||(d.editor().content_revision(),d.bom))
+// Rune preserves model_id through view clones, while existing Document replacement
+// and hydration construct a fresh TextEdit. This is that native model identity,
+// not a separately minted path or session generation.
+fn native_identity(edit: &rune::TextEdit) -> (Generation, Revision) {
+    (Generation(edit.model_id()), Revision(edit.content_revision()))
+}
+
+fn source_stamp(d: &crate::workspace::Document) -> Option<SourceStamp> {
+    if !d.editable() || !d.resident() { return None; }
+    let (generation, revision) = native_identity(d.editor());
+    Some(SourceStamp { document: DocumentId(d.id), generation, revision })
+}
+fn working_stamp(d: &crate::workspace::Document) -> Option<(SourceStamp, bool)> {
+    source_stamp(d).map(|stamp| (stamp, d.bom))
+}
+
+/// The final borrow checks the actual native model after returning to the
+/// document view. The existing history adapter still verifies exact bytes,
+/// safety snapshots, path identity and disk conflicts before this boundary.
+fn restore_editor(
+    d: &mut crate::workspace::Document, expected: SourceStamp,
+) -> Result<&mut rune::TextEdit, AccessError> {
+    let writable = d.editable() && !d.disk_changed && !d.live_guarded()
+        && !d.editor().is_secure() && !d.editor().is_composing();
+    let document = DocumentId(d.id);
+    ResidentWrite::acquire(expected, document, d.loaded_editor_mut(), writable, native_identity)
+        .map(ResidentWrite::into_buffer)
+}
+
+fn receipt_code(result: Result<(), ReceiptError>) -> &'static str {
+    match result {
+        Ok(()) => "accepted",
+        Err(ReceiptError::WrongRequest) => "wrong_request",
+        Err(ReceiptError::AlreadyConsumed) => "consumed",
+        Err(ReceiptError::OwnerChanged) => "owner_changed",
+    }
 }
 
 impl State {
@@ -143,8 +195,14 @@ impl State {
             Request::CancelRestore=>self.cancel_history_restore(),
             Request::Restore(stamp,part)=>{if self.history_restore_selection(&stamp,part).is_ok()&&self.history.workbench.model.restore==RestoreStage::Idle{self.history.workbench.model.begin_restore(part);tx.focus("history-restore-cancel",false);}},
             Request::ConfirmRestore(stamp,part,nonce)=>{let m=&self.history.workbench.model;
-                if m.restore!=RestoreStage::Confirm||!stamp.same(&m.compare_stamp())||m.part!=part||m.confirmation!=nonce{return}
-                if let Err(e)=self.submit_history_restore(&live,&stamp,part,tx){self.history_restore_error(e)}},
+                if m.restore!=RestoreStage::Confirm||!stamp.same(&m.compare_stamp())||m.part!=part||m.confirmation!=nonce{
+                    app_log!(Level::Info, "history_contract", "admission", "outcome" => Value::Code("stale_confirmation"));
+                    return
+                }
+                if let Err(e)=self.submit_history_restore(&live,&stamp,part,tx){
+                    app_log!(Level::Info, "history_contract", "admission", "outcome" => Value::Code("refused"));
+                    self.history_restore_error(e)
+                }},
             Request::List(stamp,before,q)=>{
                 if !stamp.same(&self.history.workbench.model.page_stamp()){return}
                 let working=self.docs.iter().find(|d|d.id==live.tab).filter(|d|working_stamp(d).is_some())
@@ -198,8 +256,10 @@ impl State {
         let task=(||{
             let (old,source_guard)=source?;
             let screen=self.history.workbench.screen.as_ref().ok_or("History closed")?;
-            let d=self.active_doc().filter(|d|d.id==screen.binding.tab&&d.editable()&&d.preview_revision==screen.revision)
+            let d=self.active_doc().filter(|d|d.id==screen.binding.tab&&d.editable()
+                    &&d.preview_revision==screen.revision&&working_stamp(d)==screen.working)
                 .ok_or("The working copy changed. Select the version again.")?;
+            let working=source_stamp(d).ok_or("The working copy is not resident.")?;
             let current=&d.editor().text;
             if current.len()>Ready::MAX_BYTES {return Err("The working copy exceeds the interactive comparison limit.".into())}
             let old_bom=old.starts_with('\u{feff}');
@@ -210,7 +270,7 @@ impl State {
             let eligible=!equal&&!d.disk_changed&&old_bom==d.bom&&
                 current.len()+usize::from(d.bom)*3<=limit&&d.saved.len()+usize::from(d.bom)*3<=limit;
             let proof=if eligible{source_guard.and_then(|guard|m.rows.iter().find(|r|Some(r.version.id)==m.selected)
-                 .map(|r|VerifiedSelection{stamp:stamp.clone(),doc:r.version.doc,target:r.version.id,source:guard,generation:d.editor().content_revision()}))}else{None};
+                 .map(|r|VerifiedSelection{stamp:stamp.clone(),doc:r.version.doc,target:r.version.id,source:guard,working}))}else{None};
             Ok::<_,String>((Job{stamp:stamp.clone(),file:d.title(),old:old.into(),current:current.clone(),bom:d.bom},equal,proof,old_bom!=d.bom))
         })();
         let view=&mut self.history.workbench;
@@ -236,6 +296,16 @@ impl State {
             else if let Some(d)=self.active_doc(){
                 if d.preview_revision!=screen.revision||working_stamp(d)!=screen.working {
                     let next_revision=d.preview_revision;let next_working=working_stamp(d);
+                    let reason=match (screen.working,next_working) {
+                        (Some((old,_)),Some((new,_))) if old.generation!=new.generation=>"model_generation",
+                        (Some((old,_)),Some((new,_))) if old.revision!=new.revision=>"source_revision",
+                        (Some((_,old)),Some((_,new))) if old!=new=>"encoding",
+                        (old,new) if old!=new=>"resident_or_document",
+                        _=>"view_revision",
+                    };
+                    app_log!(Level::Info, "history_contract", "invalidated",
+                        "reason" => Value::Code(reason),
+                        "doc_id" => Value::Count(d.id));
                     let saved=!d.dirty();
                     let view=&mut self.history.workbench;
                     view.reselect_after_restore_change|=view.model.restore!=RestoreStage::Idle||view.preparing.is_some();
@@ -249,8 +319,11 @@ impl State {
             }
         }
         let invalid=self.history.workbench.proof.as_ref().is_some_and(|p|!self.active_doc().is_some_and(|d|
-            d.editable()&&d.resident()&&!d.disk_changed&&d.editor().content_revision()==p.generation));
-        if invalid{let w=&mut self.history.workbench;w.reselect_after_restore_change|=w.model.restore!=RestoreStage::Idle||w.preparing.is_some();w.proof=None;w.preparing=None;w.model.writable=false;w.model.restore=RestoreStage::Idle;
+            !d.disk_changed&&p.working.verify(source_stamp(d)).is_ok()));
+        if invalid{
+            app_log!(Level::Info, "history_contract", "invalidated",
+                "reason" => Value::Code("write_authority"));
+            let w=&mut self.history.workbench;w.reselect_after_restore_change|=w.model.restore!=RestoreStage::Idle||w.preparing.is_some();w.proof=None;w.preparing=None;w.model.writable=false;w.model.restore=RestoreStage::Idle;
             w.model.status="The working copy changed. Select a version to compare again.".into();changed=true;}
         let w=&mut self.history.workbench;
         if w.running.as_ref().is_some_and(|(_,j)|j.is_finished()){
@@ -281,5 +354,68 @@ mod date_tests{
         assert_eq!(format_local(rune::LocalTime::at_offset(1762061400_i64*1000,-4*3600)),("02 Nov 2025".into(),"01:30:00".into()));
         assert_eq!(format_local(rune::LocalTime::at_offset(1762065000_i64*1000,-5*3600)),("02 Nov 2025".into(),"01:30:00".into()));
         assert_eq!(when(u64::MAX),("Unknown date".into(),"Unknown time".into()));
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use crate::workspace::Document;
+    use std::path::PathBuf;
+
+    fn document() -> Document {
+        Document::new(7, None, "Before\r\n".into(), None, 8)
+    }
+
+    #[test]
+    fn same_tab_and_revision_with_new_rune_model_cannot_authorize_restore() {
+        let mut d=document();
+        let expected=source_stamp(&d).unwrap();
+        d.replace_editor(rune::TextEdit::new("Before\r\n"));
+        let current=source_stamp(&d).unwrap();
+        assert_eq!(expected.document,current.document);
+        assert_eq!(expected.revision,current.revision);
+        assert_ne!(expected.generation,current.generation);
+        assert!(matches!(restore_editor(&mut d,expected),Err(AccessError::DifferentGeneration)));
+        assert_eq!(d.editor().text,"Before\r\n");
+    }
+
+    #[test]
+    fn dormant_document_has_no_working_stamp_or_native_write() {
+        let expected=source_stamp(&document()).unwrap();
+        let mut d=Document::dormant(7,PathBuf::from("fixture.md"));
+        assert!(working_stamp(&d).is_none());
+        assert!(matches!(restore_editor(&mut d,expected),Err(AccessError::NotResident)));
+        assert!(!d.resident());
+    }
+
+    #[test]
+    fn admitted_restore_preserves_native_undo_and_rejects_prior_version_after_undo() {
+        let mut d=document();
+        let expected=source_stamp(&d).unwrap();
+        restore_editor(&mut d,expected).unwrap().replace_text_recorded("After\r\n".to_owned());
+        assert_eq!(d.editor().text,"After\r\n");
+        d.editor_mut().undo();
+        assert_eq!(d.editor().text,"Before\r\n");
+        assert!(matches!(restore_editor(&mut d,expected),Err(AccessError::StaleRevision)));
+        d.editor_mut().redo();
+        assert_eq!(d.editor().text,"After\r\n");
+        let current=source_stamp(&d).unwrap();
+        d.disk_changed=true;
+        assert!(matches!(restore_editor(&mut d,current),Err(AccessError::NotWritable)));
+        assert_eq!(d.editor().text,"After\r\n");
+    }
+
+    #[test]
+    fn reopened_history_route_invalidates_receipt_even_for_same_model_and_confirmation() {
+        let source=source_stamp(&document()).unwrap();
+        let one=Model::new(String::new());
+        let two=Model::new(String::new());
+        let old=EffectOwner{source,route:RestoreOwner{
+            route:one.compare_stamp(),confirmation:one.confirmation},field:None};
+        let current=EffectOwner{source,route:RestoreOwner{
+            route:two.compare_stamp(),confirmation:two.confirmation},field:None};
+        let mut p=PendingReceipt::new(RequestId(1),old);
+        assert_eq!(p.consume(RequestId(1),Some(&current)),Err(ReceiptError::OwnerChanged));
     }
 }
