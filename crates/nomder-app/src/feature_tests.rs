@@ -2590,6 +2590,13 @@ fn settle_reading(rt: &mut Runtime<State>) {
     }
 }
 
+/// Whether Find mark `mark` is mounted and fully inside the preview viewport.
+fn find_mark_fully_visible(rt: &Runtime<State>, mark: &str) -> bool {
+    let rect = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+    let (Some(vp), Some(m)) = (rect("scroll-1"), rect(mark)) else { return false };
+    m[1] >= vp[1] - 0.5 && m[1] + m[3] <= vp[1] + vp[3] + 0.5
+}
+
 fn switch_mode_row(rt: &mut Runtime<State>, mode: &str) -> Option<String> {
     rt.click(mode);
     settle_reading(rt);
@@ -2636,11 +2643,19 @@ fn find_in_preview_keeps_the_reading_anchor_across_split_preview_switches() {
     assert!(wrapped_h.is_some_and(|h| h > plain_h + 15.), "wrap did not change the code block height");
     // Split and Preview lay the wrapped block out at different widths, so remember each height.
     let mut wrapped_heights: [Option<f32>; 2] = [wrapped_h, None];
-    let wrapped = top_reading_row(&rt);
+    let mut wrapped = top_reading_row(&rt);
     assert!(wrapped.is_some());
     let selection = rt.state.selection();
     for mode in ["mode-split", "mode-preview", "mode-split", "mode-preview"] {
+        let active = format!("md-mark-{}", rt.state.search_index.expect("active Find match"));
+        let was_visible = find_mark_fully_visible(&rt, &active);
         let row = switch_mode_row(&mut rt, mode);
+        assert!(find_mark_fully_visible(&rt, &active), "active Find match {active} left the viewport after {mode} (#12)");
+        if was_visible && row != wrapped {
+            // #12: the active match was kept visible although the anchor alone would
+            // have pushed it outside the new preview geometry; the top block may move.
+            wrapped = row.clone();
+        }
         assert_eq!(row, wrapped, "top block changed after {mode}");
         let slot = &mut wrapped_heights[usize::from(rt.state.docs[1].mode == Mode::Split)];
         let expected_h = *slot.get_or_insert_with(|| code_frame_height(&rt).expect("code frame"));
@@ -2680,10 +2695,15 @@ fn find_at_document_boundaries_keeps_the_reading_anchor_across_mode_switches() {
     let tail = top_reading_row(&rt);
     assert!(tail.is_some());
     assert!(rt.find("md-mark-0").is_some());
+    let mut tail = tail;
     for mode in ["mode-split", "mode-preview"] {
+        let was_visible = find_mark_fully_visible(&rt, "md-mark-0");
         let row = switch_mode_row(&mut rt, mode);
+        assert!(find_mark_fully_visible(&rt, "md-mark-0"), "tail match left the viewport after {mode} (#12)");
+        if was_visible && row != tail {
+            tail = row.clone();
+        }
         assert_eq!(row, tail, "top block changed after tail {mode}");
-        assert!(rt.find("md-mark-0").is_some(), "tail match left the viewport after {mode}");
     }
     // First match at the very top stays at the top.
     let mut rt = runtime(&[f.file("head.md", &source)]);

@@ -34,8 +34,12 @@ pub(super) fn viewport(
         if d.view_anchor.pending.as_ref().is_some_and(|p| p.need_preview && p.preview_applied_y.is_none()) {
             poll_preview_view_anchor_restore(d, tx);
         }
-        let slot = &mut d.reading_position.body_widths[usize::from(split)];
         let next = Some(inner as u32);
+        super::panels::reveal_find_match_after_mode_switch(s, id, tx);
+        let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
+            return tx.live_only();
+        };
+        let slot = &mut d.reading_position.body_widths[usize::from(split)];
         if *slot == next {
             return tx.live_only();
         }
@@ -64,6 +68,11 @@ pub(super) fn viewport(
     })
     .on_scroll_offset_state(move |s: &mut State, pos, tx| {
         tx.live_only();
+        if matches!(pos.source, ScrollSource::Direct | ScrollSource::Momentum) {
+            // The user moved the viewport; do not pull the Find match back.
+            s.preview_search.reveal_after_mode.set(None);
+            s.preview_search.reveal_epoch.set(s.preview_search.reveal_epoch.get().wrapping_add(1));
+        }
         let selection = s.selection();
         let continuous = s.continuous_preview;
         let Some(d) = s.active_doc_mut().filter(|d| d.id == id) else {
@@ -103,6 +112,7 @@ pub(super) fn viewport(
         // An internal link jump decides the position; a tab's saved position must not override it.
         observe(d, selection, layout, typography, body_width, pos, link_jump, tx);
         scroll_sync::observe_scroll(d, 1, pos, tx);
+        super::panels::reveal_find_match_after_mode_switch(s, id, tx);
         tx.chain_step(|tx|super::outline::observe_position(s,id,pos,tx));
     })
 }
