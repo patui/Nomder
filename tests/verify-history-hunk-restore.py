@@ -10,6 +10,17 @@ w=importlib.util.module_from_spec(sp);sp.loader.exec_module(w)
 c=w.c
 BOM=b"\xef\xbb\xbf"
 def digest(data):return hashlib.sha256(data).hexdigest()
+def replace_fixture(doc, replacement):
+    # Windows can deny replacement over the open History handle. Move the
+    # synthetic file aside first and verify a distinct file at the same path.
+    original = doc.stat()
+    if os.name == "nt":
+        doc.rename(doc.with_name("displaced.md"))
+        replacement.rename(doc)
+    else:
+        os.replace(replacement, doc)
+    assert not os.path.samestat(original, doc.stat()), "external replacement did not change file identity"
+
 def start(binary,root,run,doc,autosave=False):
     return c.inspector.Inspector(binary,root/run,[doc],state=root/"profile",autosave=autosave,watching=False,size=(1720,1020))
 def seed(binary,root,old):
@@ -87,7 +98,7 @@ def main():
             checks.append({"case":"unmapped EOL differences explicitly disable partial actions without disabling whole restore"})
         d=base/"race";doc=seed(exe,d,b"old\n");doc.write_bytes(b"new\n")
         with start(exe,d,"race",doc) as ui:
-            choose(ui);show(ui,1);other=d/"outside.md";other.write_bytes(b"someone else\n");os.replace(other,doc)
+            choose(ui);show(ui,1);other=d/"outside.md";other.write_bytes(b"someone else\n");replace_fixture(doc,other)
             if c.node(ui,"history-restore-confirm"):
                 try:c.tap(ui,"history-restore-confirm")
                 except AssertionError as e:
@@ -104,5 +115,8 @@ def main():
             c.wait(lambda:c.text_(ui,"someone else") and c.node(ui,"history-native-diff"),"fresh comparison did not use the external replacement")
             assert not c.node(ui,"history-restore-confirm")
             assert doc.read_bytes()==b"someone else\n";checks.append({"case":"confirmed change cannot overwrite external replacement; refusal persists until fresh version selection"})
-    (out/"checks.json").write_text(json.dumps({"release_sha256":c.hashfile(exe),"checks":checks},indent=2))
+    # Keep the legacy release report for the existing headless gate. The
+    # window probe can also run on a development build.
+    identity = "binary_sha256" if os.environ.get("NOMDER_TEST_WINDOW") == "1" else "release_sha256"
+    (out/"checks.json").write_text(json.dumps({identity:c.hashfile(exe),"checks":checks},indent=2))
 if __name__=="__main__":main()

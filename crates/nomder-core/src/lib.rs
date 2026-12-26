@@ -3,6 +3,7 @@
 pub mod appearance;
 pub mod code_copy;
 pub mod drafts;
+pub mod editor_contract;
 pub mod continuous_bookmark;
 pub mod disk_pages;
 pub mod files;
