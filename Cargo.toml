@@ -13,6 +13,14 @@ rust-version = "1.99.1"
 debug = 0
 incremental = false
 
+# Opt in to retaining incremental state only for the desktop application.
+# Keep Rune and other dependencies on the normal dev settings.
+[profile.dev-fast]
+inherits = "dev"
+
+[profile.dev-fast.package.nomder]
+incremental = true
+
 [profile.release]
 debug = 0
 strip = true
