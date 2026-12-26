@@ -13,6 +13,7 @@ import json
 import mmap
 import os
 import platform
+from datetime import datetime, timezone
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -140,10 +141,12 @@ def conflict_run(binary, out):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--window", action="store_true", help="drive a native window instead of the realtime headless host")
     p.add_argument("--binary", type=Path, required=True)
     p.add_argument("--commit", required=True, help="exact clean built candidate commit")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
+    os.environ["NOMDER_TEST_WINDOW"] = "1" if a.window else "0"
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     binary = a.binary.resolve()
@@ -153,10 +156,11 @@ def main():
         assert elf.find(expected) != -1 and elf.find(expected + b".dirty") == -1, "wrong or dirty build identity"
     checks = []
     for case in (path_run, conflict_run):
-        checks.append(case(binary, out))
+        start = datetime.now(timezone.utc).isoformat()
+        checks.append(dict(case(binary, out), started=start, finished=datetime.now(timezone.utc).isoformat()))
         (out / "results.json").write_text(json.dumps({
             "candidate_commit": a.commit, "binary_sha256": c.hashfile(binary),
-            "platform": platform.platform(), "checks": checks,
+            "platform": platform.platform(), "window": a.window, "checks": checks,
         }, indent=2) + "\n", encoding="utf-8")
     print("PASS native history authority journeys and privacy-safe log chain (2/2)")
 

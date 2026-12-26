@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Real Nomder process, local fixtures and Rune's stdio inspector (Linux).
+"""Real Nomder process, local fixtures and Rune's stdio inspector.
 
 Latency is a presented-frame-aware inspector acknowledgement, including IPC;
 it is NOT independently measured display pixels or a Typora benchmark.
 Use Release tooling binaries built from the indicated commits and a quiet host.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -33,17 +34,23 @@ class Inspector:
                    NOMDER_REMOTE_IMAGES="0", NOMDER_FILE_WATCH=str(int(watching)),
                    NOMDER_AUTO_SAVE=str(int(autosave)))
         self.log = (folder / "stderr.log").open("w+b")
+        self.window = os.environ.get("NOMDER_TEST_WINDOW") == "1"
+        mode = ["--inspect-background"] if self.window else ["--realtime", "--duration", str(duration)]
         self.proc = subprocess.Popen(
-            [str(binary), *map(str, docs), "--inspect-socket", "stdin",
-             "--realtime", "--duration", str(duration),
+            [str(binary), *map(str, docs), "--inspect-socket", "stdin", *mode,
              "--size", f"{size[0]}x{size[1]}", "--fps", str(FPS)] + ([] if scale is None else ["--scale", str(scale)]) + ([] if theme is None else ["--theme", theme]),
             cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=self.log, bufsize=0,
         )
         self.seq = 0
         self.out = bytearray()
-        self.reader = selectors.DefaultSelector()
-        self.reader.register(self.proc.stdout, selectors.EVENT_READ)
+        # Windows select() accepts sockets, not subprocess pipes. Keep one
+        # bounded read in flight, and terminate the child before joining it.
+        if os.name == "nt":
+            self.reader = ThreadPoolExecutor(max_workers=1)
+        else:
+            self.reader = selectors.DefaultSelector()
+            self.reader.register(self.proc.stdout, selectors.EVENT_READ)
 
     def __enter__(self):
         return self
@@ -58,7 +65,10 @@ class Inspector:
                     self.proc.kill()
                     self.proc.wait(timeout=3)
         finally:
-            self.reader.close()
+            if os.name == "nt":
+                self.reader.shutdown()
+            else:
+                self.reader.close()
             self.proc.stdout.close()
             self.proc.stdin.close()
             self.log.close()
@@ -74,9 +84,18 @@ class Inspector:
         while True:
             end = self.out.find(b"\n")
             if end == -1:
-                if not self.reader.select(max(0, deadline - time.monotonic())):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise TimeoutError((method, self.stderr()))
-                chunk = os.read(self.proc.stdout.fileno(), 65536)
+                if os.name == "nt":
+                    try:
+                        chunk = self.reader.submit(self.proc.stdout.read, 65536).result(remaining)
+                    except TimeoutError as exc:
+                        raise TimeoutError((method, self.stderr())) from exc
+                else:
+                    if not self.reader.select(remaining):
+                        raise TimeoutError((method, self.stderr()))
+                    chunk = os.read(self.proc.stdout.fileno(), 65536)
                 if not chunk:
                     raise RuntimeError((self.proc.poll(), self.stderr()))
                 self.out.extend(chunk)
