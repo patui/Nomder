@@ -1,5 +1,18 @@
 # Nomder TODO
 
+## Kiri 编辑器架构复用（2026-12-27 登记，待认领与排期）
+
+参考 [Kiri 架构](https://github.com/ErikHellman/kiri/blob/main/ARCHITECTURE.md)、[测试](https://github.com/ErikHellman/kiri/blob/main/docs/TESTING.md) 与 KiriKit 核心源码。仅借鉴算法、设计及验收；保留 Rust + Rune 原生 GPU、Markdown 源唯一性、既有实现和协作边界，不引入 WKWebView。以下优先级为建议，实际以 GitHub Issue 标题和负责人为准；新增 Issue 均 Triage / agent:unassigned，功能验收优先，不自动实施。
+
+- [ ] **建议 P0：跨模式统一逻辑滚动锚点** [#131](https://github.com/patui/Nomder/issues/131)（已有，保留 Codex 归属）：参考 [ScrollPlace](https://github.com/ErikHellman/kiri/blob/main/KiriKit/Sources/KiriKit/ScrollPlace.swift) 和 [LineScroll](https://github.com/ErikHellman/kiri/blob/main/KiriKit/Sources/KiriKit/LineScroll.swift)，复用现有源字节位置/块内偏移、文档版本和导航顺序；保证 12 种有向模式切换、Split 双向同步无回弹、缩放、调整尺寸、末尾及外部刷新。不是重开已关闭 #95/#101。
+- [ ] **建议 P0：真实窗口自动化回归验收矩阵** [#221](https://github.com/patui/Nomder/issues/221)：在现有单测与原生回放基础上补齐实际连续帧、快速滚轮、长文、四模式、编辑/IME/撤销、焦点、保存恢复、失败场景；以准确提交和二进制、隔离夹具、可复现证据验收。复用 [#178](https://github.com/patui/Nomder/issues/178)/[#204](https://github.com/patui/Nomder/issues/204) 的诊断能力，不另建采集引擎，不启用 CI。
+- [ ] **建议 P1：稀疏磁盘行索引与 GB 级按需阅读评估** [#222](https://github.com/patui/Nomder/issues/222)：对现有磁盘分页/连续阅读先建立基线，评估稀疏检查点、分块读盘、异步取消和内存预算；验证 UTF-8、Markdown 边界、查找及外部截断/替换。协调 [#179](https://github.com/patui/Nomder/issues/179) 资源调度，不解除 16 MiB 编辑保护或承诺 GB 级 WYSIWYG，不重复实现已具备能力。
+- [ ] **建议 P1：增量解析、可视区优先高亮** [#223](https://github.com/patui/Nomder/issues/223)：在 #131 统一源事务基础上评估 Rune 现有能力，版本化异步结果、只更新受影响语义区域、优先可见区，保持输入焦点及布局连续，拒绝陈旧结果。验证长文、语法跨块影响、IME、源码/撤销一致、闪屏及真实帧；不建立其他编辑数据模型。
+- [ ] **建议 P1：多根文件树可视行虚拟化及增量刷新** [#224](https://github.com/patui/Nomder/issues/224)：先核对现有实现；稳定行 ID、展开树扁平投影、受影响目录刷新、异步恢复以用户最新操作为准；保留多根、重启恢复、右键与文件安全。与 [#201](https://github.com/patui/Nomder/issues/201) 路径索引/模糊检索分工，避免重复索引。
+- [ ] **建议 P2：多光标编辑与统一命令面板** [#225](https://github.com/patui/Nomder/issues/225) / [#198](https://github.com/patui/Nomder/issues/198)（已有）：先统一不重叠源范围事务、批量输入/删除/粘贴、一次 Undo/Redo、光标映射和安全拒绝；Source/Split 先行，Live Edit 待证明可编辑映射。命令面板和快捷键沿用 #198，不新增独立注册表。
+
+不引入 Kiri 的 SSH、十六进制、PDF 批注、CSV 筛选等偏离 Markdown 主线的功能。主题/动效、启动仅参考其规范和延迟加载经验，已有 [#190](https://github.com/patui/Nomder/issues/190)、[#191](https://github.com/patui/Nomder/issues/191)、[#176](https://github.com/patui/Nomder/issues/176)、[#212](https://github.com/patui/Nomder/issues/212) 等任务保持原归属。
+
 ## 大文件阅读
 
 - [x] **先突破 64 MiB 只读上限，不放开 16 MiB 编辑上限。**
