@@ -227,17 +227,27 @@ fn v5_rejects_bad_selection_and_extra_bytes() {
     assert!(decode(&extra).is_none());
 }
 
-#[test]
-fn v5_reader_keeps_the_legacy_byte_ceiling() {
-    let profile = Profile::new();
-    let long_dir = profile.0.join("y".repeat(32_768));
+// Exercise the aggregate V4 limit with individually valid targets. Windows
+// stores ASCII path components as UTF-16, so count encoded bytes, not chars.
+fn over_v4_byte_budget(profile: &Profile) -> Snapshot {
+    let unit = encode_path(Path::new("y")).len();
+    let long_dir = profile.0.join("y".repeat(32_768 / unit));
+    assert!(encode_path(&long_dir.join("139.md")).len() <= PATH_LIMIT);
     let snapshot = Snapshot::new(
         (0..140).map(|i| tab(Target::Named(long_dir.join(format!("{i}.md"))), i)),
         None,
     );
+    assert_eq!(snapshot.tabs().len(), 140, "no target should be filtered");
+    snapshot
+}
+
+#[test]
+fn v5_reader_keeps_the_legacy_byte_ceiling() {
+    let profile = Profile::new();
+    let snapshot = over_v4_byte_budget(&profile);
     let mut data = encode(&snapshot, Format::V5).unwrap();
     assert_eq!(decode(&data).unwrap(), snapshot);
-    assert!(data.len() > 64 * 65_536 && data.len() < BYTE_LIMIT);
+    assert!(data.len() > MAX_FILE && data.len() < BYTE_LIMIT);
     data[..V4.len()].copy_from_slice(V4);
     assert!(decode(&data).is_none(), "v4 byte ceiling is unchanged");
 }
@@ -321,11 +331,7 @@ fn managed_session_promotes_by_need_and_does_not_resurrect_closed_tabs() {
 fn managed_session_promotes_when_old_byte_budget_fills_before_record_count() {
     let profile = Profile::new();
     let (file, mut store) = managed(&profile);
-    let long_dir = profile.0.join("y".repeat(32_768));
-    let snapshot = Snapshot::new(
-        (0..140).map(|i| tab(Target::Named(long_dir.join(format!("{i}.md"))), i)),
-        None,
-    );
+    let snapshot = over_v4_byte_budget(&profile);
     store.save(snapshot.clone()).unwrap();
     assert!(fs::read(&file).unwrap().starts_with(V5));
     assert_eq!(managed(&profile).1.snapshot(), &snapshot);
