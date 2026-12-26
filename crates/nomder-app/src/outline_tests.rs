@@ -490,11 +490,19 @@ fn settle_frames(rt: &mut rune::Runtime<crate::workspace::State>) {
 }
 
 fn assert_near_top(rt: &rune::Runtime<crate::workspace::State>, id: u64, index: usize, what: &str) {
-    let rel = heading_rel_top(rt, id, index).unwrap_or_else(|| panic!("{what}: heading {index} not mounted"));
+    let wrapper = heading_rel_top(rt, id, index).unwrap_or_else(|| panic!("{what}: heading {index} not mounted"));
+    // The acceptance target is the heading text the reader sees. In a windowed preview the
+    // keyed wrapper starts above it by the collapsed top margin (#59 reopen).
+    let painted = painted_heading_rel_top(rt, id, index)
+        .unwrap_or_else(|| panic!("{what}: painted heading {index} not mounted"));
     let margin = crate::ui::preview::HEADING_TOP_MARGIN;
     assert!(
-        (rel - margin).abs() < 2.,
-        "{what}: heading {index} is {rel} pt below the preview top, expected {margin}"
+        (painted - margin).abs() < 2.,
+        "{what}: painted heading {index} is {painted} pt below the preview top, expected {margin} (wrapper {wrapper})"
+    );
+    assert!(
+        wrapper <= painted + 0.5 && wrapper >= margin - 96.,
+        "{what}: keyed heading wrapper {wrapper} is not at or above the painted heading {painted}"
     );
 }
 
@@ -531,7 +539,7 @@ fn outline_jumps_place_the_heading_near_the_preview_top() {
 
     // A heading already visible in the middle of the viewport moves to the top margin.
     let visible = (9..25)
-        .find(|&i| heading_rel_top(&rt, id, i).is_some_and(|rel| rel > height * 0.3 && rel < height * 0.9))
+        .find(|&i| painted_heading_rel_top(&rt, id, i).is_some_and(|rel| rel > height * 0.3 && rel < height * 0.9))
         .expect("a heading visible mid-viewport");
     rt.click(&format!("toc-{id}-{visible}"));
     settle(&mut rt);
@@ -1039,4 +1047,177 @@ fn outline_active_heading_is_recomputed_and_followed_after_external_reload() {
     assert_eq!(selected, vec![format!("toc-{id}-{}", before + 3)], "highlighted heading should shift by the inserted chapters");
     let active = before + 3;
     assert!(outline_row_visible(&rt, id, active), "active heading {active} not visible in Outline after reload");
+}
+
+// ---------------------------------------------------------------------------
+// #59 reopen: the painted heading text, not only the keyed block wrapper, must
+// land at the top margin. A windowed preview keys the virtual block wrapper,
+// which carries the collapsed top margin as inner padding.
+// ---------------------------------------------------------------------------
+
+/// Vertical distance from the preview viewport's top edge to the heading text
+/// actually painted for heading `index`, or `None` when it is not mounted.
+fn painted_heading_rel_top(rt: &rune::Runtime<crate::workspace::State>, id: u64, index: usize) -> Option<f32> {
+    let nodes = rt.elements();
+    let top = nodes
+        .iter()
+        .find(|e| e.key.as_deref() == Some(format!("scroll-{id}").as_str()))?
+        .rect[1];
+    let wrapper = nodes
+        .iter()
+        .find(|e| e.key.as_deref() == Some(format!("heading-{id}-{index}").as_str()))?;
+    if wrapper.role == "heading" {
+        return Some(wrapper.rect[1] - top);
+    }
+    let prefix = format!("{}/", wrapper.path);
+    nodes
+        .iter()
+        .filter(|e| e.role == "heading" && e.path.starts_with(&prefix))
+        .map(|e| e.rect[1] - top)
+        .min_by(f32::total_cmp)
+}
+
+fn assert_painted_near_top(rt: &rune::Runtime<crate::workspace::State>, id: u64, index: usize, what: &str) {
+    let margin = crate::ui::preview::HEADING_TOP_MARGIN;
+    let painted = painted_heading_rel_top(rt, id, index)
+        .unwrap_or_else(|| panic!("{what}: painted heading {index} not mounted"));
+    assert!(
+        (painted - margin).abs() < 2.,
+        "{what}: painted heading {index} is {painted} pt below the preview top, expected {margin} (wrapper {:?})",
+        heading_rel_top(rt, id, index)
+    );
+    // The end of the previous section must be scrolled out of view above the heading.
+    if index > 0 {
+        let nodes = rt.elements();
+        let vp = nodes
+            .iter()
+            .find(|e| e.key.as_deref() == Some(format!("scroll-{id}").as_str()))
+            .unwrap()
+            .rect;
+        let previous = format!("Chapter {:03}", index - 1);
+        let previous_section = format!("Section {:02}", index - 1);
+        for e in nodes.iter().filter(|e| e.role == "heading" && e.rect[0] >= vp[0]) {
+            if e.text.as_deref() == Some(previous.as_str()) || e.text.as_deref() == Some(previous_section.as_str()) {
+                let bottom = e.rect[1] + e.rect[3] - vp[1];
+                assert!(bottom <= margin + 0.5, "{what}: previous heading bottom {bottom} still inside the viewport");
+            }
+        }
+    }
+}
+
+/// GPT review fixture for the #59 reopen: `n` H1 sections with paragraph text.
+fn qa_anchor_document(n: usize, newline: &str) -> String {
+    let mut blocks = Vec::new();
+    for i in 0..n {
+        blocks.push(format!("# QA Anchor {i:03}{newline}{newline}"));
+        if i == 0 {
+            blocks.push(format!("[Jump to QA](#qa-anchor-012){newline}{newline}"));
+        }
+        blocks.push(format!(
+            "Before target heading section. Marker {i:03} previous paragraph must be above viewport. {}{newline}{newline}",
+            "Sentence. ".repeat(9)
+        ));
+        blocks.push(format!("End of section {i:03}.{newline}{newline}"));
+    }
+    blocks.concat()
+}
+
+fn click_outline_row(rt: &mut rune::Runtime<crate::workspace::State>, id: u64, index: usize) {
+    rt.click(&format!("toc-{id}-{index}"));
+    settle(rt);
+    rt.frame(1.25);
+    settle(rt);
+}
+
+#[test]
+fn outline_and_anchor_jumps_top_align_the_painted_heading_in_windowed_preview() {
+    let f = Fixture::new();
+    for (n, newline, split) in [(30usize, "\n", false), (340, "\n", false), (340, "\r\n", true)] {
+        let markdown = qa_anchor_document(n, newline);
+        let path = f.file(&format!("painted-{n}-{split}.md"), &markdown);
+        let mut rt = runtime(std::slice::from_ref(&path));
+        settle(&mut rt);
+        if split {
+            rt.click("mode-split");
+        } else {
+            rt.click("mode-preview");
+        }
+        settle(&mut rt);
+        if !rt.state.outline {
+            rt.click("outline-direct");
+            settle(&mut rt);
+        }
+        let id = rt.state.active_id().unwrap();
+        let windowed = rt.state.active_doc().unwrap().preview_key().is_some();
+        assert_eq!(windowed, n > 32, "{n} sections windowed={windowed}");
+        let label = format!("{n} sections split={split}");
+
+        // Anchor link to a heading below the viewport.
+        let link = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some("Jump to QA"))
+            .unwrap_or_else(|| panic!("{label}: anchor link missing"));
+        let (lx, ly) = (link.rect[0] + 4., link.rect[1] + link.rect[3] / 2.);
+        rt.pointer_down(lx, ly);
+        rt.pointer_up(lx, ly);
+        settle(&mut rt);
+        rt.frame(1.25);
+        settle(&mut rt);
+        assert_painted_near_top(&rt, id, 12, &format!("{label} anchor link"));
+
+        // Outline row click to a heading above the viewport.
+        click_outline_row(&mut rt, id, 4);
+        assert_painted_near_top(&rt, id, 4, &format!("{label} outline click upward"));
+
+        // Keyboard activation to a heading below.
+        outline_goto(&mut rt, id, 15);
+        settle(&mut rt);
+        assert_painted_near_top(&rt, id, 15, &format!("{label} keyboard downward"));
+
+        // A heading already visible mid-viewport moves up to the top margin.
+        let height = preview_viewport_height(&rt, id);
+        let visible = (16..40)
+            .find(|&i| painted_heading_rel_top(&rt, id, i).is_some_and(|rel| rel > height * 0.3 && rel < height * 0.9))
+            .expect("a heading visible mid-viewport");
+        outline_goto(&mut rt, id, visible);
+        settle(&mut rt);
+        assert_painted_near_top(&rt, id, visible, &format!("{label} mid-viewport jump"));
+
+        if split {
+            let after = pane_offsets(&rt, id);
+            settle_frames(&mut rt);
+            let settled = pane_offsets(&rt, id);
+            assert!(
+                (settled[0] - after[0]).abs() < 0.5 && (settled[1] - after[1]).abs() < 0.5,
+                "{label}: panes moved after settling: {after:?} -> {settled:?}"
+            );
+            assert_painted_near_top(&rt, id, visible, &format!("{label} split after settling"));
+        }
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, markdown);
+    }
+}
+
+#[test]
+fn outline_jumps_top_align_painted_lower_level_headings_in_a_windowed_preview() {
+    let f = Fixture::new();
+    let mut markdown = String::new();
+    for i in 0..320 {
+        let level = if i % 3 == 0 { "#" } else if i % 3 == 1 { "##" } else { "###" };
+        markdown.push_str(&format!("{level} Chapter {i:03}\n\n"));
+        if i % 4 == 0 {
+            markdown.push_str("- list item one\n- list item two\n\n");
+        } else {
+            markdown.push_str(&"Section text that keeps chunks far apart. ".repeat(6));
+            markdown.push_str("\n\n");
+        }
+    }
+    let path = f.file("painted-levels.md", &markdown);
+    let (mut rt, id) = preview_with_outline(&path);
+    assert!(rt.state.active_doc().unwrap().preview_key().is_some(), "expected windowed preview");
+    for index in [200usize, 201, 202, 101, 102, 103, 0] {
+        outline_goto(&mut rt, id, index);
+        settle(&mut rt);
+        assert_painted_near_top(&rt, id, index, "windowed mixed levels");
+    }
 }

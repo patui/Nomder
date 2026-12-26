@@ -906,7 +906,7 @@ fn observe_jump(s: &mut State, id: u64, tx: &mut Tx) {
             let placed = match (view, heading) {
                 (Some([_, top, _, height]), Some([_, y, _, _])) => {
                     let rel = y - top;
-                    rel >= -2. && rel <= height.max(64.) && rel <= 96.
+                    rel >= -96. && rel <= height.max(64.) && rel <= 96. // windowed wrapper sits above its painted heading (#59)
                 }
                 _ => false,
             };
