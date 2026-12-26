@@ -15,6 +15,21 @@ cargo rustc --locked -p nomder --features rune/tooling --bin nomder -- -C link-a
 py -3 -B tests/verify-history-contract.py --binary "$env:CARGO_TARGET_DIR/debug/nomder.exe" --commit (git rev-parse HEAD) --out "$env:CARGO_TARGET_DIR/history-window" --window
 ```
 
+同一产物也可复跑整篇和分块恢复。窗口探测仅在本次回放期间开启。记录实际使用的构建配置，开发版回放不能用作 Release 验收凭据。
+
+```powershell
+$previous = $env:NOMDER_TEST_WINDOW
+try {
+    $env:NOMDER_TEST_WINDOW = '1'
+    py -3 -B tests/verify-history-whole-restore.py --binary "$env:CARGO_TARGET_DIR/debug/nomder.exe" --out "$env:CARGO_TARGET_DIR/history-whole.json"
+    if ($LASTEXITCODE) { throw "Whole restore failed" }
+    py -3 -B tests/verify-history-hunk-restore.py --binary "$env:CARGO_TARGET_DIR/debug/nomder.exe" --out "$env:CARGO_TARGET_DIR/history-hunk"
+    if ($LASTEXITCODE) { throw "Hunk restore failed" }
+} finally {
+    $env:NOMDER_TEST_WINDOW = $previous
+}
+```
+
 上述 MSVC 命令仅为本次开发版可执行文件预留 16 MiB 主线程栈，避免未优化的 ARM64 构建打开文档时栈溢出，不改变 Release 配置。检查取消后重新打开、未保存内容的安全快照、手动保存、一次撤销和重做，以及确认期间外部替换文件时的拒绝。Windows 保持原文件句柄打开，测试先移走样例文件再换入另一个文件，并验证文件身份确实变化。省略 `--window` 可通过实时离屏模式复跑。窗口回放使用 Rune 的进程管道，不能证明物理屏幕的显示时间。迟到、重复及文档模型替换等时序由 Rust 测试单独验证。
 
 ## 原有行为与兼容性

@@ -22,8 +22,11 @@ def open_history(ui):
     if node(ui,"mode-history"): # old released binary during red comparison only
         ui.tap("mode-history");return
     import re
-    tree=ui.tree()
-    ids={m.group(1) for n in tree if (m:=re.match(r"^(?:editor-scroll|scroll|continuous-scroll)-(\d+)(?:-\d+)?$",n.get("key") or ""))}
+    # A native window may answer the first inspector query before mounting
+    # the active document. Wait for its pane, preserving the uniqueness check.
+    pane=re.compile(r"^(?:editor-scroll|scroll|continuous-scroll)-(\d+)(?:-\d+)?$")
+    ids=wait(lambda:{m.group(1) for n in ui.tree() if (m:=pane.match(n.get("key") or ""))},
+             "active document did not mount")
     assert len(ids)==1,("active document not found",ids)
     ui.rpc("input",{"events":[dict(t=0,type="tap",button="secondary",key="select-"+next(iter(ids)))]})
     wait(lambda:node(ui,"tab-local-history"),"no tab history command")

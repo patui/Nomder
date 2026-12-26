@@ -95,17 +95,7 @@ def conflict_run(binary, out):
         confirmation(ui)
         replacement = root / "PRIVATE131_replacement.md"
         replacement.write_bytes(EXTERNAL)
-        # Windows can deny MoveFileEx(REPLACE_EXISTING) while History holds
-        # the original handle open. Move that fixture aside and put another
-        # file at the same path. Always prove an identity change, not just a
-        # rewrite of the same file. Both files are private test fixtures.
-        original = doc.stat()
-        if os.name == "nt":
-            doc.rename(root / "displaced.md")
-            replacement.rename(doc)
-        else:
-            os.replace(replacement, doc)
-        assert not os.path.samestat(original, doc.stat()), "external replacement did not change file identity"
+        h.replace_fixture(doc, replacement)
         assert doc.read_bytes() == EXTERNAL
         # Native polling may invalidate the confirmation before the click.
         # Both orders must preserve the external bytes and refuse.
