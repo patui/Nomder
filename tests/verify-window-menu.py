@@ -92,6 +92,16 @@ def main():
         record("Ctrl+E toggles Recent. One outside press dismisses without editing")
 
         tap(ui, "more")
+        if os.name == "nt":
+            tab = next(n["key"] for n in ui.tree()
+                       if n.get("role") == "tab" and n.get("label") == doc.name)
+            ui.rpc("input", {"events": [dict(t=0, type="tap", button="secondary", key=tab)]})
+            present("tab-close")
+            absent("exit")
+            key(ui, "Escape")
+            absent("tab-close")
+            record("One Windows secondary press retargets from More to the tab context menu")
+            tap(ui, "more")
         tap(ui, "show-find")
         c["replace"](ui, "find", "Needle")
         wait(lambda: (node(ui, "find") or {}).get("text") == "Needle", "query not ready")
@@ -121,6 +131,13 @@ def main():
         present("exit")
         try:
             ui.tap("exit")
+        except AssertionError as exc:
+            # Rune may acknowledge this final tap with its specific exit response.
+            detail = exc.args[0]
+            if not (isinstance(detail, tuple) and len(detail) >= 3
+                    and isinstance(detail[2], dict) and detail[2].get("code") == -32005
+                    and "application exited" in detail[2].get("message", "")):
+                raise
         except (RuntimeError, BrokenPipeError):
             # The successful exit can close stdio before the reply.
             pass
