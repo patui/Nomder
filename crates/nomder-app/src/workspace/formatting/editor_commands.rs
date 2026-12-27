@@ -121,7 +121,7 @@ impl State {
     /// A contextual Enter command, not an unconditional replacement of the
     /// native editor's Enter. The same Target and undo transaction apply.
     pub(crate) fn run_list_enter(&mut self, expected: u64, tx: &mut Tx) -> bool {
-        if self.menu || self.recent_menu || self.tab_context.is_some() || self.formatting.menu.is_some() { return false; }
+        if self.menu.is_open() || self.tab_context.is_some() || self.formatting.menu.is_some() { return false; }
         #[cfg(feature = "table-structure-edit")]
         if self.table_menu().is_some() { return false; }
         let Some(target) = self.format_target() else { return false; };

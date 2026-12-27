@@ -14,7 +14,7 @@ use rune_kit::{Kit, Menu, MenuItem, Placement};
 pub(super) const SHOW_MORE_AND_TABLE_ENTRIES: bool = false;
 
 fn open_menu(s:&mut State,heading:bool){
-    s.menu=false;
+    s.menu.close("formatting");
     let same=s.formatting.menu.is_some()&&s.formatting.heading_menu==heading;
     s.formatting.heading_menu=heading;
     s.formatting.menu=if same{None}else{s.format_target()};

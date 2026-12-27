@@ -179,7 +179,7 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
 }
 
 pub(crate) fn reveal_find(s: &mut State, tx: &mut Tx) {
-    s.menu = false;
+    s.menu.close("find");
     let Some(d) = s.active_doc() else { return };
     let needs_preview = !d.mode.preview();
     s.find_open = true;

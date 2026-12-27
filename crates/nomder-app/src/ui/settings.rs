@@ -47,9 +47,8 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
     s.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
     #[cfg(feature = "table-structure-edit")]
     s.dismiss_table_edit();
-    s.menu = false;
+    s.menu.close("settings");
     s.tab_context = None;
-    s.recent_menu = false;
     tx.focus("settings-back", false);
 }
 

@@ -132,7 +132,7 @@ impl State {
     }
 
     pub(crate) fn begin_conflict_copy(&mut self, tx: &mut Tx) {
-        self.menu = false;
+        self.menu.close("conflict");
         let Some(ticket) = self.conflict_ticket() else {
             return;
         };
@@ -190,7 +190,7 @@ impl State {
         let Some(ticket) = self.conflict_ticket() else {
             return;
         };
-        self.menu = false;
+        self.menu.close("conflict");
         self.status.clear();
         self.conflict_actions.reload = Some(ticket);
         tx.focus("conflict-keep-editing", true);

@@ -90,10 +90,10 @@ fn outline_toolbar_is_direct_and_toggles_without_opening_more() {
     );
     rt.click("outline-direct");
     settle(&mut rt);
-    assert!(rt.state.outline && !rt.state.menu);
+    assert!(rt.state.outline && !rt.state.menu.is_open());
     rt.click("outline-direct");
     settle(&mut rt);
-    assert!(!rt.state.outline && !rt.state.menu);
+    assert!(!rt.state.outline && !rt.state.menu.is_open());
 }
 
 #[test]

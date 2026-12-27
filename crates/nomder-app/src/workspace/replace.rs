@@ -20,7 +20,7 @@ impl State {
     /// Ctrl/Cmd+H: open Find with the Replace row. Preview switches to Split when
     /// the document is editable; read-only documents only get Find.
     pub(crate) fn reveal_replace(&mut self, tx: &mut Tx) {
-        self.menu = false;
+        self.menu.close("replace");
         let Some(d) = self.active_doc() else { return };
         if d.live_guarded() {self.status="Resolve the current Live Edit before replacing source text.".into();return}
         let editable = d.editable();

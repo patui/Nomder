@@ -1,4 +1,5 @@
 use super::{Close, Document, Mode, State};
+use crate::app_log::{Level, Value, app_log};
 use nomder_core::files::{MARKDOWN_EXTENSIONS, canonical_destination, markdown_path, save_disk_classified};
 use rune::{FileDialogOptions, Tx};
 use std::{path::{Path, PathBuf}, time::Instant};
@@ -48,9 +49,8 @@ impl State {
     }
 
     pub(crate) fn show_recent(&mut self, tx: &mut Tx) {
-        self.menu = false;
         self.tab_context = None;
-        self.recent_menu = true;
+        self.menu.show_recent();
         self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
         if !self.recent.paths().is_empty() {
             tx.focus("recent-item-0", true);
@@ -66,7 +66,6 @@ impl State {
     }
 
     pub(crate) fn open_recent(&mut self, path: PathBuf, tx: &mut Tx) {
-        self.recent_menu = false;
         if let Some(i) = self
             .docs
             .iter()
@@ -88,24 +87,30 @@ impl State {
     }
 
     pub(crate) fn clear_recent(&mut self) {
-        self.recent_menu = false;
         self.recent.clear();
         self.status.clear();
         self.persist_recent();
     }
 
     pub(crate) fn defer_exit_if_dirty(&mut self) -> bool {
-        if self.docs.iter().any(Document::live_guarded) {self.status="Resolve the unapplied Live Edit before closing.".into();return true}
-        if self.folders.trash_running {return true;}
+        if self.docs.iter().any(Document::live_guarded) {
+            self.status = "Resolve the unapplied Live Edit before closing.".into();
+            app_log!(Level::Info, "window_exit", "deferred", "reason" => Value::Code("live_guard"));
+            return true;
+        }
+        if self.folders.trash_running {
+            app_log!(Level::Info, "window_exit", "deferred", "reason" => Value::Code("trash_busy"));
+            return true;
+        }
         self.persist_session();
-        self.menu = false;
-        self.recent_menu = false;
+        self.menu.close("exit");
         self.tab_context = None;
         if self.autosave && self.flush_autosave() {
             return false;
         }
         if self.docs.iter().any(Document::dirty) {
             self.pending_close = Some(Close::Window);
+            app_log!(Level::Info, "window_exit", "deferred", "reason" => Value::Code("unsaved"));
             true
         } else {
             false
@@ -120,6 +125,15 @@ impl State {
         self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
         if !self.defer_exit_if_dirty() {
             tx.quit();
+            app_log!(Level::Info, "window_exit", "quit_requested");
+        }
+    }
+
+    pub(crate) fn cancel_pending_close(&mut self, tx: &mut Tx) {
+        let pending = self.pending_close.take();
+        tx.cancel_quit();
+        if pending == Some(Close::Window) {
+            app_log!(Level::Info, "window_exit", "cancelled");
         }
     }
 
@@ -265,7 +279,7 @@ impl State {
 
     pub(crate) fn save(&mut self, tx: &mut Tx, copy: bool) {
         if self.active_doc().is_some_and(super::Document::live_cell_guarded){self.log_table_save_guard();self.status="Resolve the current table cell before saving.".into();return;}
-        self.menu = false;
+        self.menu.close("save");
         let Some(d) = self.active_doc() else { return };
         let id = d.id;
         if d.has_disk_conflict() {
@@ -358,6 +372,7 @@ impl State {
         let id = d.id;
         d.sync_mode(mode);
         if from != mode {
+            self.menu.close("mode_change");
             crate::op_log::operation(crate::app_log::Level::Info, "mode_switch", &[
                 ("from", crate::app_log::Value::Code(crate::op_log::mode_name(from))),
                 ("to", crate::app_log::Value::Code(crate::op_log::mode_name(mode)))]);
@@ -380,6 +395,7 @@ impl State {
         }
     }
     pub(crate) fn request_close(&mut self, i: usize) {
+        self.menu.close("tab_close");
         if self.docs.get(i).is_some_and(Document::live_guarded){self.status="Resolve the unapplied Live Edit before closing.".into();return}
         self.dismiss_source_insert();
         self.dismiss_slash();
@@ -426,13 +442,13 @@ impl State {
     pub(crate) fn new_tab(&mut self, tx: &mut Tx) {
         self.tab_drag.cancel();
         self.add_untitled(None);
-        self.menu = false;
+        self.menu.close("new_tab");
         self.request_mode(Mode::Editor, tx);
         self.reveal_active_tab(tx);
     }
 }
 pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
-    s.menu = false;
+    s.menu.close("open_dialog");
     if s.file_picker_is_open() {
         return;
     }

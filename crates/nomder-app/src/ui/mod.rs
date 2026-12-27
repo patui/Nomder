@@ -277,8 +277,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .fill(t.bg)
                 .child(text(prompt).font(type_::LABEL).color(t.text))
                 .child(button("keep-editing", "Keep editing", s.dark, |s, tx| {
-                    s.pending_close = None;
-                    tx.cancel_quit();
+                    s.cancel_pending_close(tx);
                 }))
                 .child(button(
                     "discard",

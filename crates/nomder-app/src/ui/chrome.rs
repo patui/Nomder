@@ -95,14 +95,16 @@ fn icon_button(
 }
 
 fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
-    fn action(id: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> MenuItem {
+    let owner = s.menu;
+    let action = move |id: &str, title: &str, run: fn(&mut State, &mut Tx)| {
         MenuItem::new(title)
             .key(id)
             .on_select_tx(move |s: &mut State, tx| {
-                s.menu = false;
-                f(s, tx);
+                if owner.is_more() && s.menu.select(owner) {
+                    run(s, tx);
+                }
             })
-    }
+    };
     let d = s.active_doc();
     let modifier = if cfg!(target_os = "macos") {
         "⌘"
@@ -114,11 +116,12 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         "More actions",
         &MORE_ICON,
         chrome,
-        s.menu,
+        owner.is_more(),
         s.dark,
-        |s, _| {
-            s.tab_context = None;
-            s.menu = !s.menu;
+        move |s, _| {
+            if s.menu.toggle_more(owner) {
+                s.tab_context = None;
+            }
         },
     );
     let menu = Menu::new("document-actions")
@@ -173,9 +176,12 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             .shortcut(format!("{modifier}R"))
             .disabled(d.is_none_or(|d| d.path.is_none() || d.dirty())),
         )
-        .item(action("exit", "Exit Nomder", State::request_exit))
-        .open(s.menu)
-        .on_close(|s: &mut State| s.menu = false)
+        .item(action("exit", "Exit", State::request_exit))
+        .open(owner.is_more())
+        .modal(false)
+        .modal_secondary_repost(cfg!(target_os = "windows"))
+        .focus_return("more")
+        .on_close(move |s: &mut State| s.menu.dismiss(owner))
         .build(k, overlays)
 }
 
@@ -338,7 +344,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                 }
             })
             .on_secondary_press(move |s: &mut State, p, _| {
-                s.menu = false;
+                s.menu.close("tab_context");
                 s.tab_context = Some((id, p));
             })
             .on_middle_press(move |s: &mut State| {

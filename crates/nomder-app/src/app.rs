@@ -242,6 +242,10 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if s.folders.trash_running { return true; }
     // Unified modal layer owns the keyboard, not the document or application shortcuts.
     if let Some(handled) = s.handle_modal_key(ev, tx) { return handled; }
+    if ev.key == rune::Key::Escape && s.menu.close("escape") {
+        tx.focus("more", true);
+        return true;
+    }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
     if let Some(used)=s.history_key(ev,tx) { return used; }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
@@ -266,16 +270,12 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         true
     } else if ev.key == rune::Key::Escape && crate::ui::outline::escape(s, tx) {
         true
-    } else if ev.key == rune::Key::Escape && s.recent_menu {
-        s.recent_menu = false;
-        true
     } else if ev.key == rune::Key::Escape
-        && (s.menu || s.tab_context.is_some() || s.find_open || s.pending_close.is_some())
+        && (s.tab_context.is_some() || s.find_open || s.pending_close.is_some())
     {
-        if s.pending_close.take().is_some() {
-            tx.cancel_quit();
+        if s.pending_close.is_some() {
+            s.cancel_pending_close(tx);
         } else {
-            s.menu = false;
             s.tab_context = None;
             s.find_open = false;
             s.query = TextEdit::new("");
@@ -293,7 +293,12 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         open_dialog(s, tx);
         true
     } else if ev.is_command('e') {
-        s.show_recent(tx);
+        if s.menu.is_recent() {
+            s.menu.close("toggle");
+            tx.focus("more", true);
+        } else {
+            s.show_recent(tx);
+        }
         true
     } else if ev.is_command('f') {
         reveal_find(s, tx);

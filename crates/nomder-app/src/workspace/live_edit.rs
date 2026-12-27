@@ -1311,7 +1311,7 @@ impl State {
         }
         let guard=if l.pending.is_some()||l.pending_cell.is_some(){Some(O::Pending)}
             else if d.disk_changed{Some(O::Conflict)}
-            else if !self.live_image_command_context()||self.menu||self.recent_menu||self.tab_context.is_some()||self.formatting.menu.is_some(){Some(O::Modal)}
+            else if !self.live_image_command_context()||self.menu.is_open()||self.tab_context.is_some()||self.formatting.menu.is_some(){Some(O::Modal)}
             else{None};
         #[cfg(feature="table-structure-edit")]
         let guard=guard.or_else(||self.table_menu().is_some().then_some(O::Modal));

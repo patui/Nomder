@@ -6,7 +6,8 @@ use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 pub(super) fn popup(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
     let anchor = el().size(0., 35.);
-    if !s.recent_menu {
+    let owner = s.menu;
+    if !owner.is_recent() {
         return anchor;
     }
     let mut menu = Menu::new("recent")
@@ -17,7 +18,9 @@ pub(super) fn popup(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
         .max_width(500.)
         .focus_return("more")
         .open(true)
-        .on_close(|s: &mut State| s.recent_menu = false);
+        .modal(false)
+        .modal_secondary_repost(cfg!(target_os = "windows"))
+        .on_close(move |s: &mut State| s.menu.dismiss(owner));
     if s.recent.paths().is_empty() {
         menu = menu.item(
             MenuItem::new("No recent files")
@@ -38,13 +41,21 @@ pub(super) fn popup(s: &State, k: &Kit, overlays: &mut Vec<El>) -> El {
                     .key(format!("recent-item-{index}"))
                     .description(folder)
                     .help(full)
-                    .on_select_tx(move |s: &mut State, tx| s.open_recent(path.clone(), tx)),
+                    .on_select_tx(move |s: &mut State, tx| {
+                        if s.menu.select(owner) {
+                            s.open_recent(path.clone(), tx);
+                        }
+                    }),
             );
         }
         menu = menu.separator().item(
             MenuItem::new("Clear Recent Files")
                 .key("recent-clear")
-                .on_select(State::clear_recent),
+                .on_select(move |s: &mut State| {
+                    if s.menu.select(owner) {
+                        s.clear_recent();
+                    }
+                }),
         );
     }
     menu.build(k, overlays)
