@@ -1,4 +1,5 @@
 //! Ordered Markdown image references from a preview source string.
+pub mod localize;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

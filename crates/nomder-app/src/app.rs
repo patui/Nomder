@@ -127,6 +127,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         .values()
         .filter(|i| i.is_ready())
         .count();
+    changed |= s.poll_localization(tx);
     let mut remote_result=false;
     if let Some(cache) = s.images.as_ref() {
         remote_result=s.remote_images.borrow_mut().refresh_results(cache);
