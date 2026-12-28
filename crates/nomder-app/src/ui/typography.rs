@@ -7,6 +7,7 @@ use nomder_core::appearance::{
     EDITOR_DEFAULT, EDITOR_MAX, EDITOR_MIN, PREVIEW_DEFAULT, PREVIEW_MAX, PREVIEW_MIN, Preferences,
     family_name,
 };
+use nomder_core::settings_pref::{self, PersistOutcome, ValidationError};
 use rune::{El, KeyEvent, MagnifyEvent, TextStyle, Tx, WheelEvent, row, text, tok::Family};
 use rune_kit::Kit;
 
@@ -82,10 +83,35 @@ fn apply(s: &mut State, next: Preferences) {
             reading_position::prepare_reflow(d);
         }
     }
-    s.status = match s.appearance.apply(next) {
-        Ok(()) => String::new(),
-        Err(error) => format!("Typography could not be saved: {error}"),
+    s.status = match settings_pref::apply_appearance(&mut s.appearance, next) {
+        Ok(report) => {
+            log_typography_result(&report.result);
+            match report.result.outcome {
+                PersistOutcome::Failed => format!(
+                    "Typography could not be saved: {}",
+                    report.persist_error.as_deref().unwrap_or("write failed")
+                ),
+                PersistOutcome::Unchanged | PersistOutcome::Saved | PersistOutcome::NoStorage => {
+                    String::new()
+                }
+            }
+        }
+        Err(ValidationError::InvalidFontFamily { message, .. }) => message,
     };
+}
+
+fn log_typography_result(result: &settings_pref::CommandResult) {
+    crate::app_log::app_log!(
+        match result.outcome {
+            PersistOutcome::Failed => crate::app_log::Level::Warn,
+            _ => crate::app_log::Level::Info,
+        },
+        "settings_pref",
+        "persist",
+        "domain" => crate::app_log::Value::Code(result.domain.id()),
+        "outcome" => crate::app_log::Value::Code(result.outcome.code()),
+        "version" => crate::app_log::Value::Count(result.domain_version),
+    );
 }
 
 pub(super) fn set_family(s: &mut State, target: Target, name: &str) {

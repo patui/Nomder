@@ -9,6 +9,7 @@ pub(crate) mod settings;
 mod tests;
 
 use crate::workspace::State;
+use nomder_core::settings_pref;
 use nomder_core::theme::{
     AppearancePreference, ContrastPreference, ResolvedTheme, Rgb, Rgba, ThemeEvent,
     ThemeEventKind, ThemeId, ThemePreference, ThemeTokens,
@@ -316,6 +317,17 @@ fn log_theme_event(ev: ThemeEvent) {
         "high_contrast" => crate::app_log::Value::Flag(ev.high_contrast),
         "generation" => crate::app_log::Value::Count(ev.generation),
     );
+    // Shared #191 Phase A persist vocabulary alongside theme-specific events.
+    if let Some(result) = settings_pref::theme_command_result(&ev) {
+        crate::app_log::app_log!(
+            level,
+            "settings_pref",
+            "persist",
+            "domain" => crate::app_log::Value::Code(result.domain.id()),
+            "outcome" => crate::app_log::Value::Code(result.outcome.code()),
+            "version" => crate::app_log::Value::Count(result.domain_version),
+        );
+    }
 }
 
 impl State {

@@ -9,6 +9,7 @@ use super::{
 use crate::workspace::State;
 use nomder_core::{
     preview_style::Style,
+    settings_pref::{self, PersistOutcome},
     view_modes::{ALL as VIEW_MODES, ViewMode},
 };
 use rune::{Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, text};
@@ -148,9 +149,28 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> Option<bool
 }
 
 pub(super) fn choose_style(s: &mut State, style: Style) {
-    if let Err(error) = s.preview_style.choose(style) {
-        s.status = format!("Could not save preview style: {error}");
+    let report = settings_pref::apply_preview_style(&mut s.preview_style, style);
+    log_pref_result(&report.result);
+    if report.result.outcome == PersistOutcome::Failed {
+        s.status = format!(
+            "Could not save preview style: {}",
+            report.persist_error.as_deref().unwrap_or("write failed")
+        );
     }
+}
+
+fn log_pref_result(result: &settings_pref::CommandResult) {
+    crate::app_log::app_log!(
+        match result.outcome {
+            PersistOutcome::Failed => crate::app_log::Level::Warn,
+            _ => crate::app_log::Level::Info,
+        },
+        "settings_pref",
+        "persist",
+        "domain" => crate::app_log::Value::Code(result.domain.id()),
+        "outcome" => crate::app_log::Value::Code(result.outcome.code()),
+        "version" => crate::app_log::Value::Count(result.domain_version),
+    );
 }
 pub(super) fn diagnostics(s: &mut State, tx: &mut Tx) {
     if crate::app_log::dir().is_none_or(|dir| !dir.is_dir() || tx.open_path(dir).is_err()) {

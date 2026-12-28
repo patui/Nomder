@@ -105,6 +105,9 @@ impl Store {
     pub fn current(&self) -> &Preferences {
         &self.current
     }
+    pub fn has_storage(&self) -> bool {
+        self.path.is_some()
+    }
     pub fn editor_revision(&self) -> u64 {
         self.editor_revision
     }

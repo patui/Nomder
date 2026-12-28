@@ -46,6 +46,10 @@ impl Store {
         self.selected
     }
 
+    pub fn has_storage(&self) -> bool {
+        self.path.is_some()
+    }
+
     /// Apply immediately. If storage is unavailable the selection still works
     /// for the running app; the UI can explain that it might not survive restart.
     pub fn choose(&mut self, style: Style) -> Result<(), String> {

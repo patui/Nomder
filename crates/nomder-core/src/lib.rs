@@ -20,6 +20,7 @@ pub mod preview_style;
 pub mod recent;
 pub mod semantic_windows;
 pub mod session;
+pub mod settings_pref;
 pub mod source_windows;
 pub mod table_edit;
 pub mod theme;
