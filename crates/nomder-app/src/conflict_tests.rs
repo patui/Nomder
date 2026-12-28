@@ -244,9 +244,20 @@ fn external_conflict_reload_keeps_edits_on_cancel_missing_or_failed_journal() {
     });
     let runs = f.0.join("profile/drafts");
     let folder = fs::read_dir(&runs).unwrap().next().unwrap().unwrap().path();
-    let parked = folder.with_extension("unavailable");
-    fs::rename(&folder, &parked).unwrap();
-    fs::write(&folder, b"Not a writable journal directory").unwrap();
+    // Fault the draft replacement itself. Renaming the run directory fails on
+    // Windows (error 5) while this session holds its `.lock` open inside it.
+    // Moving the unlocked `<tab>.draft` record aside and putting a directory at
+    // its name makes the atomic rename of the new snapshot fail on every OS,
+    // and keeps the prior record bytes intact for the recovery check below.
+    let record = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "draft"))
+        .expect("prior draft record");
+    let prior = fs::read(&record).unwrap();
+    let parked = record.with_extension("parked");
+    fs::rename(&record, &parked).unwrap();
+    fs::create_dir(&record).unwrap();
 
     confirm_reload(&mut rt);
     assert!(rt.state.status.contains("Could not reload safely"));
@@ -257,8 +268,9 @@ fn external_conflict_reload_keeps_edits_on_cancel_missing_or_failed_journal() {
     assert!(rt.file_dialog().is_none());
     assert!(rt.state.status.contains("Could not store a recovery draft"));
     local_editor(&rt, &source, &local);
-    fs::remove_file(&folder).unwrap();
-    fs::rename(&parked, &folder).unwrap();
+    fs::remove_dir(&record).unwrap();
+    fs::rename(&parked, &record).unwrap();
+    assert_eq!(fs::read(&record).unwrap(), prior, "failed replacement kept the prior draft");
     drop(rt);
     let (_drafts, recovered) = nomder_core::drafts::Drafts::open(&f.0.join("profile")).unwrap();
     let [draft] = recovered.as_slice() else {

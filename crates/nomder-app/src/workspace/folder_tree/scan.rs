@@ -155,7 +155,20 @@ mod tests {
         assert!(!top.limited);
         let sub = list(&root, &root.join("child")).unwrap();
         assert_eq!(sub.entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["deeper", "local.markdown"]);
-        assert!(checked(&root, &root.join("../notes/10.md"), false).is_err());
+        // Joining onto a verbatim Windows root (`\\?\C:\...`) normalizes
+        // `..` away, so build the path by literal concatenation and prove the
+        // parent segment is really present before the production check.
+        let mut escaped = root.as_os_str().to_os_string();
+        escaped.push(std::path::MAIN_SEPARATOR_STR);
+        escaped.push("../notes/10.md");
+        let escaped = PathBuf::from(escaped);
+        assert!(
+            escaped.components().any(|c| c == Component::ParentDir),
+            "fixture lost its parent segment: {}",
+            escaped.display()
+        );
+        assert!(checked(&root, &escaped, false).is_err());
+        assert!(checked(&root, &root.join("10.md"), false).is_ok());
         assert!(checked(&root, &base.0, true).is_err());
     }
 

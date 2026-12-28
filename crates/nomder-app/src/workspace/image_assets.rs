@@ -1180,16 +1180,6 @@ mod tests {
         assert_eq!(markdown_alt("图片 1"), "图片 1");
     }
     #[test]
-    fn portable_local_destination_rejects_fragment_percent_and_non_portable_names() {
-        for good in ["assets/logo.svg", "assets/inside logo.png", "assets/a&copy;b.png", "图 片.png", "a(1).png"] {
-            assert!(portable_local_destination(good), "rejected {good:?}");
-        }
-        for bad in ["assets/logo#1.png", "assets/100%.png", "assets/a?b.png", "assets/a:b.png", "../x.png", "assets/a\u{202e}b.png"] {
-            assert!(!portable_local_destination(bad), "accepted {bad:?}");
-        }
-    }
-
-    #[test]
     fn image_markdown_escapes_ampersands_in_destinations() {
         assert_eq!(image_markdown("", "assets/a&copy;b.png"), "![](assets/a\\&copy;b.png)");
         assert_eq!(image_markdown("x", "assets/a & b.png"), "![x](<assets/a \\& b.png>)");
@@ -1200,7 +1190,13 @@ mod tests {
         let docs = Temp::new();
         let dir = docs.0.join("assets");
         fs::create_dir(&dir).unwrap();
-        for (name, bytes) in [("logo#1.png", PNG), ("100%.png", b"png-percent".as_slice()), ("a?b.png", b"png-question".as_slice())] {
+        // `?` is not a legal Windows filename (error 123), so the question-mark
+        // case runs on disk only where the name can exist, and in memory everywhere.
+        #[cfg(unix)]
+        let cases: Vec<(&str, &[u8])> = vec![("logo#1.png", PNG), ("100%.png", b"png-percent"), ("a?b.png", b"png-question")];
+        #[cfg(not(unix))]
+        let cases: Vec<(&str, &[u8])> = vec![("logo#1.png", PNG), ("100%.png", b"png-percent")];
+        for (name, bytes) in cases {
             let inside = dir.join(name);
             fs::write(&inside, bytes).unwrap();
             let stem = sanitize_stem(name.rsplit_once('.').unwrap().0);
@@ -1217,3 +1213,6 @@ mod tests {
         assert_eq!(store_dropped_image(&docs.0, &dir.join("logo (1).png")).unwrap(), "assets/logo (1).png");
     }
 }
+
+#[cfg(test)]
+mod portable_tests;
