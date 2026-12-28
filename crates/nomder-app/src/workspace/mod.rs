@@ -39,6 +39,7 @@ impl State {
 }
 pub(crate) mod live_edit;
 mod selection;
+mod window_menu;
 pub(crate) use selection::Selection;
 mod session;
 mod session_restore;
@@ -119,11 +120,10 @@ pub(crate) struct State {
     #[cfg(feature = "table-structure-edit")]
     pub(crate) table_edit: table_edit::TableEdit,
     pub(crate) outline_nav: crate::ui::outline::Navigation,
-    pub(crate) menu: bool,
+    pub(crate) menu: window_menu::WindowMenu,
     pub(crate) open_picker_pending: bool,
     #[cfg(any(target_os = "windows", test))]
     pub(crate) association_panel: Option<crate::ui::file_associations::Panel>,
-    pub(crate) recent_menu: bool,
     pub(crate) recent: nomder_core::recent::Recent,
     pub(crate) session: nomder_core::session::Session,
     pub(crate) unavailable_tabs: Vec<session::UnavailableTab>,
@@ -196,11 +196,10 @@ impl Default for State {
             #[cfg(feature = "table-structure-edit")]
             table_edit: Default::default(),
             outline_nav: Default::default(),
-            menu: false,
+            menu: Default::default(),
             open_picker_pending: false,
             #[cfg(any(target_os = "windows", test))]
             association_panel: None,
-            recent_menu: false,
             recent: Default::default(),
             session: Default::default(),
             unavailable_tabs: Vec::new(),

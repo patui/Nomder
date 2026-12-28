@@ -127,8 +127,7 @@ fn step(s: &mut State, target: Target, step: Step) {
 
 pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.settings.is_open()
-        || s.menu
-        || s.recent_menu
+        || s.menu.is_open()
         || s.tab_context.is_some()
         || s.tab_rename.is_some()
         || s.pending_close.is_some()
@@ -182,8 +181,7 @@ pub(crate) struct Zoom {
 /// handler keeps away from `keyboard`.
 fn blocked(s: &State) -> bool {
     s.settings.is_open()
-        || s.menu
-        || s.recent_menu
+        || s.menu.is_open()
         || s.tab_context.is_some()
         || s.tab_rename.is_some()
         || s.pending_close.is_some()

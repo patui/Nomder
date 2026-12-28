@@ -164,7 +164,7 @@ impl State {
     }
 
     fn arm_slash(&mut self, id: u64) {
-        if self.menu || self.recent_menu || self.tab_context.is_some() || self.formatting.menu.is_some() {
+        if self.menu.is_open() || self.tab_context.is_some() || self.formatting.menu.is_some() {
             return;
         }
         let Some(target) = self.format_target() else { return };

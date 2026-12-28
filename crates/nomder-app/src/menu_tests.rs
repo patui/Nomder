@@ -49,7 +49,7 @@ pub(super) fn settle(rt: &mut Runtime<State>) {
 pub(super) fn more(rt: &mut Runtime<State>, item: &str) {
     rt.click("more");
     settle(rt);
-    assert!(rt.state.menu, "⋮ did not open");
+    assert!(rt.state.menu.is_more(), "⋮ did not open");
     rt.click(item);
     settle(rt);
 }
@@ -593,11 +593,11 @@ fn recent_menu_reopens_and_promotes_without_duplicate_tabs() {
     let mut rt = runtime(&[a.clone(), b.clone()]);
     assert_eq!(rt.state.recent.paths(), &[b.clone(), a.clone()]);
     more(&mut rt, "show-recent");
-    assert!(rt.state.recent_menu);
+    assert!(rt.state.menu.is_recent());
     assert!(rt.find("recent-item-1").is_some());
     rt.click("recent-item-1");
     settle(&mut rt);
-    assert!(!rt.state.recent_menu);
+    assert!(!rt.state.menu.is_recent());
     assert_eq!(open_ids(&rt), vec![0, 1, 2]);
     assert_eq!(active_path(&rt), Some(a.as_path()));
     assert_eq!(rt.state.recent.paths().first(), Some(&a));
@@ -614,7 +614,7 @@ fn recent_menu_reopens_and_promotes_without_duplicate_tabs() {
     };
     rt.key(ev);
     settle(&mut rt);
-    assert!(rt.state.recent_menu, "Ctrl+E did not open Recent Files");
+    assert!(rt.state.menu.is_recent(), "Ctrl+E did not open Recent Files");
     key(&mut rt, Key::Enter);
     settle(&mut rt);
     assert_eq!(active_path(&rt), Some(a.as_path()));
@@ -646,7 +646,7 @@ fn recent_prunes_missing_paths_but_clear_leaves_open_tabs() {
     assert!(rt.find("recent-empty").is_some());
     key(&mut rt, Key::Escape);
     settle(&mut rt);
-    assert!(!rt.state.recent_menu);
+    assert!(!rt.state.menu.is_recent());
 }
 
 pub(super) fn open_associations_from_settings(rt: &mut Runtime<State>) {
@@ -840,4 +840,120 @@ fn image_settings_toggles_offline_and_disk_independently() {
     rt.update(|s, _| s.remote_images.borrow_mut().test_storage(&dir.0));
     assert!(rt.state.remote_images.borrow().enabled(true));
     assert!(!rt.state.remote_images.borrow().enabled(false));
+}
+
+#[test]
+fn menu_exit_has_one_short_label() {
+    let mut rt = runtime(&[]);
+    rt.click("more");
+    settle(&mut rt);
+    let exits: Vec<_> = rt.elements().into_iter()
+        .filter(|e| e.key.as_deref() == Some("exit"))
+        .map(|e| e.label)
+        .collect();
+    assert_eq!(exits, [Some("Exit".to_owned())]);
+}
+
+#[test]
+fn menu_escape_preserves_find_below_more() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("find.md", "Needle")]);
+    more(&mut rt, "show-find");
+    key(&mut rt, Key::Text("Needle".into()));
+    assert_eq!(rt.state.query.text, "Needle");
+    rt.click("more");
+    settle(&mut rt);
+    assert!(rt.find("exit").is_some());
+    key(&mut rt, Key::Escape);
+    settle(&mut rt);
+    assert!(rt.find("exit").is_none());
+    assert!(rt.state.find_open);
+    assert_eq!(rt.state.query.text, "Needle");
+}
+
+#[test]
+fn menu_recent_shortcut_toggles_closed() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("a.md", "A")]);
+    let toggle = || KeyEvent {
+        key: Key::Command('e'),
+        mods: rune::Mods { ctrl: !cfg!(target_os = "macos"), cmd: true, ..Default::default() },
+    };
+    rt.key(toggle());
+    settle(&mut rt);
+    assert!(rt.find("recent-item-0").is_some());
+    rt.key(toggle());
+    settle(&mut rt);
+    assert!(rt.find("recent-item-0").is_none());
+}
+
+#[test]
+fn menu_old_selection_and_dismissal_cannot_consume_another_opening() {
+    let mut left = State::default().menu;
+    let mut right = State::default().menu;
+    assert!(left.toggle_more(left));
+    let old = left;
+    assert!(right.toggle_more(right));
+    assert!(!right.select(old));
+    right.dismiss(old);
+    assert!(right.is_more());
+
+    assert!(left.select(old));
+    assert!(!left.select(old));
+    left.show_recent();
+    let recent = left;
+    left.dismiss(old);
+    assert!(!left.toggle_more(old));
+    assert_eq!(left, recent);
+    assert!(left.toggle_more(recent));
+    let current = left;
+    assert_ne!(old, current);
+    left.dismiss(old);
+    assert!(!left.select(old));
+    assert_eq!(left, current);
+    assert!(left.select(current));
+    assert!(!left.is_open());
+}
+
+#[test]
+fn menu_follows_tab_mode_and_modal_ownership() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("a.md", "A"), f.file("b.md", "B")]);
+    more(&mut rt, "show-recent");
+    let recent = rt.state.menu;
+    rt.update(|s, _| assert!(s.activate_tab(2)));
+    assert_eq!(rt.state.menu, recent);
+    rt.update(|s, _| assert!(s.activate_tab(1)));
+    settle(&mut rt);
+    assert!(!rt.state.menu.is_open());
+    assert!(!rt.state.menu.select(recent));
+    rt.click("more");
+    settle(&mut rt);
+    assert!(rt.state.menu.is_more());
+    rt.update(|s, tx| s.set_mode(Mode::Editor, tx));
+    settle(&mut rt);
+    assert!(!rt.state.menu.is_open());
+    more(&mut rt, "show-recent");
+    rt.update(|s, tx| s.open_diagram_viewer("graph TD; A-->B".into(), "more".into(), tx));
+    settle(&mut rt);
+    assert!(!rt.state.menu.is_open());
+    assert!(rt.state.has_active_modal());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "A");
+}
+
+#[test]
+fn menu_outside_press_dismisses_without_running_the_underlying_command() {
+    let f = Fixture::new();
+    let mut rt = runtime(&[f.file("a.md", "A")]);
+    let initial = rt.state.active_doc().unwrap().mode;
+    rt.click("more");
+    settle(&mut rt);
+    assert!(rt.state.menu.is_more());
+    rt.click("mode-editor");
+    settle(&mut rt);
+    assert!(!rt.state.menu.is_open());
+    assert_eq!(rt.state.active_doc().unwrap().mode, initial);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Editor);
 }

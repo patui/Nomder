@@ -132,6 +132,7 @@ impl State {
     }
 
     pub(crate) fn modal_note_open(&mut self, kind: ModalKind, serial: u64, focus_target: &'static str) {
+        self.menu.close("modal");
         if let Some((prev, started)) = self.modal.opened.replace((kind, Instant::now()))
             && prev != kind
         {

@@ -26,13 +26,13 @@
       "crates/nomder-app/src/workspace/image_assets.rs": 1219,
       "crates/nomder-app/src/workspace/live_edit.rs": 1484,
       "crates/nomder-app/src/workspace/live_edit/tables.rs": 1076,
-      "crates/nomder-app/src/workspace/mod.rs": 929,
+      "crates/nomder-app/src/workspace/mod.rs": 928,
       "crates/nomder-core/src/session.rs": 943
     }
   },
   "state_roots": {
     "State": {
-      "direct": 70,
+      "direct": 69,
       "expanded": 85
     },
     "Document": {
@@ -46,6 +46,7 @@
       "name": "State",
       "expand": {
         "selection": "Selection",
+        "menu": "WindowMenu",
         "residency": "Residency",
         "modal": "ModalHost",
         "formatting": "Formatting",
@@ -63,6 +64,11 @@
         "reading_position": "ReadingPosition",
         "view_anchor": "ViewAnchorState"
       }
+    },
+    "WindowMenu": {
+      "file": "crates/nomder-app/src/workspace/window_menu.rs",
+      "name": "WindowMenu",
+      "expand": {}
     },
     "Selection": {
       "file": "crates/nomder-app/src/workspace/selection.rs",

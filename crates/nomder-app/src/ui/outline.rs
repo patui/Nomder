@@ -51,7 +51,7 @@ fn blocked(s: &State) -> bool {
         || s.viewing_image.is_some()
         || s.viewing_diagram.is_some()
         || s.tab_picker.is_open()
-        || s.recent_menu
+        || s.menu.is_recent()
         || s.tab_context.is_some()
 }
 
@@ -90,7 +90,7 @@ fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     hold_visible_heading(s,tx);
     s.outline_nav.origin = Some((id, origin));
     s.outline = true;
-    s.menu = false;
+    s.menu.close("outline");
     if switches_to_split {
         s.request_mode(Mode::Split, tx);
     }

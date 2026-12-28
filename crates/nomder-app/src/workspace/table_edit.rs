@@ -193,7 +193,7 @@ impl State {
         if self.active_id() != Some(id) || !self.can_format_source() {
             return;
         }
-        self.menu = false;
+        self.menu.close("table");
         self.formatting.menu = None;
         if let Some(m) = self.table_menu() {
             let serial = m.serial;
