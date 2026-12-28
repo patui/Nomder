@@ -163,6 +163,8 @@ fn report_input(s: &State) -> crate::app_log::ReportInput {
         tabs: s.docs.len(),
         unavailable_tabs: s.unavailable_tabs.len(),
         dirty_tabs: s.docs.iter().filter(|d| d.dirty()).count(),
+        state_slots: s.slots.len(),
+        state_slot_bytes: s.slots.estimated_heap_bytes(),
     }
 }
 

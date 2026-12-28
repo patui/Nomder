@@ -151,7 +151,7 @@ fn settings_diagnostics_actions_are_present_and_export_report_directly() {
     // Export into an isolated folder (the real UI path is checked under xvfb
     // with NOMDER_STATE_DIR pointing at a private profile).
     let logs = f.0.join("logs");
-    let input = crate::app_log::ReportInput { autosave: true, remote_images: true, tabs: 1, unavailable_tabs: 0, dirty_tabs: 0 };
+    let input = crate::app_log::ReportInput { autosave: true, remote_images: true, tabs: 1, unavailable_tabs: 0, dirty_tabs: 0, state_slots: 1, state_slot_bytes: 0 };
     let name = crate::app_log::export(&logs, &input).unwrap();
     let text = fs::read_to_string(logs.join(&name)).unwrap();
     let v = rune_json::parse(&text).unwrap();

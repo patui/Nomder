@@ -52,7 +52,8 @@
         "formatting": "Formatting",
         "settings": "SettingsNavigation",
         "outline_nav": "OutlineNavigation",
-        "conflict_actions": "ConflictActions"
+        "conflict_actions": "ConflictActions",
+        "slots": "StateSlots"
       }
     },
     "Document": {
@@ -123,6 +124,11 @@
     "ViewAnchorState": {
       "file": "crates/nomder-app/src/workspace/view_anchor.rs",
       "name": "ViewAnchorState",
+      "expand": {}
+    },
+    "StateSlots": {
+      "file": "crates/nomder-app/src/state_slots.rs",
+      "name": "StateSlots",
       "expand": {}
     }
   },
