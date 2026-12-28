@@ -2,7 +2,7 @@
 use crate::workspace::{State, modal::ModalCloseReason};
 use nomder_core::formatting::insert::Kind;
 use rune::{El, Key, TextEdit, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, TextInput};
 
 pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
     let Some(draft) = s.insertion_dialog() else { return };
@@ -68,7 +68,7 @@ pub(super) fn dialog(s: &State, k: &Kit, overlays: &mut Vec<El>) {
         body = body.child(text(error).key("format-insert-error").role("status")
             .font(k.ty.small).color(k.c.danger.fg).w_full().wrap());
     }
-    Dialog::new("format-insert", title).width(450.).fit().body_padded(true).body_scrollable(true)
+    crate::ui::overlay::dialog("format-insert", title, crate::ui::overlay::DialogSize::Normal).body_padded(true).body_scrollable(true)
         .click_outside(false).open(true).focus_return("input")
         .on_close_tx(move |s: &mut State, tx: &mut rune::Tx| s.cancel_insert_with_reason(serial, ModalCloseReason::Escape, tx))
         .child(body)
