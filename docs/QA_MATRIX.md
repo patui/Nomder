@@ -61,6 +61,17 @@
 | MD-06 | 等远程图显示，切换标签再切回；随后 Ctrl/Cmd+R；再退出并重启 | 内存缓存命中时不再下载；显式重载可重新请求。可缓存的公开 HTTPS 图关闭应用后仍可从磁盘缓存恢复；带查询参数或可识别签名的链接不落盘。受控请求计数测试、verify-image-disk.py。 |
 | ASSET-01 | PNG、ICO 和原生图标 | 自动检查 PNG 尺寸与 ICO 多尺寸目录；原生图标见 WIN-08。 |
 
+### 原生表格竖线输入回放（#215）
+
+在独立工作树构建启用 `rune/tooling` 的 Release 程序。使用全新输出目录，在 Windows PowerShell 中运行以下命令。
+
+```powershell
+$env:NOMDER_TEST_WINDOW = '1'
+py -3 -B tests/verify-live-input-113.py --binary target/release/nomder.exe --out "$PWD/target/input-113" --screenshot "$PWD/target/input-113/pipe.png"
+```
+
+共 23 项。第 19 至 21 项分别输入竖线、输入反斜线后再输入竖线、粘贴竖线。每次均应保留两列表头和两个正文单元格，首个正文输入框保持焦点并显示 `one|`。保存后源码中竖线应转义，保留 BOM。检查没有待恢复编辑，撤销再保存应精确回到上一步。最后两项继续覆盖源码与实时编辑模式下的空列表项插入链接。
+
 ## 自动保存与恢复
 
 | ID | 操作 | 预期／覆盖 |
