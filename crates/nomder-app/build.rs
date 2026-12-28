@@ -18,6 +18,15 @@ fn main() {
         return;
     }
 
+    // #194: opening a document overflows the default main-thread stack in dev.
+    if let Some(arg) = build_support::app_stack_arg(
+        &env::var("TARGET").expect("Cargo TARGET"),
+        &env::var("PROFILE").expect("Cargo PROFILE"),
+        &env::var("OPT_LEVEL").expect("Cargo OPT_LEVEL"),
+    ) {
+        println!("cargo:rustc-link-arg-bin=nomder={arg}");
+    }
+
     println!("cargo:rerun-if-changed={ICON_PATH}");
     let ico = fs::read(ICON_PATH).expect("read Nomder's Windows icon");
     let res = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("nomder-icon.res");

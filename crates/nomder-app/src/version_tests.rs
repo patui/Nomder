@@ -10,6 +10,24 @@ use build_support::{
 use std::path::{Path, PathBuf};
 
 #[test]
+fn extra_stack_is_limited_to_unoptimized_windows_arm64_development() {
+    use build_support::app_stack_arg;
+    let target = "aarch64-pc-windows-msvc";
+    assert_eq!(app_stack_arg(target, "debug", "0"), Some("/STACK:16777216"));
+    for (triple, profile, opt) in [
+        (target, "release", "3"),
+        (target, "release", "0"),
+        (target, "debug", "1"),
+        ("x86_64-pc-windows-msvc", "debug", "0"),
+        ("aarch64-pc-windows-gnullvm", "debug", "0"),
+        ("aarch64-unknown-linux-gnu", "debug", "0"),
+        ("aarch64-apple-darwin", "debug", "0"),
+    ] {
+        assert_eq!(app_stack_arg(triple, profile, opt), None);
+    }
+}
+
+#[test]
 fn semver_core_parses_releases_and_prereleases() {
     assert_eq!(parse_semver_core("0.2.23"), Some((0, 2, 23)));
     assert_eq!(parse_semver_core("1.0.0"), Some((1, 0, 0)));

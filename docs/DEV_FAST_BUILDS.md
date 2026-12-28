@@ -12,11 +12,23 @@
 .\bootstrap.ps1 -PrepareOnly
 $env:CARGO_TARGET_DIR = Join-Path $PWD 'target/dev-fast-local'
 $env:CARGO_BUILD_JOBS = '2'
-cargo rustc --locked -p nomder --profile dev-fast --bin nomder -- -C link-arg=/STACK:16777216
+cargo build --locked -p nomder --profile dev-fast --bin nomder
 & "$env:CARGO_TARGET_DIR/dev-fast/nomder.exe"
 ```
 
-未优化的 Windows ARM64 程序打开文档时可能主线程栈溢出，见 [#194](https://github.com/patui/Nomder/issues/194)。上面的 MSVC 参数只在本次链接应用时预留 16 MiB 栈。需要回退时将目录改为 `target/dev-local`，配置改为 `--profile dev`，启动 `debug/nomder.exe`。可保留相同的本地链接参数。无需改全局 Rust 配置。
+Windows ARM64 MSVC 的未优化开发构建（`dev` 与 `dev-fast`）在链接 Nomder 时自动为主线程预留 16 MiB 地址空间，避免打开文档时发生 [#194](https://github.com/patui/Nomder/issues/194) 的栈溢出。初始提交量仍由链接器决定。Release 和其他目标的栈设置保持原样。切回普通开发构建时将目录改为 `target/dev-local`，配置改为 `--profile dev`，启动 `debug/nomder.exe`。
+
+在干净的开发提交上用新的输出目录验收。以下命令先验证默认窗口，再用仅开启源码模式的独立配置验证编辑、自动保存和关闭。开启工具后用同样的样例验证手动保存。脚本只向自身启动的窗口发送消息，记录 PE 栈大小、构建号、程序摘要、退出码和事件名。使用英文键盘布局，运行时不要按修饰键。
+
+```powershell
+$rev = git rev-parse HEAD
+$exe = "$env:CARGO_TARGET_DIR/dev-fast/nomder.exe"
+$check = @('-B', 'tests/verify-windows-dev-stack.py', '--binary', $exe, '--commit', $rev, '--reserve', '16777216')
+py -3 @check --out target/check-startup
+py -3 @check --out target/check-edit --source
+cargo build --locked -p nomder --profile dev-fast --features rune/tooling --bin nomder
+py -3 @check --out target/check-inspector --tooling
+```
 
 ### Linux · Bash
 
@@ -32,7 +44,7 @@ cargo build --locked -p nomder --profile dev-fast --bin nomder
 
 ## 比较方法
 
-使用同一提交和工具链，在各自空的目标目录依次构建，复用已下载的依赖。两组都使用下列命令，把 `<profile>` 分别替换为 `dev-fast` 和 `dev`。
+下方实测保留了当时使用的显式链接参数，当前构建已自动设置。复现原测量时使用同一提交和工具链，在各自空的目标目录依次构建，复用已下载的依赖。两组都使用下列命令，把 `<profile>` 分别替换为 `dev-fast` 和 `dev`。
 
 ```text
 cargo rustc -p nomder --locked --offline --profile <profile> --features rune/tooling --bin nomder -- -C link-arg=/STACK:16777216

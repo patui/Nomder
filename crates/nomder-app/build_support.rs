@@ -1,10 +1,19 @@
-//! Build-time version metadata and Windows version resource layout.
+//! Build-time version metadata, Windows resources and binary link settings.
 //!
 //! This file is shared by `build.rs` (which computes `NOMDER_BUILD_VERSION` and
 //! embeds the Windows `VS_VERSIONINFO` resource) and by the crate's unit tests
 //! (`#[path = "../build_support.rs"]`), so the exact bytes that ship are tested.
 
 #![allow(dead_code)]
+
+/// Cargo reports "debug" for dev and profiles inheriting dev, including dev-fast.
+/// Keep the larger reserve local to unoptimized Windows ARM64 MSVC app builds.
+pub fn app_stack_arg(target: &str, profile: &str, opt_level: &str) -> Option<&'static str> {
+    match (target, profile, opt_level) {
+        ("aarch64-pc-windows-msvc", "debug", "0") => Some("/STACK:16777216"),
+        _ => None,
+    }
+}
 
 /// Formats the build version shown in logs, diagnostics and the Windows version resource.
 ///
