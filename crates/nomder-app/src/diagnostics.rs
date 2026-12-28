@@ -262,3 +262,79 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "legacy");
     }
 }
+
+/// Writes one formatted diagnostic line to stderr, ignoring I/O errors so a detached,
+/// read-only, full, or broken standard error handle (such as on Windows GUI launches of a
+/// `windows_subsystem = "windows"` binary) never panics the process. Callers pass only
+/// fixed messages and error classifications, never document content or private payloads.
+#[doc(hidden)]
+#[inline]
+pub(crate) fn __diag_eprintln(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    let mut out = std::io::stderr().lock();
+    if out.write_fmt(args).is_ok() {
+        let _ = out.write_all(b"\n");
+    }
+}
+
+/// `eprintln!` that never panics when stderr is detached or broken (#205).
+#[macro_export]
+macro_rules! diag_eprintln {
+    () => {{
+        let _ = ::std::io::Write::write_all(&mut ::std::io::stderr(), b"\n");
+    }};
+    ($($arg:tt)*) => {
+        $crate::diagnostics::__diag_eprintln(::std::format_args!($($arg)*))
+    };
+}
+
+#[cfg(test)]
+mod stderr_safety_tests {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "NOMDER_DIAG_STDERR_CHILD";
+
+    /// Re-executed test child: emit through both macros on the inherited failing stderr.
+    #[test]
+    fn stderr_child_emits_diagnostics() {
+        let Ok(mode) = std::env::var(CHILD) else { return };
+        if mode.ends_with("-raw") {
+            eprintln!("raw diagnostic probe");
+        } else {
+            crate::diag_eprintln!("safe diagnostic probe");
+            crate::diag_eprintln!();
+        }
+    }
+
+    fn run_child(mode: &str, stderr: Stdio) -> std::process::ExitStatus {
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "diagnostics::stderr_safety_tests::stderr_child_emits_diagnostics", "--nocapture"])
+            .env(CHILD, mode)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(stderr)
+            .status()
+            .unwrap()
+    }
+
+    fn broken_pipe() -> Stdio {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        Stdio::from(writer)
+    }
+
+    #[test]
+    fn diag_eprintln_survives_broken_pipe_stderr() {
+        assert!(run_child("broken-safe", broken_pipe()).success());
+        // Control: the raw macro does panic on the same broken pipe, so the probe is real.
+        assert!(!run_child("broken-raw", broken_pipe()).success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn diag_eprintln_survives_unwritable_stderr() {
+        let full = || Stdio::from(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap());
+        assert!(run_child("full-safe", full()).success());
+        assert!(!run_child("full-raw", full()).success());
+    }
+}

@@ -82,3 +82,23 @@ python3 -B tests/test_architecture_guardrails.py
 ```
 
 On Windows replace `python3` with `py -3`. This is an additional local check, not a replacement for the existing locked Rust unit tests, native UI acceptance procedures, diagnostics/privacy checks, or exact-build evidence. Automated enforcement of future Source/Live/History transaction ownership is **not** in scope yet. This delivery has no application behavior or log-schema change; diagnostics are the guard's own actionable plain-text exit/status messages and the retained local invocation/test receipts. Linux native execution of this tool is tested; Windows/macOS command compatibility is supported by the standard-library path/process implementation but awaits real platform execution.
+
+## Folder shape and stderr safety (#205)
+
+Two checks extend the same entry point; existing layering, Rune pin, file-size, and state checks are unchanged.
+
+### Folder shape (ratcheted)
+
+The optional `folder_shape` object in [the policy JSON](../scripts/architecture_guardrails.json) records `warn` (40), `max` (60), and `legacy` exceptions. Only production Rust files under `crates/*/src` are counted; dedicated test files are excluded.
+
+- **Prefix family:** in one folder, files named `x_*.rs` form the family `<folder>/x_*` when there are 3 or more, or 2 or more when `x.rs` or the folder `x/` exists beside them. A family that is not listed is an error; a listed family warns while its count is at or below its recorded ceiling and fails above it.
+- **Folder breadth:** production files directly inside one folder. More than 40 warns; more than 60 is an error unless listed as an exception.
+- **Ratchet:** exception ceilings and thresholds cannot increase against the trusted baseline, and new exceptions cannot be added after adoption. When the baseline policy has no `folder_shape` yet, an initial exception is accepted only if that violation existed in the baseline commit and the ceiling does not exceed its baseline count. If a listed violation shrinks, the guard warns to tighten the ceiling; if it disappears, the stale exception is an error.
+
+Current exceptions are the existing `ui/live_*`, `ui/preview_*`, `ui/settings_*`, `ui/tab_*`, and `nomder-core` `live_edit/boundary/table_*` families. `crates/nomder-app/src/ui` has 42 production files and only warns. No files were renamed or moved to satisfy this check.
+
+### Stderr safety
+
+Production `nomder` sources (not dedicated test files, examples, or `#[cfg(test)]` items) must not call raw `eprintln!`/`eprint!`. Use `crate::diag_eprintln!`, which ignores stderr write errors on detached or broken handles. See [RUST_SYSTEMS_RULES.md](RUST_SYSTEMS_RULES.md).
+
+Violations print the rule, the offending key or path, and the count and threshold, and exit non-zero. Warnings do not fail the gate.
