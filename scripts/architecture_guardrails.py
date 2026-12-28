@@ -1005,6 +1005,42 @@ def check_stderr_safety(root, paths, result):
     summary("stderr-safety", f"{checked} nomder GUI sources checked for raw eprintln!/eprint! outside #[cfg(test)]")
 
 
+
+DIALOG_WIDTH_RE = re.compile(r"\bDialog::(?:new|alert)\b[\s\S]{0,240}?\.width\(\s*([0-9]+(?:\.[0-9]*)?)\s*\)")
+
+
+def check_dialog_size(root, paths, result):
+    """Enforce DialogSize presets (#200): forbid raw >= 380 Dialog::new/alert widths outside ui/overlay/dialog.rs."""
+    before = len(result.failures)
+    checked = 0
+    for relative in sorted(paths):
+        if not (relative.startswith(GUARD_APP + "/src/ui/") and relative.endswith(".rs")):
+            continue
+        if relative == GUARD_APP + "/src/ui/overlay/dialog.rs" or not production_rust(relative):
+            continue
+        checked += 1
+        text = path_under(root, relative).read_text(encoding="utf-8")
+        test_idx = text.find("#[cfg(test)]")
+        prod = text if test_idx == -1 else text[:test_idx]
+        for match in DIALOG_WIDTH_RE.finditer(prod):
+            width = float(match.group(1))
+            if width < 380.0:
+                continue
+            line_no = prod.count("\n", 0, match.start()) + 1
+            line_start = prod.rfind("\n", 0, match.start()) + 1
+            line_end = prod.find("\n", match.end())
+            snippet = prod[line_start:(len(prod) if line_end == -1 else line_end)]
+            if "dialog-size:" in snippet:
+                continue
+            result.fail(
+                "dialog-size",
+                f"{relative}:{line_no}: raw Dialog width {width:g} >= 380; use ui::overlay::dialog(..., DialogSize::...) "
+                "or annotate with `// dialog-size: <reason>`",
+            )
+    summary = result.ok if len(result.failures) == before else result.info
+    summary("dialog-size", f"{checked} nomder UI sources checked for DialogSize preset compliance")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -1027,6 +1063,7 @@ def main(argv=None):
         check_state(root,paths,policy,old,base,result)
         check_folder_shape(root,paths,policy,old,base,result)
         check_stderr_safety(root,paths,result)
+        check_dialog_size(root,paths,result)
         if not result.failures and GUARD_APP+"/Cargo.toml" in packages:
             rune_verifier(root,rustc,packages[GUARD_APP+"/Cargo.toml"],targets,result)
         elif result.failures:

@@ -2,7 +2,7 @@
 use super::{Palette, controls::button, settings};
 use crate::workspace::State;
 use rune::{Cursor, El, FileDialogOptions, Icon, Key, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Field, Kit, Menu, MenuItem, Placement, TextInput, Tree, TreeItem, TreeStyle, glyphs};
+use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, Menu, MenuItem, Placement, TextInput, Tree, TreeItem, TreeStyle, glyphs};
 
 // Original, scalable outline glyphs; one monochrome family for the Files tree.
 static MARKDOWN: Icon = Icon { name:"nomder-files-markdown",view:16.,body:r#"<rect x="2.7" y="1.9" width="10.6" height="12.2" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M5.1 10.6V5.6l2.9 3 2.9-3v5" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/>"# };
@@ -200,7 +200,7 @@ fn perform_action(s:&mut State,id:&str,action:Action,tx:&mut Tx){
 
 pub(super) fn trash_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
     if s.folders.trash_running {
-        Dialog::new("files-trash-progress","Moving to Trash…").width(380.).fit().open(true)
+        super::overlay::dialog("files-trash-progress","Moving to Trash…",super::overlay::DialogSize::Compact).open(true)
             .click_outside(false).close_button(false).close_disabled(true).on_close(|_:&mut State|{})
             .child(text("Waiting for the system Trash to finish.").font(k.ty.ui).w_full().wrap())
             .build(k,overlays);
@@ -210,7 +210,7 @@ pub(super) fn trash_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
     let explanation=if prompt.directory{"This folder and its contents will be moved to the system Trash."}else{"This file will be moved to the system Trash."};
     let count=s.docs.iter().filter(|d|d.path.as_ref().is_some_and(|p|matches_trash(&prompt.path,prompt.directory,p))).count();
     let closure=if count==0{String::new()}else{format!("{count} open tab{} will close only after the move succeeds.",if count==1{""}else{"s"})};
-    Dialog::new("files-trash-confirm","Move to Trash?").width(420.).fit().body_padded(true).open(true).click_outside(false)
+    super::overlay::dialog("files-trash-confirm","Move to Trash?",super::overlay::DialogSize::Small).body_padded(true).open(true).click_outside(false)
         .focus_return("workspace-files-tree").on_close_tx(|s:&mut State,_|s.folders.trash=None)
         .child(col().gap(8.).child(text(explanation).font(k.ty.ui).color(k.c.text_base).w_full().wrap())
             .child(text(prompt.path.display().to_string()).font(k.ty.small).color(k.c.text_muted).w_full().wrap())
@@ -304,7 +304,7 @@ fn import_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>){
     if form.preparing(){body=body.child(text("Checking the selected folder…").font(k.ty.ui).color(k.c.text_muted));}
     if form.writing{body=body.child(text("Importing Markdown files…").font(k.ty.ui).color(k.c.text_muted));}
     if let Some(error)=&form.error{body=body.child(text(error.clone()).key("files-import-error").font(k.ty.small).color(k.c.danger.fg).w_full().wrap());}
-    Dialog::new("files-import-dialog","Import Markdown").width(410.).fit().body_padded(true).open(true).click_outside(false).focus_return("files-more")
+    super::overlay::dialog("files-import-dialog","Import Markdown",super::overlay::DialogSize::Small).body_padded(true).open(true).click_outside(false).focus_return("files-more")
         .on_close_tx(|s:&mut State,_|s.folders.cancel_create()).child(body).footer(row().gap(6.)
             .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large).disabled(form.writing||s.file_picker_is_open())
                 .on_press(|s:&mut State|s.folders.cancel_create()).build(k).key("files-import-cancel"))
@@ -329,7 +329,7 @@ pub(super) fn create_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>) {
             .build(k).key("files-create-name")).build(k));
     }
     if let Some(error)=&form.error{body=body.child(text(error.clone()).key("files-create-error").font(k.ty.small).color(k.c.danger.fg).w_full().wrap());}
-    Dialog::new("files-create",title).width(400.).fit().body_padded(true).open(true).click_outside(false)
+    super::overlay::dialog("files-create",title,super::overlay::DialogSize::Small).body_padded(true).open(true).click_outside(false)
         .focus_return("files-new-markdown").on_close_tx(|s:&mut State,_:&mut Tx|s.folders.cancel_create())
         .child(body).footer(row().gap(6.)
             .child(Button::new("Cancel").variant(ButtonVariant::Outline).control_size(ControlSize::Large).disabled(form.writing)

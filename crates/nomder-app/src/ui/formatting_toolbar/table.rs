@@ -3,7 +3,7 @@ use super::control;
 use crate::workspace::{State, table_edit::Command};
 use crate::ui::table_actions::{ALIGN,COLUMNS,ROWS};
 use rune::{El, Key, KeyEvent, Tx, row, text};
-use rune_kit::{Dialog, Kit, Menu, MenuItem, Placement};
+use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 
 pub(super) fn source_key(s: &mut State, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -61,8 +61,7 @@ pub(super) fn confirm(s: &State, k: &Kit, overlays: &mut Vec<El>) {
         move |s, tx| s.finish_table_delete(serial, false, tx));
     let remove = control(k, "table-delete-confirm", "Delete column", "Delete column", true,
         move |s, tx| s.finish_table_delete(serial, true, tx));
-    Dialog::new("table-delete-dialog", "Delete table column?")
-        .width(384.).fit().body_padded(true).body_scrollable(true).open(true)
+    crate::ui::overlay::dialog("table-delete-dialog", "Delete table column?", crate::ui::overlay::DialogSize::Compact).body_padded(true).body_scrollable(true).open(true)
         .focus_return("input")
         .on_close_tx(move |s: &mut State, tx| s.finish_table_delete(serial, false, tx))
         .child(text(note).font(k.ty.body).color(k.c.text_base))

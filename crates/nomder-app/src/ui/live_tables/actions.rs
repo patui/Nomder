@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use rune::el;
-use rune_kit::{Dialog, Menu, MenuItem, Placement};
+use rune_kit::{Menu, MenuItem, Placement};
 
 fn entries(mut menu: Menu, s: &State, choice: &LiveTableMenu) -> Menu {
     let serial = choice.serial;
@@ -133,12 +133,11 @@ pub(in crate::ui) fn confirm(s: &State, k: &Kit, overlays: &mut Vec<El>) {
         s.dark,
         move |s, tx| s.finish_live_table_delete(serial, true, tx),
     );
-    Dialog::new(
+    crate::ui::overlay::dialog(
         "live-table-delete-dialog",
         format!("Delete table {}?", c.label),
+        crate::ui::overlay::DialogSize::Compact,
     )
-    .width(384.)
-    .fit()
     .body_padded(true)
     .body_scrollable(true)
     .open(true)

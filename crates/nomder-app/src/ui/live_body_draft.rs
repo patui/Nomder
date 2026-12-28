@@ -3,7 +3,7 @@
 use crate::workspace::{State, live_edit::draft_body_key};
 use nomder_core::live_edit::BodyClass;
 use rune::{Autocapitalize, El, TextStyle, TextSubstitutions, col, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
 struct Keys {
     dialog: &'static str,
@@ -76,7 +76,7 @@ pub(super) fn draft_dialog(s:&State,k:&Kit,overlays:&mut Vec<El>) {
     }else if let Some(error)=form.error{
         body=body.child(text(error).key(keys.error).role("status").font(k.ty.small).color(k.c.danger.fg).w_full().wrap());
     }
-    Dialog::new(keys.dialog,title).width(if class==BodyClass::Math{520.}else{600.}).fit().body_padded(true).body_scrollable(true)
+    super::overlay::dialog(keys.dialog,title,if class==BodyClass::Math{super::overlay::DialogSize::Medium}else{super::overlay::DialogSize::Wide}).body_padded(true).body_scrollable(true)
         .click_outside(false).open(true).focus_return("input")
         .on_close_tx(move|s:&mut State,tx:&mut rune::Tx|s.cancel_live_body(serial,tx))
         .child(body)

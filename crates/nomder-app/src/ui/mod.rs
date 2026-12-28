@@ -20,6 +20,7 @@ mod formatting_toolbar;
 mod files_tests;
 pub(crate) mod history_view;
 pub(crate) mod outline;
+pub(crate) mod overlay;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod file_associations;
 pub(crate) mod panels;
@@ -54,7 +55,7 @@ pub(crate) use window::HEIGHT as TITLEBAR_HEIGHT;
 use crate::workspace::{Close, Mode, State};
 use controls::button;
 use rune::{
-    Cx, El, HelpLook, col, el, row, text,
+    Cx, El, col, el, row, text,
     tok::{self, type_},
 };
 use rune_kit::{Kit, SplitPane};
@@ -72,12 +73,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // placeholder until unrelated input (#60).
         s.images_ready.set(usize::MAX);
     }
-    cx.help_look(
-        HelpLook::system(s.dark)
-            .max_width(Some(720.))
-            .padding(10., 6.),
-    );
+    overlay::configure_help_look(cx, s.dark);
     let k = Kit::neutral(s.dark);
+    overlay::configure_focus(cx, &k);
     let t = tok::theme(s.dark);
     let p = Palette::new(s.dark);
     if s.settings.is_open() && s.pending_close.is_none() {
@@ -92,7 +90,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(row().w_full().h(19.).px(12.).items_center().fill(k.c.layer_01)
                 .child(text("Workspace  /  Local history").font(k.ty.small).color(k.c.text_muted)))
             .child(history_view::render(s,&k,width.max(1.)));
-        return rune_kit::root(root,overlays);
+        return overlay::mount_root(root, overlays);
     }
     let reading_bg = p.reading;
     let divider = p.divider;
@@ -387,5 +385,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     typography::indicator(s, &k, [width, height], &mut overlays);
     files::create_dialog(s,&k,&mut overlays);
     files::trash_dialog(s,&k,&mut overlays);
-    rune_kit::root(root, overlays)
+    overlay::render_toasts(s, &k, [width, height], &mut overlays);
+    overlay::mount_root(root, overlays)
 }

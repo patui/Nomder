@@ -297,7 +297,8 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
         .child(el().w_full().h(1.).fill(p.divider))
         .child(panes.w_full().grow(1.).min_h(0.));
     let root = root.on_drop_files(|s: &mut State, files, tx| open_files(s, files, tx));
-    rune_kit::root(root, overlays)
+    super::overlay::render_toasts(s, k, cx.window_size().into(), &mut overlays);
+    super::overlay::mount_root(root, overlays)
 }
 
 fn appearance(body: El, s: &State, k: &Kit, stacked: bool, overlays: &mut Vec<El>) -> El {

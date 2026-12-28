@@ -52,6 +52,7 @@ static CODE_COPY: crate::state_slots::Slot<Confirmation> =
 pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
     let mut slots = crate::state_slots::StateSlots::new();
     slots.register(&CODE_COPY, Confirmation::default());
+    super::overlay::register_toast_slots(&mut slots);
     slots
 }
 
