@@ -283,6 +283,10 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         keymap::log_dispatch(bind, keymap::Phase::Application, outcome);
         handled
     };
+    if keymap::matches(Bind::LinkBack, ev, Some(&*tx)) && !s.can_go_back_link() {
+        // No link history: the key is not consumed and keeps falling through.
+        keymap::log_dispatch(Bind::LinkBack, keymap::Phase::Application, "refused_no_link_history");
+    }
     if keymap::matches(Bind::LinkBack, ev, Some(&*tx)) && s.can_go_back_link() {
         s.back_link(tx);
         done(Bind::LinkBack, "success", true)

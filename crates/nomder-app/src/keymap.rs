@@ -501,4 +501,49 @@ mod tests {
         assert_eq!(menu_label_on(Bind::SaveAs, KeyPlatform::Linux), "Ctrl+Shift+S");
         assert_eq!(menu_label_on(Bind::Settings, KeyPlatform::Linux), "Ctrl+,");
     }
+
+    /// Headless dispatch through the real app keyboard: success, refused, and
+    /// modal-isolation decisions are logged with static ids only.
+    #[test]
+    fn dispatch_logs_success_refused_and_modal_isolation_without_payloads() {
+        use crate::workspace::State;
+        let dir = std::env::temp_dir().join(format!("nomder-keymap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("PRIVATE198_keymap.md");
+        std::fs::write(&path, "# PRIVATE198 heading\n\nbody\n").unwrap();
+        let mut rt = crate::app::build()
+            .with_state(State::default())
+            .headless_runtime((957., 522.), rune::Env::new(false, 1.0));
+        rt.update(|s, _| s.open(&[path.clone()]));
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+        let cmd = |c: char| KeyEvent {
+            key: Key::Command(c),
+            mods: rune::Mods { ctrl: !cfg!(target_os = "macos"), cmd: true, ..Default::default() },
+        };
+        let start = crate::app_log::captured().len();
+        rt.key(cmd('e'));
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+        assert!(rt.state.menu.is_recent());
+        rt.key(cmd('e'));
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+
+        // Alt+Left with no link history is refused and not consumed.
+        rt.key(KeyEvent { key: Key::Left, mods: rune::Mods { alt: true, ..Default::default() } });
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+
+        // A modal owns the keyboard: Ctrl+F must not reach Find.
+        rt.update(|s, tx| s.open_diagram_viewer("graph TD; A-->B".into(), "diagram".into(), tx));
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+        rt.key(cmd('f'));
+        for _ in 0..20 { rt.frame(1.0 / 60.0); }
+        assert!(!rt.state.find_open, "Ctrl+F must not open Find behind a modal");
+
+        let logs: Vec<String> = crate::app_log::captured()[start..].iter().filter(|l| l.contains("\"target\":\"keymap\"")).cloned().collect();
+        let has = |parts: &[&str]| logs.iter().any(|l| parts.iter().all(|p| l.contains(p)));
+        assert!(has(&["shortcut_dispatched", "\"binding\":\"recent.show\"", "\"outcome\":\"success\""]), "{logs:?}");
+        assert!(has(&["shortcut_dispatched", "\"binding\":\"link.back\"", "\"outcome\":\"refused_no_link_history\""]), "{logs:?}");
+        assert!(has(&["shortcut_isolated", "\"phase\":\"modal\"", "\"reason\":\"modal_owns_keyboard\""]), "{logs:?}");
+        assert!(logs.iter().all(|l| !l.contains("PRIVATE198")), "private text logged: {logs:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
