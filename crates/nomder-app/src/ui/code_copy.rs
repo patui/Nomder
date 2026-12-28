@@ -53,6 +53,7 @@ pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
     let mut slots = crate::state_slots::StateSlots::new();
     slots.register(&CODE_COPY, Confirmation::default());
     super::overlay::register_toast_slots(&mut slots);
+    super::narrow::register_slots(&mut slots);
     slots
 }
 

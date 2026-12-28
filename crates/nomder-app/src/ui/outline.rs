@@ -115,6 +115,12 @@ fn toggle_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     if blocked(s) {
         return;
     }
+    // #206: Narrow opens/closes the Outline drawer; Wide keeps the inline column.
+    if super::narrow::is_narrow(s) {
+        super::narrow::toggle_outline(s, tx);
+        let _ = keyboard;
+        return;
+    }
     if shown(s) {
         hold_visible_heading(s,tx);
         return_to_document(s, tx, keyboard);
