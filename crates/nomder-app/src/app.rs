@@ -30,7 +30,8 @@ fn setup(s: &mut State, wake: rune::Waker) {
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
-    let mut changed = crate::cjk_font::register(tx);
+    let mut changed = crate::ui::narrow::flush_noted_width(s);
+    changed |= crate::cjk_font::register(tx);
     let math_changed=s.math.changed();
     changed |= math_changed;
     if let Some(d)=s.active_doc_mut() {
@@ -261,6 +262,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
+    if ev.key == rune::Key::Escape && crate::ui::narrow::escape(s, tx) {
+        return true;
+    }
     if let Some(used) = s.history_key(ev, tx) {
         if shortcut_like(ev) {
             crate::keymap::log_isolated(crate::keymap::Phase::Surface, if used { "history_owns_shortcut" } else { "history_passes_widget_key" });
@@ -421,6 +425,7 @@ pub(crate) fn build() -> App<State> {
                 size,
                 scale: placement.scale,
             };
+            crate::ui::narrow::sync_width(s, placement.content_size.0 as f32);
             s.window_geometry.observe(
                 bounds(placement.position, placement.content_size),
                 placement.restore.map(|(pos, size)| bounds(pos, size)),

@@ -21,6 +21,7 @@ mod files_tests;
 pub(crate) mod history_view;
 pub(crate) mod outline;
 pub(crate) mod overlay;
+pub(crate) mod narrow;
 #[cfg(any(target_os = "windows", test))]
 pub(crate) mod file_associations;
 pub(crate) mod panels;
@@ -122,9 +123,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .map(|d| d.id),
     );
     let width = cx.window_size().0;
+    // #206: note width for poll/placement flush; classify this frame with hysteresis.
+    narrow::note_width(width);
     let workspace_visible = s.workspace_visible();
-    let show_files = workspace_visible && s.folders.shown;
-    let show_outline = outline::shown(s);
+    let narrow = narrow::is_narrow_at(s, width);
+    let show_files = !narrow && workspace_visible && s.folders.shown;
+    let show_outline = !narrow && outline::shown(s);
+    let outline_expanded = show_outline || narrow::outline_drawer_open(s);
     let sidebar_width = if show_files { files::width(width) + 1. } else { 0. };
     let doc_width = (width - sidebar_width).max(1.);
     let mut body = row().key("workspace-panes").w_full().grow(1.).min_h(0.);
@@ -171,9 +176,9 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 // the top-right, inset past the 8pt document scrollbar, so it
                 // no longer covers the H1 title or the first task checkbox.
                 let host = row().absolute(0., 3.).w_full().justify_end().pr(16.);
-                wrapper.child(host.child(outline::toggle_button(s, &p, false)))
+                wrapper.child(host.child(outline::toggle_button(s, &p, outline_expanded)))
             } else {
-                wrapper.child(outline::toggle_button(s, &p, false).absolute(2., 3.))
+                wrapper.child(outline::toggle_button(s, &p, outline_expanded).absolute(2., 3.))
             }
         };
         body = body.child(if d.editable() && d.mode.editor() {
@@ -388,5 +393,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     files::create_dialog(s,&k,&mut overlays);
     files::trash_dialog(s,&k,&mut overlays);
     overlay::render_toasts(s, &k, [width, height], &mut overlays);
+    narrow::render_drawers(s, &k, &p, [width, height], &mut overlays);
     overlay::mount_root(root, overlays)
 }

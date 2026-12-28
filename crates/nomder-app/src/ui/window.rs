@@ -182,9 +182,14 @@ pub(super) fn toggle_workspace(s: &mut State, tx: &mut Tx) {
     if s.history.workbench.open() {
         s.back_from_history(tx);
         s.set_workspace_visible(true);
-    } else {
-        s.set_workspace_visible(!s.workspace_visible());
+        return;
     }
+    // #206: Narrow uses an exclusive Files drawer instead of the permanent sidebar.
+    if super::narrow::is_narrow(s) {
+        super::narrow::toggle_files(s, tx);
+        return;
+    }
+    s.set_workspace_visible(!s.workspace_visible());
 }
 
 #[cfg(test)]

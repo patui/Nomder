@@ -1261,7 +1261,8 @@ fn click_rect(rt: &mut rune::Runtime<crate::workspace::State>, r: [f32; 4]) {
 /// top-right, clear of the right scrollbar, the H1 title, and the first task
 /// checkbox. The Source / Split / Live Edit toolbar Outline button stays at the
 /// left end of the formatting toolbar, and the expanded Outline panel stays on
-/// the left of the document in every mode.
+/// the left of the document in Wide mode. Below the #206 Narrow breakpoint it
+/// opens as an exclusive drawer over a full-width document instead.
 #[test]
 fn preview_collapsed_outline_toggle_sits_top_right_and_everything_else_stays_left() {
     let f = Fixture::new();
@@ -1368,15 +1369,38 @@ Text body.
                 format!("scroll-{id}")
             };
             let reading = outline_rect(&rt, &reading_key);
-            assert!(
-                panel[0] + panel[2] <= reading[0] + 1.,
-                "{label}: expanded Outline panel {panel:?} is not left of the document {reading:?}"
-            );
-            assert!(
-                panel[0] >= host[0] - 1.,
-                "{label}: expanded Outline panel {panel:?} starts outside the document area {host:?}"
-            );
-            if task_mode != Mode::Live {
+            let narrow = width < crate::ui::narrow::ENTER_NARROW;
+            if narrow {
+                // #206: below the Narrow breakpoint Outline opens as an exclusive
+                // drawer over the document instead of a permanent left column.
+                assert!(
+                    rt.find("narrow-outline-drawer").is_some(),
+                    "{label}: Narrow Outline must mount as a drawer"
+                );
+                // The document host keeps the full content width (no permanent
+                // Outline column). Split still subdivides that host internally.
+                assert!(
+                    (host[2] - width).abs() <= 2.,
+                    "{label}: Narrow host should remain full-window width; host {host:?} width={width}"
+                );
+                assert!(
+                    panel[0] >= -1. && panel[0] + panel[2] <= width + 1.,
+                    "{label}: Narrow Outline drawer panel {panel:?} must stay within the window"
+                );
+                let _ = reading;
+            } else {
+                assert!(
+                    panel[0] + panel[2] <= reading[0] + 1.,
+                    "{label}: expanded Outline panel {panel:?} is not left of the document {reading:?}"
+                );
+                assert!(
+                    panel[0] >= host[0] - 1.,
+                    "{label}: expanded Outline panel {panel:?} starts outside the document area {host:?}"
+                );
+            }
+            // Wide side-by-side keeps the document interactive with Outline open.
+            // Narrow drawers cover the document with a dismiss scrim (#206).
+            if task_mode != Mode::Live && !narrow {
                 let task = first_task_rect(&rt);
                 click_rect(&mut rt, task);
                 assert_eq!(
