@@ -108,13 +108,19 @@ mod tests {
 
     #[test]
     fn user_dirs_documents_is_parsed_relative_to_home() {
-        let home = Path::new("/home/u");
+        // Host-absolute synthetic base: `/home/u` has no drive prefix, so it is
+        // not absolute on Windows and the parser would reject every case.
+        let base = std::env::temp_dir().join("nomder-xdg-fixture");
+        assert!(base.is_absolute(), "{}", base.display());
+        let home = base.join("home").join("u");
+        let direct = base.join("data").join("docs");
         let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOCUMENTS_DIR=\"$HOME/Dokumente\"\n";
-        assert_eq!(parse_user_dirs_documents(text, home), Some(PathBuf::from("/home/u/Dokumente")));
-        assert_eq!(parse_user_dirs_documents("XDG_DOCUMENTS_DIR=\"/data/docs\"\n", home), Some(PathBuf::from("/data/docs")));
-        assert_eq!(parse_user_dirs_documents("XDG_DOCUMENTS_DIR=\"$HOME\"\n", home), None);
-        assert_eq!(parse_user_dirs_documents("XDG_DOCUMENTS_DIR=\"relative\"\n", home), None);
-        assert_eq!(parse_user_dirs_documents("XDG_MUSIC_DIR=\"$HOME/Music\"\n", home), None);
+        assert_eq!(parse_user_dirs_documents(text, &home), Some(home.join("Dokumente")));
+        let direct_entry = format!("XDG_DOCUMENTS_DIR=\"{}\"\n", direct.display());
+        assert_eq!(parse_user_dirs_documents(&direct_entry, &home), Some(direct.clone()));
+        assert_eq!(parse_user_dirs_documents("XDG_DOCUMENTS_DIR=\"$HOME\"\n", &home), None);
+        assert_eq!(parse_user_dirs_documents("XDG_DOCUMENTS_DIR=\"relative\"\n", &home), None);
+        assert_eq!(parse_user_dirs_documents("XDG_MUSIC_DIR=\"$HOME/Music\"\n", &home), None);
     }
 
     #[test]
