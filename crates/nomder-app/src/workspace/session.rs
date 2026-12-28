@@ -286,7 +286,7 @@ impl State {
             });
         if self.session_warning != warning {
             if let Some(err) = &warning {
-                eprintln!("nomder: {err}");
+                crate::diag_eprintln!("nomder: {err}");
             }
             self.session_warning = warning;
             return true;

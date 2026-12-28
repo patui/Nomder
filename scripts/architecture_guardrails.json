@@ -125,5 +125,16 @@
       "name": "ViewAnchorState",
       "expand": {}
     }
+  },
+  "folder_shape": {
+    "warn": 40,
+    "max": 60,
+    "legacy": {
+      "crates/nomder-app/src/ui/live_*": 7,
+      "crates/nomder-app/src/ui/preview_*": 2,
+      "crates/nomder-app/src/ui/settings_*": 4,
+      "crates/nomder-app/src/ui/tab_*": 4,
+      "crates/nomder-core/src/live_edit/boundary/table_*": 3
+    }
   }
 }

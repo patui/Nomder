@@ -49,7 +49,7 @@ impl Bridge{
  pub fn forget(&mut self,id:u64){self.routes.remove(&id);self.seen.remove(&id);self.captures.remove(&id);if self.naming.as_ref().is_some_and(|v|v.0==id){self.naming=None;self.naming_ticket=None}
   if self.rows.as_ref().is_some_and(|v|v.0==id){self.rows=None}
   if self.preview.as_ref().is_some_and(|v|v.0==id){self.preview=None}}
- pub fn shutdown(&mut self){if let Some(w)=&mut self.worker{w.finish();while let Some(done)=w.try_done(){if let Err(e)=done.result{eprintln!("Nomder: local history checkpoint did not complete: {e}")}}}}
+ pub fn shutdown(&mut self){if let Some(w)=&mut self.worker{w.finish();while let Some(done)=w.try_done(){if let Err(e)=done.result{crate::diag_eprintln!("Nomder: local history checkpoint did not complete: {e}")}}}}
 }
 impl State{
  pub(crate) fn begin_named_snapshot(&mut self,id:u64,tx:&mut Tx){

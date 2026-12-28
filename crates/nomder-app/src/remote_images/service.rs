@@ -18,7 +18,7 @@ fn cache_event(kind: &'static str) {
     static TRACE: OnceLock<bool> = OnceLock::new();
     if *TRACE.get_or_init(|| std::env::var_os("NOMDER_IMAGE_CACHE_TRACE").is_some_and(|v| v == "1"))
     {
-        eprintln!("nomder-image-cache {kind}");
+        crate::diag_eprintln!("nomder-image-cache {kind}");
     }
 }
 type Bytes = Arc<[u8]>;

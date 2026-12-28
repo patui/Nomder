@@ -106,6 +106,9 @@ nomder-platform = { path = "../nomder-platform" }
     write(root,STATE,"struct State { current: u32, cluster: Cluster }\n"
           "struct Cluster { x: u8, y: u8 }\nstruct Document { point: usize }\nfn main() {}\n")
     write(root,LEGACY,"// legacy\n"*45)
+    # A pre-existing unanchored prefix family (4 files) for the folder-shape ratchet.
+    for suffix in "abcd":
+        write(root,f"crates/nomder-core/src/fam_{suffix}.rs","pub fn fixture() {}")
     for source in ("build.rs","build_support.rs"):
         shutil.copyfile(ROOT/"crates/nomder-app"/source,root/"crates/nomder-app"/source)
 
@@ -370,6 +373,107 @@ pub(crate) struct State<'a> {
         self.assertEqual(list(parse(code,"State")),["first","callback","bytes"])
         with self.assertRaisesRegex(h["GateError"],"must use named fields"):
             parse("struct State(u32);","State")
+
+
+SHAPE = {"warn": 40, "max": 60, "legacy": {"crates/nomder-core/src/fam_*": 4}}
+
+
+class FolderShapeAndStderrTests(GuardTests):
+    def shape_policy(self, edit=None):
+        def apply(p):
+            p["folder_shape"] = json.loads(json.dumps(SHAPE))
+            if edit:
+                edit(p["folder_shape"])
+        self.mutate_policy(apply)
+
+    def test_folder_shape_introduction_records_baseline_families(self):
+        self.shape_policy()
+        out = self.expect(0, "PASS [folder-shape] 1 prefix families")
+        self.assertIn("WARN [folder-shape] crates/nomder-core/src/fam_*: 4 files (prefix family; legacy exception, ceiling 4)", out)
+
+    def test_prefix_family_below_threshold_passes(self):
+        write(self.root, "crates/nomder-core/src/pair_a.rs", "pub fn a() {}\n")
+        write(self.root, "crates/nomder-core/src/pair_b.rs", "pub fn b() {}\n")
+        write(self.root, "crates/nomder-core/src/pair_a_tests.rs", "#[test]\nfn t() {}\n")
+        self.shape_policy()
+        out = self.expect(0, "PASS [folder-shape]")
+        self.assertNotIn("pair_*", out)
+
+    def test_new_unanchored_prefix_family_fails(self):
+        for suffix in "abc":
+            write(self.root, f"crates/nomder-app/src/live_{suffix}.rs", "pub fn fixture() {}\n")
+        self.shape_policy()
+        self.expect(1, "crates/nomder-app/src/live_*: 3 files (prefix family; move into crates/nomder-app/src/live/")
+
+    def test_new_anchored_prefix_family_fails(self):
+        write(self.root, "crates/nomder-app/src/settings.rs", "pub fn fixture() {}\n")
+        for suffix in "ab":
+            write(self.root, f"crates/nomder-app/src/settings_{suffix}.rs", "pub fn fixture() {}\n")
+        self.shape_policy()
+        self.expect(1, "crates/nomder-app/src/settings_*: 2 files (prefix family")
+
+    def test_prefix_family_growth_beyond_exception_fails(self):
+        write(self.root, "crates/nomder-core/src/fam_e.rs", "pub fn fixture() {}\n")
+        self.shape_policy()
+        self.expect(1, "crates/nomder-core/src/fam_*: 5 files > exception ceiling 4")
+
+    def test_prefix_family_exception_shrink_warns_then_stale_fails(self):
+        (self.root / "crates/nomder-core/src/fam_d.rs").unlink()
+        self.shape_policy()
+        self.expect(0, "crates/nomder-core/src/fam_*: shrank to 3; tighten recorded exception ceiling 4")
+        self.shape_policy(lambda f: f["legacy"].update({"crates/nomder-core/src/fam_*": 3}))
+        self.expect(0, "PASS [folder-shape]")
+        for suffix in "bc":
+            (self.root / f"crates/nomder-core/src/fam_{suffix}.rs").unlink()
+        self.shape_policy(lambda f: f["legacy"].update({"crates/nomder-core/src/fam_*": 3}))
+        self.expect(1, "stale exception crates/nomder-core/src/fam_*")
+
+    def test_initial_exception_cannot_exceed_baseline_or_invent_family(self):
+        self.shape_policy(lambda f: f["legacy"].update({"crates/nomder-core/src/fam_*": 5}))
+        self.expect(1, "initial folder_shape exception 5 > baseline 4")
+        self.shape_policy(lambda f: f["legacy"].update({"crates/nomder-app/src/new_*": 3}))
+        self.expect(1, "crates/nomder-app/src/new_*: initial folder_shape exception was not a violation")
+
+    def committed_shape_baseline(self):
+        self.shape_policy()
+        return commit(self.root, "folder-shape policy adopted")
+
+    def test_exception_cannot_be_added_or_raised_after_adoption(self):
+        base = self.committed_shape_baseline()
+        self.shape_policy(lambda f: f["legacy"].update({"crates/nomder-core/src/fam_*": 5}))
+        self.expect(1, "new or increased folder_shape exception 5", "--base", base)
+        for suffix in "abc":
+            write(self.root, f"crates/nomder-app/src/live_{suffix}.rs", "pub fn fixture() {}\n")
+        self.shape_policy(lambda f: f["legacy"].update({"crates/nomder-app/src/live_*": 3}))
+        self.expect(1, "crates/nomder-app/src/live_*: new or increased folder_shape exception 3", "--base", base)
+        self.shape_policy(lambda f: f.update(max=61))
+        self.expect(1, "folder_shape max increased 60 -> 61", "--base", base)
+        self.mutate_policy(lambda p: p.pop("folder_shape"))
+        self.expect(1, "folder_shape policy was removed", "--base", base)
+
+    def wide(self, folder, count):
+        for i in range(count):
+            write(self.root, f"{folder}/wide{i:03}.rs", "pub fn fixture() {}\n")
+
+    def test_folder_breadth_warning_and_error(self):
+        self.shape_policy()
+        # crates/nomder-app/src holds main.rs plus the added files.
+        self.wide("crates/nomder-app/src", 40)
+        self.expect(0, "WARN [folder-shape] crates/nomder-app/src/: 41 production files (folder breadth, soft limit 40")
+        self.wide("crates/nomder-app/src", 59)
+        self.expect(0, "WARN [folder-shape] crates/nomder-app/src/: 60 production files")
+        self.wide("crates/nomder-app/src", 60)
+        self.expect(1, "crates/nomder-app/src/: 61 files (folder breadth")
+
+    def test_raw_eprintln_in_gui_code_fails_but_tests_are_exempt(self):
+        self.shape_policy()
+        write(self.root, "crates/nomder-app/src/diag_user.rs",
+              'pub fn f() {\n    // eprintln!("comment")\n    let s = "eprintln!(\\"text\\")";\n}\n'
+              '#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { eprintln!("measure"); }\n}\n')
+        write(self.root, "crates/nomder-app/src/diag_tests.rs", '#[test]\nfn t() { eprintln!("x"); }\n')
+        self.expect(0, "PASS [stderr-safety]")
+        append(self.root, "crates/nomder-app/src/diag_user.rs", 'pub fn g() { eprintln!("boom"); }\n')
+        self.expect(1, "crates/nomder-app/src/diag_user.rs: raw eprintln! in GUI code")
 
 
 if __name__ == "__main__":

@@ -226,7 +226,7 @@ impl State {
         {
             match store.remove(key) {
                 Ok(()) => d.draft_key = None,
-                Err(err) => eprintln!("nomder: could not clear a recovery draft: {err}"),
+                Err(err) => crate::diag_eprintln!("nomder: could not clear a recovery draft: {err}"),
             }
         }
     }

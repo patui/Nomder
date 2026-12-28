@@ -43,7 +43,7 @@ impl Service{
     loop {
       let first=if staged {None} else {held.pop_front()};
       let msg=match first.or_else(||receiver.recv().ok()){Some(m)=>m,None=>{
-       if staged{if let Some(h)=&store{if let Err(e)=h.resolve_move(identify){eprintln!("Nomder: pending local history rename is protected: {e}");}}
+       if staged{if let Some(h)=&store{if let Err(e)=h.resolve_move(identify){crate::diag_eprintln!("Nomder: pending local history rename is protected: {e}");}}
         staged=false;if !held.is_empty(){continue;}}
        break;}};
       if staged && !matches!(&msg.task,Task::Resolve){held.push_back(msg);continue;}

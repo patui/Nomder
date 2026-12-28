@@ -351,7 +351,7 @@ pub(crate) fn run() {
         "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")),
         "build_version" => crate::app_log::Value::Code(crate::app_log::BUILD_VERSION));
     if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/nomder.png").as_slice()) {
-        eprintln!("{e}");
+        crate::diag_eprintln!("{e}");
         crate::app_log::app_log!(crate::app_log::Level::Warn, "app", "app_icon_failed");
     }
     build().run();
@@ -468,7 +468,7 @@ fn finish_window(s: &mut State, tx: &mut Tx) {
 }
 fn flush_window_geometry(s: &mut State, _: &mut Tx) {
     if let Err(err) = s.window_geometry.flush() {
-        eprintln!("Could not save Nomder window geometry: {err}");
+        crate::diag_eprintln!("Could not save Nomder window geometry: {err}");
         crate::app_log::app_log!(crate::app_log::Level::Warn, "settings", "window_geometry_save_failed",
             "reason" => crate::app_log::Value::Code(crate::app_log::classify(&err)));
     }

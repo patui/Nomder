@@ -238,7 +238,7 @@ impl State {
             // Do not turn a successful document save into a failed save when
             // the local history directory is unwritable.
             if let Err(err) = self.recent.save() {
-                eprintln!("nomder: could not store recent files: {err}");
+                crate::diag_eprintln!("nomder: could not store recent files: {err}");
             }
         }
         Ok(())

@@ -120,7 +120,7 @@ impl Bridge {
     }
 
     pub(crate) fn flush_documents(&mut self,docs:&[Document]) {
-        for d in docs{if !self.flush_document(d){eprintln!("Nomder: an automatic history checkpoint could not be queued at shutdown");}}
+        for d in docs{if !self.flush_document(d){crate::diag_eprintln!("Nomder: an automatic history checkpoint could not be queued at shutdown");}}
     }
 
     pub(super) fn reset_after_external(&mut self,id:u64) {

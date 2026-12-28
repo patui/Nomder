@@ -134,6 +134,8 @@ def load_policy(data: bytes):
         for path, limit in budgets["legacy"].items():
             if not production_rust(path) or type(limit) is not int or limit <= budgets["max"]:
                 raise ValueError(f"legacy exception must be an oversized production file: {path}")
+        if "folder_shape" in p:
+            validate_folder_shape(p["folder_shape"])
         records = p["state_records"]
         if not records or not p["state_roots"]:
             raise ValueError("state records and roots required")
@@ -812,6 +814,197 @@ def check_state(root, paths, policy, old, base, result):
     result.info("state", "named-record guard is lexical and explicit, not a Rust semantic AST; cfg alternatives counted, opaque/indirect state still reviewed")
 
 
+
+FOLDER_WARN = 40
+FOLDER_MAX = 60
+SHAPE_KEY = re.compile(r"(?:\.|[^\s]+)/(?:\*|[A-Za-z0-9_]+_\*)\Z")
+
+
+def validate_folder_shape(shape) -> None:
+    if not isinstance(shape, dict):
+        raise ValueError("folder_shape must be an object")
+    warn, hard = shape["warn"], shape["max"]
+    if type(warn) is not int or type(hard) is not int or not 0 < warn <= hard:
+        raise ValueError("invalid folder_shape thresholds")
+    legacy = shape["legacy"]
+    if not isinstance(legacy, dict):
+        raise ValueError("folder_shape legacy must be an object")
+    for key, ceiling in legacy.items():
+        if not SHAPE_KEY.fullmatch(key) or not first_party(key):
+            raise ValueError(f"invalid folder_shape exception key {key!r}")
+        if type(ceiling) is not int or ceiling < 1:
+            raise ValueError(f"invalid folder_shape exception ceiling for {key}")
+        if key.endswith("_*"):
+            if ceiling < 2:
+                raise ValueError(f"prefix-family exception must be at least 2: {key}")
+        elif ceiling <= hard:
+            raise ValueError(f"folder breadth exception must exceed {hard}: {key}")
+
+
+def shape_source(relative: str) -> bool:
+    """Production Rust sources counted for folder shape (dedicated test files excluded)."""
+    return relative.startswith("crates/") and production_rust(relative)
+
+
+def folder_shape_measure(files, warn: int = FOLDER_WARN, hard: int = FOLDER_MAX) -> dict[str, tuple[int, bool, str]]:
+    """Return {key: (count, violates_hard_rule, sample path)} for prefix families and wide folders.
+
+    Prefix family: files named `x_*.rs` in one folder form `.../x_*` when there are 3+, or 2+
+    when the anchor `x.rs` or the folder `x/` exists beside them. Folder breadth counts the
+    production `.rs` files directly inside one folder; more than `warn` is reported.
+    """
+    files = sorted(files)
+    dirs: set[str] = set()
+    for f in files:
+        parent = PurePosixPath(f).parent
+        for q in (parent, *parent.parents):
+            dirs.add(q.as_posix())
+    by_folder: dict[str, list[str]] = defaultdict(list)
+    for f in files:
+        if shape_source(f):
+            by_folder[PurePosixPath(f).parent.as_posix()].append(f)
+    found: dict[str, tuple[int, bool, str]] = {}
+    for folder, paths in by_folder.items():
+        if len(paths) > warn:
+            found[folder + "/"] = (len(paths), len(paths) > hard, paths[0])
+        stems = {PurePosixPath(p).name[:-3]: p for p in paths}
+        members: dict[str, list[str]] = defaultdict(list)
+        for stem, p in stems.items():
+            at = stem.find("_")
+            if 0 < at < len(stem) - 1:
+                members[stem[:at]].append(p)
+        for prefix, group in members.items():
+            base = prefix if folder == "." else f"{folder}/{prefix}"
+            anchored = prefix in stems or base in dirs
+            if len(group) >= (2 if anchored else 3):
+                found[base + "_*"] = (len(group), True, sorted(group)[0])
+    return found
+
+
+def check_folder_shape(root, paths, policy, old, base, result):
+    before = len(result.failures)
+    shape = policy.get("folder_shape")
+    if shape is None:
+        if old.get("folder_shape") is not None:
+            result.fail("folder-shape", "folder_shape policy was removed")
+        else:
+            result.info("folder-shape", "no folder_shape policy")
+        return
+    legacy = shape["legacy"]
+    current = folder_shape_measure(paths, shape["warn"], shape["max"])
+    for key in sorted(legacy):
+        entry = current.get(key)
+        if entry is None or (key.endswith("/") and not entry[1]):
+            result.fail("folder-shape", f"stale exception {key}; the violation is gone, remove it")
+    for key, (count, hard, sample) in sorted(current.items(), key=lambda kv: (-kv[1][0], kv[0])):
+        ceiling = legacy.get(key)
+        if key.endswith("_*"):
+            kind = "prefix family"
+            hint = f"move into {key[:-2]}/"
+        else:
+            kind = "folder breadth"
+            hint = "group into capability subfolders"
+        if not hard:
+            result.warn("folder-shape", f"{key}: {count} production files ({kind}, soft limit {shape['warn']}; {hint})")
+        elif ceiling is None:
+            result.fail("folder-shape", f"{key}: {count} files ({kind}; {hint}; e.g. {sample}); "
+                        "new violations are not allowed, do not add an exception")
+        elif count > ceiling:
+            result.fail("folder-shape", f"{key}: {count} files > exception ceiling {ceiling} ({kind}; {hint})")
+        else:
+            result.warn("folder-shape", f"{key}: {count} files ({kind}; legacy exception, ceiling {ceiling})")
+            if count < ceiling:
+                result.warn("folder-shape", f"{key}: shrank to {count}; tighten recorded exception ceiling {ceiling}")
+    # Ratchet against the trusted baseline policy.
+    previous = old.get("folder_shape")
+    if previous is None:
+        base_files = gitless_stdout(git(root, "ls-tree", "-r", "--name-only", base)).splitlines()
+        measured = folder_shape_measure(base_files, shape["warn"], shape["max"])
+        for key, ceiling in legacy.items():
+            entry = measured.get(key)
+            if entry is None or (key.endswith("/") and not entry[1]):
+                result.fail("baseline", f"{key}: initial folder_shape exception was not a violation in {base}")
+            elif ceiling > entry[0]:
+                result.fail("baseline", f"{key}: initial folder_shape exception {ceiling} > baseline {entry[0]}")
+        for kind in ("warn", "max"):
+            limit = FOLDER_WARN if kind == "warn" else FOLDER_MAX
+            if shape[kind] > limit:
+                result.fail("baseline", f"folder_shape {kind} {shape[kind]} exceeds the agreed limit {limit}")
+    else:
+        for kind in ("warn", "max"):
+            if shape[kind] > previous[kind]:
+                result.fail("baseline", f"folder_shape {kind} increased {previous[kind]} -> {shape[kind]}")
+        for key, ceiling in legacy.items():
+            if key not in previous["legacy"] or ceiling > previous["legacy"][key]:
+                result.fail("baseline", f"{key}: new or increased folder_shape exception {ceiling} "
+                            f"(previous {previous['legacy'].get(key)})")
+    families = sum(1 for k in current if k.endswith("_*"))
+    wide = len(current) - families
+    summary = result.ok if len(result.failures) == before else result.info
+    summary("folder-shape", f"{families} prefix families; {wide} folders over {shape['warn']} files; "
+            f"{len(legacy)} legacy exceptions")
+
+
+def _cfg_test_spans(tokens):
+    """Token index ranges covered by items annotated `#[cfg(test)]` (or cfg(..., test))."""
+    spans = []
+    i = 0
+    n = len(tokens)
+    while i < n:
+        if tokens[i] == "#" and i + 1 < n and tokens[i + 1] == "[":
+            j = matching(tokens, i + 1)
+            attr = tokens[i + 2:j]
+            if attr and attr[0] == "cfg" and "test" in attr and "not" not in attr:
+                k = j + 1
+                # Skip further attributes/visibility on the annotated item.
+                while k < n and tokens[k] == "#" and k + 1 < n and tokens[k + 1] == "[":
+                    k = matching(tokens, k + 1) + 1
+                depth = 0
+                while k < n:
+                    t = tokens[k]
+                    if t in "([{":
+                        depth += 1
+                    elif t in ")]}":
+                        depth -= 1
+                        # The item's own closing brace ends it (a trailing semicolon may follow).
+                        if depth == 0 and t == "}":
+                            if k + 1 < n and tokens[k + 1] == ";":
+                                k += 1
+                            break
+                    elif depth == 0 and t == ";":
+                        break
+                    k += 1
+                spans.append((i, k))
+                i = k + 1
+                continue
+            i = j + 1
+            continue
+        i += 1
+    return spans
+
+
+def check_stderr_safety(root, paths, result):
+    before = len(result.failures)
+    checked = 0
+    for relative in sorted(paths):
+        if not (relative.startswith(GUARD_APP + "/") and relative.endswith(".rs")):
+            continue
+        parts = PurePosixPath(relative).parts
+        if "src" not in parts or not production_rust(relative):
+            continue
+        checked += 1
+        tokens = field_tokens(path_under(root, relative).read_text(encoding="utf-8"))
+        spans = _cfg_test_spans(tokens)
+        for i, t in enumerate(tokens[:-1]):
+            if t in {"eprintln", "eprint"} and tokens[i + 1] == "!":
+                if any(a <= i <= b for a, b in spans):
+                    continue
+                result.fail("stderr-safety", f"{relative}: raw {t}! in GUI code can panic when Windows "
+                            "detaches stderr; use crate::diag_eprintln! instead")
+    summary = result.ok if len(result.failures) == before else result.info
+    summary("stderr-safety", f"{checked} nomder GUI sources checked for raw eprintln!/eprint! outside #[cfg(test)]")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -832,6 +1025,8 @@ def main(argv=None):
         targets = check_rune_locks(root,result)
         check_sizes(root,paths,policy,result)
         check_state(root,paths,policy,old,base,result)
+        check_folder_shape(root,paths,policy,old,base,result)
+        check_stderr_safety(root,paths,result)
         if not result.failures and GUARD_APP+"/Cargo.toml" in packages:
             rune_verifier(root,rustc,packages[GUARD_APP+"/Cargo.toml"],targets,result)
         elif result.failures:
