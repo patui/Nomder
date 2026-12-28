@@ -74,9 +74,14 @@ fn raster(svg: &[u8], cjk: bool) -> Result<(u32, u32, Vec<u8>), ImageError> {
     let options = SvgRasterOptions::new(SIDE).limits(
         ImageLimits::new().with_max_alloc(3 * 1024 * 1024).with_max_encoded_bytes(IMAGE_LIMIT),
     );
-    if cjk && let Some((bytes, family)) = crate::cjk_font::installed() {
-        let mixed = options.clone().font_bytes(Arc::clone(bytes)).font_bytes(Arc::clone(latin))
-            .fallback_family(family);
+    if cjk && let Some(fonts) = crate::cjk_font::installed() {
+        // The SVG font set picks the closest weight in the fallback family, so a bold CJK
+        // label needs the Bold companion file beside the Regular one.
+        let mut mixed = options.clone().font_bytes(Arc::clone(&fonts.regular));
+        if let Some(bold) = &fonts.bold {
+            mixed = mixed.font_bytes(Arc::clone(bold));
+        }
+        let mixed = mixed.font_bytes(Arc::clone(latin)).fallback_family(fonts.family);
         if let Ok(frame) = rune::svg_rgba_with_options(svg, &mixed) {
             return Ok(frame);
         }
@@ -98,5 +103,37 @@ mod tests {
         assert!(rendered.chunks_exact(4).filter(|p| red(p)).count() > 100);
         assert_eq!(baseline.chunks_exact(4).filter(|p| green(p)).count(),
             rendered.chunks_exact(4).filter(|p| green(p)).count());
+    }
+}
+
+#[cfg(all(test, not(any(target_os = "windows", target_os = "macos"))))]
+mod cjk_bold_tests {
+    use super::*;
+
+    fn ink(svg: &[u8]) -> usize {
+        let (_, _, rgba) = raster(svg, true).unwrap();
+        rgba.chunks_exact(4)
+            .filter(|p| p[3] > 127 && p[0] < 128)
+            .count()
+    }
+
+    #[test]
+    fn svg_cjk_bold_labels_use_the_bold_companion_face() {
+        if !crate::cjk_font::installed().is_some_and(|f| f.bold.is_some()) {
+            return;
+        }
+        let label = |weight: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="110"><text x="12" y="80" font-family="sans-serif" font-size="48" font-weight="{weight}" fill="black">你还不错</text></svg>"#
+            )
+            .into_bytes()
+        };
+        let regular = ink(&label("normal"));
+        let bold = ink(&label("bold"));
+        assert!(regular > 100, "regular CJK label ink {regular}");
+        assert!(
+            bold > regular * 5 / 4,
+            "bold SVG CJK ink {bold} vs regular {regular}"
+        );
     }
 }
