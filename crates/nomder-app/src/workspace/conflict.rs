@@ -157,10 +157,15 @@ impl State {
         let name = format!("{stem} (local copy).{ext}");
         self.status.clear();
         self.hold_save_dialog(ticket.id);
+        let request = self.open_picker_pending.issue_save(super::picker_receipt::PickerKind::ConflictCopy, ticket.id);
         tx.save_file(
             markdown_dialog_options("Save a separate copy", Some(name)),
             move |s: &mut State, result, _| {
+                use super::picker_receipt::{PickerKind, PickerReceipt};
                 s.release_save_dialog(ticket.id);
+                if s.consume_save_picker(PickerKind::ConflictCopy, request, ticket.id) != PickerReceipt::Accepted {
+                    return;
+                }
                 let Some(i) = s.conflict_index(&ticket) else {
                     return;
                 };

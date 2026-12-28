@@ -249,11 +249,14 @@ fn confirm_trash(s:&mut State,tx:&mut Tx){
 
 fn open_folder(s: &mut State, tx: &mut Tx) {
     if s.file_picker_is_open() || s.pending_close.is_some() || s.folders.create_dialog_open() { return; }
-    s.open_picker_pending = true;
+    let request = s.issue_open_picker(crate::workspace::picker_receipt::PickerKind::AddFolder);
     s.menu.close("files");
     tx.open_folder(FileDialogOptions { title: "Add Workspace Folder".into(), ..Default::default() },
-        |s: &mut State, result, tx| {
-            s.open_picker_pending = false;
+        move |s: &mut State, result, tx| {
+            use crate::workspace::picker_receipt::{PickerKind, PickerReceipt};
+            if s.consume_open_picker(PickerKind::AddFolder, request) != PickerReceipt::Accepted {
+                return;
+            }
             match result {
                 Ok(Some(path)) => s.folders.begin(path, tx),
                 Ok(None) => (),
@@ -281,10 +284,11 @@ fn open_import_picker(s:&mut State,tx:&mut Tx){
     let Some(form)=s.folders.create_form.as_ref().filter(|f|f.import&&f.ready())else{return};
     if s.file_picker_is_open(){return}
     let title=format!("Copy Markdown files into {}",form.parent_label);
-    s.open_picker_pending=true;
+    let request=s.issue_open_picker(crate::workspace::picker_receipt::PickerKind::ImportFiles);
     tx.open_files(FileDialogOptions{title,filters:vec![("Markdown and text".into(),nomder_core::files::MARKDOWN_EXTENSIONS.into_iter().map(str::to_owned).collect())],..Default::default()},
-        |s:&mut State,result,tx|{
-            s.open_picker_pending=false;
+        move |s:&mut State,result,tx|{
+            use crate::workspace::picker_receipt::{PickerKind, PickerReceipt};
+            if s.consume_open_picker(PickerKind::ImportFiles, request)!=PickerReceipt::Accepted {return}
             match result{
                 Ok(Some(paths))=>s.folders.submit_import(paths,tx),
                 Ok(None)=>{},

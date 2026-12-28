@@ -264,3 +264,57 @@ fn issue_166_live_edit_table_grid_picker_respects_native_limits() {
         assert_eq!(rt.state.active_doc().unwrap().editor().text, "Before\n\n");
     }
 }
+
+#[test]
+fn picker_receipt_keeps_a_destination_typed_while_the_picker_was_open_and_is_one_shot() {
+    let fixture = Fixture::new();
+    let original = fixture.file("insert-receipt.md", "First\r\n\r\nUnchanged");
+    let svg = fixture.file("Chosen.svg", r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#);
+    let mut rt = runtime(&[original.clone()]);
+    rt.click("mode-editor");
+    settle(&mut rt);
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(7));
+    menu(&mut rt, "format-menu-insert-image");
+
+    // Same-form edit race: the destination typed while the OS picker was open wins.
+    rt.click("format-insert-browse");
+    assert_eq!(rt.file_dialog().unwrap().0, FileDialogKind::Open);
+    rt.update(|s, _| {
+        s.formatting.insert.destination = rune::TextEdit::new("typed-while-open.svg");
+    });
+    rt.resolve_file_dialog(Some(svg.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(rt.state.formatting.insert.destination.text, "typed-while-open.svg");
+    assert!(!rt.state.file_picker_is_open(), "a refused reply still releases the picker gate");
+
+    // A fresh deliberate choice fills the destination once.
+    rt.update(|s, _| {
+        s.formatting.insert.destination = rune::TextEdit::new("");
+    });
+    rt.click("format-insert-browse");
+    rt.resolve_file_dialog(Some(svg)).unwrap();
+    settle(&mut rt);
+    assert_eq!(rt.state.formatting.insert.destination.text, "Chosen.svg");
+
+    // Boundary: replaying the consumed generation cannot overwrite a later manual edit.
+    let serial = rt.state.insertion_dialog().unwrap().serial;
+    let generation = rt.state.insert_picker_generation();
+    rt.update(|s, _| {
+        s.formatting.insert.destination = rune::TextEdit::new("manual-after.svg");
+        s.apply_insert_file_picker_result(serial, generation, Kind::Image, Ok(Some("Late.svg".into())));
+    });
+    assert_eq!(rt.state.formatting.insert.destination.text, "manual-after.svg");
+
+    // Cancel while a picker reply is outstanding releases the gate; the late reply is ignored.
+    rt.click("format-insert-browse");
+    assert!(rt.state.file_picker_is_open());
+    rt.click("format-insert-cancel");
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none());
+    assert!(!rt.state.file_picker_is_open(), "closing the dialog releases its picker receipt");
+    rt.resolve_file_dialog(Some(original.clone())).unwrap();
+    settle(&mut rt);
+    assert!(rt.state.insertion_dialog().is_none());
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, "First\r\n\r\nUnchanged");
+    assert_eq!(std::fs::read(&original).unwrap(), b"First\r\n\r\nUnchanged");
+}

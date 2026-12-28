@@ -268,6 +268,13 @@ impl FolderTree {
         if let Some(form)=&mut self.create_form{form.import=true;}
     }
 
+    /// Instance identity of the open Import dialog, for its picker receipt.
+    pub(crate) fn import_owner(&self) -> Option<(u64, String)> {
+        self.create_form.as_ref()
+            .filter(|f| f.import && !f.cancelled && f.epoch == self.epoch && self.tree.contains(&f.root_id))
+            .map(|f| (f.epoch, f.root_id.clone()))
+    }
+
     pub(crate) fn submit_import(&mut self,mut paths:Vec<PathBuf>,tx:&mut Tx){
         let Some(form)=self.create_form.as_mut().filter(|f|f.import&&f.ready()&&!f.cancelled&&self.tree.contains(&f.root_id))else{return};
         if paths.is_empty(){return}

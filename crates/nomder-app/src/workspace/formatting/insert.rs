@@ -121,6 +121,7 @@ impl State {
     }
     pub(crate) fn dismiss_source_insert(&mut self) {
         self.dismiss_live_body_draft();
+        self.open_picker_pending.cancel_insert();
         let form = &mut self.formatting.insert;
         if form.dialog.take().is_some() {
             form.picker_generation = form.picker_generation.wrapping_add(1);
@@ -446,7 +447,8 @@ impl State {
         let form = &mut self.formatting.insert;
         form.picker_generation = form.picker_generation.wrapping_add(1);
         let picker_gen = form.picker_generation;
-        self.open_picker_pending = true;
+        let destination = self.formatting.insert.destination.text.clone();
+        self.open_picker_pending.issue_insert(serial, picker_gen, destination);
         tx.open_file(FileDialogOptions {
             directory: Some(base), title: "Choose a local file".into(), add_to_recent: false,
             filters, ..Default::default()
@@ -466,9 +468,23 @@ impl State {
         kind: Kind,
         result: Result<Option<PathBuf>, ()>,
     ) {
-        if self.formatting.insert.picker_generation == picker_gen {
-            self.open_picker_pending = false;
-        } else {
+        use super::super::picker_receipt::{PickerReceipt, PickerRoute};
+        if self.formatting.insert.picker_generation != picker_gen {
+            // Keep the previous behavior: an older generation never clears a
+            // newer outstanding picker, and never reaches the receipt slot.
+            let _ = self.open_picker_pending.consume_insert(picker_gen, self.formatting.insert.picker_generation, None);
+            return;
+        }
+        let current = self.insertion_dialog()
+            .filter(|d| d.serial == serial && !d.editing_live_image() && d.current(self))
+            .map(|_| PickerRoute::Insert {
+                serial,
+                generation: picker_gen,
+                destination: self.formatting.insert.destination.text.clone(),
+            });
+        // Consume before any field, staging or asset effect. A matching reply
+        // is consumed even when its owner changed, so a duplicate cannot apply.
+        if self.open_picker_pending.consume_insert(picker_gen, picker_gen, current) != PickerReceipt::Accepted {
             return;
         }
         let Some(d) = self.insertion_dialog().filter(|d| d.serial == serial && !d.editing_live_image() && d.current(self)) else { return };
