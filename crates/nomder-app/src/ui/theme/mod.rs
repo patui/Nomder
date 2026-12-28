@@ -82,11 +82,24 @@ impl WindowTheme {
         let apply_forced = forced.filter(|_| {
             s.theme.effective_preference().contrast == ContrastPreference::System
         });
-        Self::from_resolved(resolved, apply_forced)
+        Self::from_resolved_with_motion(resolved, apply_forced, cx.system_reduced_motion())
     }
 
     pub(super) fn from_resolved(resolved: ResolvedTheme, forced: Option<SystemContrast>) -> Self {
-        let kit = build_kit(resolved.tokens, resolved.dark, resolved.high_contrast, forced);
+        Self::from_resolved_with_motion(
+            resolved,
+            forced,
+            crate::animated_images::reduced_motion(),
+        )
+    }
+
+    pub(super) fn from_resolved_with_motion(
+        resolved: ResolvedTheme,
+        forced: Option<SystemContrast>,
+        reduced_motion: bool,
+    ) -> Self {
+        let mut kit = build_kit(resolved.tokens, resolved.dark, resolved.high_contrast, forced);
+        crate::ui::motion::MotionPolicy::for_reduced(reduced_motion).apply_to_kit(&mut kit);
         let tok = build_tok_theme(resolved.tokens, resolved.dark);
         let mut palette = Palette::from_resolved(resolved);
         if let Some(sc) = forced {

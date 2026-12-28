@@ -11,15 +11,17 @@ pub(super) fn button(
     click: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     let t = tok::theme(dark);
-    el().key(key.into())
-        .role("button")
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .px(10.0)
-        .py(7.0)
-        .radius(6.0)
-        .hover(t.hover)
-        .press(t.press)
-        .child(text(label.into()).font(type_::LABEL).color(t.text))
-        .on_press(click)
+    super::motion::press_feedback(
+        el().key(key.into())
+            .role("button")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .px(10.0)
+            .py(7.0)
+            .radius(6.0)
+            .hover(t.hover)
+            .press(t.press)
+            .child(text(label.into()).font(type_::LABEL).color(t.text))
+            .on_press(click),
+    )
 }

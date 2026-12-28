@@ -54,7 +54,10 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 }
 
 fn back(s: &mut State, tx: &mut Tx) {
-    s.cancel_theme_preview();
+    if s.theme.is_previewing() {
+        s.cancel_theme_preview();
+        super::motion::begin_theme_transition(s, tx);
+    }
     s.font_picker.dismiss();
     let current = s.active_doc().map(|d| d.id);
     let refocus = s.take_view_mode_refocus();

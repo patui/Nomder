@@ -83,7 +83,7 @@ fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     };
     hold_visible_heading(s,tx);
     s.outline_nav.origin = Some((id, origin));
-    s.outline = true;
+    s.outline = true; super::motion::begin_sidebar_transition(s, tx, super::motion::TransitionKind::OutlineSidebar);
     s.menu.close("outline");
     if switches_to_split {
         s.request_mode(Mode::Split, tx);
@@ -124,7 +124,7 @@ fn toggle_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
     if shown(s) {
         hold_visible_heading(s,tx);
         return_to_document(s, tx, keyboard);
-        s.outline = false;
+        s.outline = false; super::motion::begin_sidebar_transition(s, tx, super::motion::TransitionKind::OutlineSidebar);
     } else {
         focus_with_visibility(s, tx, keyboard);
     }
@@ -219,7 +219,7 @@ pub(super) fn toggle_button(s: &State, p: &Palette, expanded: bool) -> El {
                 toggle_with_visibility(s, tx, true);
                 true
             } else { false }
-        }).on_press(toggle)
+        }).on_press(toggle).press_motion(super::motion::MotionPolicy::current().press.0, super::motion::MotionPolicy::current().press.1)
 }
 
 pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {

@@ -9,12 +9,15 @@ use rune::{Cx, HelpLook};
 /// Maximum tooltip width in window points (matches Nomder's reading-measure ergonomics).
 pub(crate) const MAX_TOOLTIP_WIDTH: f32 = 720.0;
 
-/// Configures window-level tooltip appearance for light/dark themes.
-pub(crate) fn configure_help_look(cx: &mut Cx<State>, dark: bool) {
+/// Configures window-level tooltip appearance and unified motion for light/dark themes.
+pub(crate) fn configure_help_look(cx: &mut Cx<State>, dark: bool, reduced_motion: bool) {
+    let (enter, exit, scale) = crate::ui::motion::MotionPolicy::for_reduced(reduced_motion)
+        .help_look_fade();
     cx.help_look(
         HelpLook::system(dark)
             .max_width(Some(MAX_TOOLTIP_WIDTH))
-            .padding(10.0, 6.0),
+            .padding(10.0, 6.0)
+            .fade(enter, exit, scale),
     );
 }
 
