@@ -19,6 +19,7 @@ mod formatting_toolbar;
 #[cfg(test)]
 mod files_tests;
 pub(crate) mod history_view;
+pub(crate) mod motion;
 pub(crate) mod outline;
 pub(crate) mod overlay;
 pub(crate) mod narrow;
@@ -74,15 +75,17 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // placeholder until unrelated input (#60).
         s.images_ready.set(usize::MAX);
     }
+    let reduced_motion = cx.system_reduced_motion();
+    let motion = motion::MotionPolicy::for_reduced(reduced_motion);
     let wt = theme::WindowTheme::for_window(s, cx);
     let dark = wt.resolved.dark;
-    overlay::configure_help_look(cx, dark);
+    overlay::configure_help_look(cx, dark, reduced_motion);
     let k = wt.kit;
     overlay::configure_focus(cx, &k);
     let t = wt.tok;
     let p = wt.palette;
     if s.settings.is_open() && s.pending_close.is_none() {
-        return settings::page(s, cx, &k, &p);
+        return motion.apply_root(settings::page(s, cx, &k, &p));
     }
     if s.history.workbench.open() && s.pending_close.is_none() {
         let width=cx.window_size().0;
@@ -93,7 +96,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(row().w_full().h(19.).px(12.).items_center().fill(k.c.layer_01)
                 .child(text("Workspace  /  Local history").font(k.ty.small).color(k.c.text_muted)))
             .child(history_view::render(s,&k,width.max(1.)));
-        return overlay::mount_root(root, overlays);
+        return motion.apply_root(overlay::mount_root(root, overlays));
     }
     let reading_bg = p.reading;
     let divider = p.divider;
@@ -162,7 +165,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // in the document margin, rather than a permanently reserved rail.
         let document = if show_outline {
             row().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
-                .child(outline::pane(s, &p, doc_width))
+                .child(
+                    outline::pane(s, &p, doc_width)
+                        .transition(motion.sidebar_transition())
+                        .token_motion(motion.disclosure),
+                )
                 .child(el().w(1.).h_full().fill(divider))
                 .child(document)
         } else {
@@ -261,11 +268,26 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
     }
     if show_find {
-        content = content.child(panels::find_panel(s, count).key("find-panel"));
+        content = content.child(
+            panels::find_panel(s, count)
+                .key("find-panel")
+                .transition(motion.panel_transition())
+                .token_motion(motion.overlay),
+        );
     }
-    if s.history.naming.is_some() { content=content.child(snapshot_name::panel(s)); }
+    if s.history.naming.is_some() {
+        content = content.child(
+            snapshot_name::panel(s)
+                .transition(motion.panel_transition())
+                .token_motion(motion.overlay),
+        );
+    }
     if s.tab_rename.is_some() {
-        content = content.child(tab_rename::panel(s));
+        content = content.child(
+            tab_rename::panel(s)
+                .transition(motion.panel_transition())
+                .token_motion(motion.overlay),
+        );
     }
     if let Some(action) = s.pending_close {
         let prompt = match action {
@@ -374,8 +396,15 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // the Files workspace is toggled. No document/tab state is moved into the sidebar.
     let mut shell = row().key("workspace-shell").w_full().grow(1.).min_h(0.);
     if show_files {
-        shell = shell.child(col().key("workspace-sidebar").w(files::width(width)).h_full().min_h(0.)
-            .child(files::pane(s, &k, &p, &mut overlays)));
+        shell = shell.child(
+            col().key("workspace-sidebar")
+                .w(files::width(width))
+                .h_full()
+                .min_h(0.)
+                .transition(motion.sidebar_transition())
+                .token_motion(motion.disclosure)
+                .child(files::pane(s, &k, &p, &mut overlays)),
+        );
     }
     let root = col().w_full().h_full().fill(if show_files { p.top } else { reading_bg })
         .child(window::titlebar(s, cx, &p))
@@ -394,5 +423,5 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     files::trash_dialog(s,&k,&mut overlays);
     overlay::render_toasts(s, &k, [width, height], &mut overlays);
     narrow::render_drawers(s, &k, &p, [width, height], &mut overlays);
-    overlay::mount_root(root, overlays)
+    motion.apply_root(overlay::mount_root(root, overlays))
 }

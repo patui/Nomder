@@ -200,9 +200,16 @@ impl State {
         dedupe_key: Option<&'static str>,
         now: f64,
     ) -> u64 {
-        self.slots
+        let id = self
+            .slots
             .get_mut(&TOASTS)
-            .push(kind, message, dedupe_key, now, None)
+            .push(kind, message, dedupe_key, now, None);
+        crate::ui::motion::record_overlay_transition(
+            self,
+            crate::ui::motion::TransitionKind::OverlayToast,
+            now,
+        );
+        id
     }
 
     #[allow(dead_code)]
@@ -214,9 +221,16 @@ impl State {
         now: f64,
         ttl_secs: Option<f64>,
     ) -> u64 {
-        self.slots
+        let id = self
+            .slots
             .get_mut(&TOASTS)
-            .push(kind, message, dedupe_key, now, ttl_secs)
+            .push(kind, message, dedupe_key, now, ttl_secs);
+        crate::ui::motion::record_overlay_transition(
+            self,
+            crate::ui::motion::TransitionKind::OverlayToast,
+            now,
+        );
+        id
     }
 
     pub(crate) fn dismiss_toast(&mut self, id: u64) -> bool {
@@ -275,10 +289,16 @@ pub(crate) fn render(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<El
             .hover(k.c.hover)
             .press(k.c.pressed)
             .child(text("×").font(k.ty.ui).color(k.c.text_muted))
-            .on_press(move |s: &mut State| {
-                s.dismiss_toast(id);
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                if s.dismiss_toast(id) {
+                    crate::ui::motion::record_overlay_transition(
+                        s,
+                        crate::ui::motion::TransitionKind::OverlayToast,
+                        tx.clock(),
+                    );
+                }
             });
-        let dismiss = super::focus::apply_ring(dismiss, k);
+        let dismiss = crate::ui::motion::press_feedback(super::focus::apply_ring(dismiss, k));
         let card = row()
             .key(format!("toast-item-{id}"))
             .role(if matches!(notice.kind, ToastKind::Error | ToastKind::Warning) {
@@ -304,7 +324,12 @@ pub(crate) fn render(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<El
                     .wrap(),
             )
             .child(dismiss);
-        stack = stack.child(k.elevate(card, &k.elevation.floating));
+        let motion = crate::ui::motion::MotionPolicy::current();
+        stack = stack.child(
+            k.elevate(card, &k.elevation.floating)
+                .transition(motion.toast_transition())
+                .token_motion(k.motion.overlay),
+        );
     }
     overlays.push(
         el().key("overlay-toast-host")

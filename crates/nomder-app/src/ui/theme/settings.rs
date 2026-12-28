@@ -62,23 +62,28 @@ fn swatch(id: ThemeId, selected: bool, s: &State, k: &Kit) -> El {
         .press(k.c.pressed)
         .child(chip)
         .child(text(id.label()).font(k.ty.ui).color(k.c.text_base))
-        .on_hover_change(move |s: &mut State, hovered, _| {
+        .on_hover_change(move |s: &mut State, hovered, tx| {
             if hovered {
                 let mut pref = s.theme.committed();
                 pref.theme = id;
                 s.preview_theme(pref);
+                crate::ui::motion::begin_theme_transition(s, tx);
             } else if s.theme.is_previewing() && s.theme.effective_preference().theme == id {
                 s.cancel_theme_preview();
+                crate::ui::motion::begin_theme_transition(s, tx);
             }
         })
-        .on_press(move |s: &mut State| s.apply_theme_id(id));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.apply_theme_id(id);
+            crate::ui::motion::begin_theme_transition(s, tx);
+        });
     if selected {
         b = b
             .fill(k.c.bg_base)
             .border(1., k.c.border_strong)
             .description_static("Selected");
     }
-    b
+    crate::ui::motion::press_feedback(b)
 }
 
 pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> El {
@@ -90,7 +95,10 @@ pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> E
             eff.appearance == AppearancePreference::System,
             s,
             k,
-            |s, _| s.apply_appearance(AppearancePreference::System),
+            |s, tx| {
+                s.apply_appearance(AppearancePreference::System);
+                crate::ui::motion::begin_theme_transition(s, tx);
+            },
         ))
         .child(choice(
             "settings-light",
@@ -98,7 +106,10 @@ pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> E
             eff.appearance == AppearancePreference::Light,
             s,
             k,
-            |s, _| s.apply_appearance(AppearancePreference::Light),
+            |s, tx| {
+                s.apply_appearance(AppearancePreference::Light);
+                crate::ui::motion::begin_theme_transition(s, tx);
+            },
         ))
         .child(choice(
             "settings-dark",
@@ -106,7 +117,10 @@ pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> E
             eff.appearance == AppearancePreference::Dark,
             s,
             k,
-            |s, _| s.apply_appearance(AppearancePreference::Dark),
+            |s, tx| {
+                s.apply_appearance(AppearancePreference::Dark);
+                crate::ui::motion::begin_theme_transition(s, tx);
+            },
         ));
     let mut palettes = form::segments(k);
     for id in ThemeId::ALL {
@@ -119,7 +133,10 @@ pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> E
             eff.contrast == ContrastPreference::System,
             s,
             k,
-            |s, _| s.apply_contrast(ContrastPreference::System),
+            |s, tx| {
+                s.apply_contrast(ContrastPreference::System);
+                crate::ui::motion::begin_theme_transition(s, tx);
+            },
         ))
         .child(choice(
             "settings-contrast-standard",
@@ -127,7 +144,10 @@ pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> E
             eff.contrast == ContrastPreference::Standard,
             s,
             k,
-            |s, _| s.apply_contrast(ContrastPreference::Standard),
+            |s, tx| {
+                s.apply_contrast(ContrastPreference::Standard);
+                crate::ui::motion::begin_theme_transition(s, tx);
+            },
         ))
         .child(choice(
             "settings-contrast-high",
@@ -135,10 +155,14 @@ pub(crate) fn display_controls(body: El, s: &State, k: &Kit, stacked: bool) -> E
             eff.contrast == ContrastPreference::High,
             s,
             k,
-            |s, _| s.apply_contrast(ContrastPreference::High),
+            |s, tx| {
+                s.apply_contrast(ContrastPreference::High);
+                crate::ui::motion::begin_theme_transition(s, tx);
+            },
         ));
-    let reset = button("settings-theme-reset", "Reset theme", s.is_dark(), |s, _| {
+    let reset = button("settings-theme-reset", "Reset theme", s.is_dark(), |s, tx| {
         s.reset_theme();
+        crate::ui::motion::begin_theme_transition(s, tx);
     })
     .disabled(s.theme.committed().is_default() && !s.theme.is_previewing());
     body.child(form::group(k, "Display"))

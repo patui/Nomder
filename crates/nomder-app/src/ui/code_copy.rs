@@ -54,6 +54,7 @@ pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
     slots.register(&CODE_COPY, Confirmation::default());
     super::overlay::register_toast_slots(&mut slots);
     super::narrow::register_slots(&mut slots);
+    super::motion::register_slots(&mut slots);
     slots
 }
 

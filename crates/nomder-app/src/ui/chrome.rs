@@ -92,6 +92,7 @@ fn icon_button(
         .press(t.press)
         .child(icon(symbol, if tab_control { 13. } else { 15. }).color(color))
         .on_press(f)
+        .press_motion(super::motion::MotionPolicy::current().press.0, super::motion::MotionPolicy::current().press.1)
 }
 
 fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
@@ -113,9 +114,14 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         chrome,
         owner.is_more(),
         s.is_dark(),
-        move |s, _| {
+        move |s, tx| {
             if s.menu.toggle_more(owner) {
                 s.tab_context = None;
+                super::motion::record_overlay_transition(
+                    s,
+                    super::motion::TransitionKind::OverlayPopover,
+                    tx.clock(),
+                );
             }
         },
     );
@@ -362,6 +368,8 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                     .gap(4.)
                     .radius(6.)
                     .hover(t.hover)
+                    .press(t.press)
+                    .press_motion(super::motion::MotionPolicy::current().press.0, super::motion::MotionPolicy::current().press.1)
                     .child(
                         row()
                             .key(format!("select-{}", d.id))
@@ -392,8 +400,10 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             .on_drag(move |s: &mut State, drag, tx| {
                                 tab_drag::gesture(s, id, drag, tx)
                             })
-                            .on_press(move |s: &mut State| {
-                                s.activate_tab(id);
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                if s.activate_tab(id) {
+                                    super::motion::begin_tab_transition(s, tx);
+                                }
                             }),
                     )
                     .child(if d.pinned || selected || hovered {
@@ -440,7 +450,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                         el().size(20., 23.)
                     }),
             )
-            .child(el().w_full().h(4.).radius(3.).fill(if selected {
+            .child(el().key(format!("tab-indicator-{id}")).w_full().h(4.).radius(3.).token_motion(super::motion::MotionPolicy::current().control).fill(if selected {
                 if s.is_dark() {
                     rgb(94, 110, 143)
                 } else {

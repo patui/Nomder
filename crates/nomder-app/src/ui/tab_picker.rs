@@ -63,6 +63,7 @@ pub(super) fn button(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) ->
         if let Ok(id) = id.parse()
             && s.activate_tab(id)
         {
+            super::motion::begin_tab_transition(s, tx);
             s.reveal_active_tab(tx);
         }
     })

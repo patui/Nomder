@@ -71,7 +71,9 @@ impl State {
             .iter()
             .position(|d| d.path.as_deref() == Some(&path))
         {
-            self.activate_tab(self.docs[i].id);
+            if self.activate_tab(self.docs[i].id) {
+                crate::ui::motion::begin_tab_transition(self, tx);
+            }
             if self.recent.remember(&path) {
                 self.persist_recent();
             }
@@ -483,7 +485,9 @@ impl State {
         }
         let current = self.active_index().unwrap_or(0);
         let next = (current + if back { count - 1 } else { 1 }) % count;
-        self.activate_tab(self.docs[next].id);
+        if self.activate_tab(self.docs[next].id) {
+            crate::ui::motion::begin_tab_transition(self, tx);
+        }
         self.reveal_active_tab(tx);
     }
 }

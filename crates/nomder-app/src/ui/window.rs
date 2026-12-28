@@ -110,6 +110,7 @@ fn control(
         .press(rune::tok::theme(dark).press)
         .child(icon(symbol, 15.).color(if dark { Color::WHITE } else { p.chrome }))
         .on_press(perform)
+        .press_motion(super::motion::MotionPolicy::current().press.0, super::motion::MotionPolicy::current().press.1)
 }
 
 pub(super) fn titlebar(s: &State, cx: &Cx<State>, p: &Palette) -> El {
@@ -187,9 +188,11 @@ pub(super) fn toggle_workspace(s: &mut State, tx: &mut Tx) {
     // #206: Narrow uses an exclusive Files drawer instead of the permanent sidebar.
     if super::narrow::is_narrow(s) {
         super::narrow::toggle_files(s, tx);
+        super::motion::begin_sidebar_transition(s, tx, super::motion::TransitionKind::FilesSidebar);
         return;
     }
     s.set_workspace_visible(!s.workspace_visible());
+    super::motion::begin_sidebar_transition(s, tx, super::motion::TransitionKind::FilesSidebar);
 }
 
 #[cfg(test)]
