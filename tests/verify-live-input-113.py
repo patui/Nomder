@@ -14,6 +14,19 @@ def prep():
     g["HELPER_DIR"] = HERE
     return g
 
+def assert_pipe_cell(tree, target, expected):
+    # #174 mounts a native 2x2 grid. The outer field holds the line break.
+    visible = [n for n in tree if n.get("opacity", 1) > .5]
+    cells = [(n.get("key"), n["role"]) for n in visible
+             if n.get("role") in ("cell", "columnheader")]
+    grid = {f"live-table-cell-0-{row}-{col}": "cell" if row else "columnheader"
+            for row in range(2) for col in range(2)}
+    assert len(cells) == 4 and dict(cells) == grid, cells
+    inputs = [n for n in visible if n.get("key") == target + "-input"]
+    assert len(inputs) == 1 and inputs[0].get("focused"), f"expected focus in {target}"
+    assert inputs[0].get("text") == expected, f"wrong rendered text in {target}"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True, type=Path)
@@ -38,7 +51,7 @@ def main() -> int:
     def pending(ui):
         return any((n.get("key") or "") in ("live-copy-pending", "live-cell-copy-pending") for n in ui.tree())
 
-    def run_case(name, raw, shown, prepare, want_raw, want_shown, shot=False, undo_to=None):
+    def run_case(name, raw, shown, prepare, want_raw, want_shown, shot=False, undo_to=None, *, cell=None):
         run = out / name
         run.mkdir(parents=True, exist_ok=True)
         doc = run / "Doc.md"
@@ -50,7 +63,10 @@ def main() -> int:
             prepare(ui, type_text, event)
             idle(ui)
             assert not pending(ui), f"{name}: pending recovery shown"
-            display(ui, want_shown)
+            if cell is None:
+                display(ui, want_shown)
+            else:
+                assert_pipe_cell(ui.tree(), cell, want_shown)
             if shot:
                 screenshot(ui, args.screenshot)
             save(ui, doc, want_raw)
@@ -144,25 +160,25 @@ def main() -> int:
 
     # #119 pipe in table cell
     table = "| A | B |\n| --- | --- |\n| one | two |\n"
+    escaped = "| A | B |\n| --- | --- |\n| one\\| | two |\n"
+    first_body = "live-table-cell-0-1-0"
+
     def cell_pipe(ui, tt, ev, seq="|"):
-        cells = [n for n in ui.tree() if (n.get("key") or "").startswith("live-table-cell-") and not (n.get("key") or "").endswith("-text") and not (n.get("key") or "").endswith("-input")]
-        keys = sorted({n.get("key") for n in cells})
-        print("cells", keys, flush=True)
-        target = [k for k in keys if k.endswith("-1-0")][0]
-        ui.tap(target)
+        until(lambda: node(ui, first_body), "first body cell missing")
+        ui.tap(first_body)
         idle(ui)
         key(ui, "End")
         idle(ui)
         tt(ui, seq)
-    run_case("119-cell-pipe", table, None, cell_pipe, "| A | B |\n| --- | --- |\n| one\\| | two |\n", "| A | B |\n| --- | --- |\n| one\\| | two |\n", shot=True)
-    run_case("119-cell-backslash-pipe", table, None, lambda ui, tt, ev: cell_pipe(ui, tt, ev, "\\|"),
-             "| A | B |\n| --- | --- |\n| one\\| | two |\n", "| A | B |\n| --- | --- |\n| one\\| | two |\n",
-             undo_to="| A | B |\n| --- | --- |\n| one\\ | two |\n")
 
     def cell_paste_pipe(ui, tt, ev):
         cell_pipe(ui, lambda u, t: None, ev)
         ev(ui, type="paste", text="|")
-    run_case("119-cell-paste-pipe", table, None, cell_paste_pipe, "| A | B |\n| --- | --- |\n| one\\| | two |\n", "| A | B |\n| --- | --- |\n| one\\| | two |\n")
+
+    run_case("119-cell-pipe", table, None, cell_pipe, escaped, "one|", shot=True, cell=first_body)
+    run_case("119-cell-backslash-pipe", table, None, lambda ui, tt, ev: cell_pipe(ui, tt, ev, "\\|"),
+             escaped, "one|", undo_to="| A | B |\n| --- | --- |\n| one\\ | two |\n", cell=first_body)
+    run_case("119-cell-paste-pipe", table, None, cell_paste_pipe, escaped, "one|", cell=first_body)
 
     # #124 link at empty list item
     raw124 = "## Index\n- [First](#first) - first\n- [Second](#second) - second\n- \n\n## First\n"
