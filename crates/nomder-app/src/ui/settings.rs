@@ -53,6 +53,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 }
 
 fn back(s: &mut State, tx: &mut Tx) {
+    s.cancel_theme_preview();
     s.font_picker.dismiss();
     let current = s.active_doc().map(|d| d.id);
     let refocus = s.take_view_mode_refocus();
@@ -87,6 +88,7 @@ fn has_child(s: &State) -> bool {
 
 pub(crate) fn open_files(s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx) {
     if s.settings.is_open() {
+        s.cancel_theme_preview();
         s.font_picker.dismiss();
         s.settings.leave(None);
         #[cfg(any(target_os = "windows", test))]
@@ -219,7 +221,7 @@ fn choice(
     k: &Kit,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let b = button(key, label, s.dark, f)
+    let b = button(key, label, s.is_dark(), f)
         .label(label)
         .px(12.)
         .py(4.)
@@ -302,13 +304,6 @@ pub(super) fn page(s: &State, cx: &mut Cx<State>, k: &Kit, p: &Palette) -> El {
 }
 
 fn appearance(body: El, s: &State, k: &Kit, stacked: bool, overlays: &mut Vec<El>) -> El {
-    let theme = form::segments(k)
-        .child(choice("settings-light", "Light", !s.dark, s, k, |s, _| {
-            s.dark = false
-        }))
-        .child(choice("settings-dark", "Dark", s.dark, s, k, |s, _| {
-            s.dark = true
-        }));
     let style = s.preview_style.selected();
     let previews = form::segments(k)
         .child(choice(
@@ -327,9 +322,7 @@ fn appearance(body: El, s: &State, k: &Kit, stacked: bool, overlays: &mut Vec<El
             k,
             |s, _| choose_style(s, Style::GitHub),
         ));
-    let body = body
-        .child(form::group(k, "Display"))
-        .child(form::field(k, "Interface theme", theme, stacked))
+    let body = super::theme::settings::display_controls(body, s, k, stacked)
         .child(form::field(k, "Preview style", previews, stacked));
     let body = super::typography::options(body, s, k, stacked, overlays);
     view_modes(body, s, k, stacked)
@@ -418,7 +411,7 @@ fn images(body: El, s: &State, k: &Kit) -> El {
             button(
                 "settings-clear",
                 "Clear cached images…",
-                s.dark,
+                s.is_dark(),
                 |s, tx| {
                     s.settings.confirm_clear = true;
                     tx.focus("settings-keep", false);
@@ -428,14 +421,14 @@ fn images(body: El, s: &State, k: &Kit) -> El {
     }
     let buttons = row()
         .gap(5.)
-        .child(button("settings-keep", "Cancel", s.dark, |s, tx| {
+        .child(button("settings-keep", "Cancel", s.is_dark(), |s, tx| {
             s.settings.confirm_clear = false;
             tx.focus("settings-clear", false);
         }))
         .child(button(
             "settings-confirm-clear",
             "Clear cache",
-            s.dark,
+            s.is_dark(),
             |s, tx| {
                 s.remote_images.borrow_mut().setting(2);
                 s.settings.confirm_clear = false;
@@ -491,26 +484,26 @@ fn system(body: El, s: &State, k: &Kit) -> El {
             button(
                 "settings-diagnostics",
                 "Open diagnostics folder…",
-                s.dark,
+                s.is_dark(),
                 diagnostics,
             ),
         ))
         .child(form::action(
             k,
-            button("settings-open-log", "Open application log…", s.dark, open_app_log),
+            button("settings-open-log", "Open application log…", s.is_dark(), open_app_log),
         ))
         .child(form::action(
             k,
             button(
                 "settings-export-diagnostics",
                 "Export diagnostics report",
-                s.dark,
+                s.is_dark(),
                 export_diagnostics,
             ),
         ))
         .child(form::action(
             k,
-            button("settings-clear-logs", "Clear application logs", s.dark, clear_logs),
+            button("settings-clear-logs", "Clear application logs", s.is_dark(), clear_logs),
         ))
         .child(hint(
             k,

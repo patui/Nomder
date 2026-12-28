@@ -213,7 +213,7 @@ fn content_style(s: &State, k: &Kit, github: Option<preview_style::GitHub>) -> M
     };
     let family = super::typography::font(&prefs.preview_family, rune::tok::Family::Sans);
     github.map_or_else(
-        || preview_style::nomder_content(content_kit, s.dark, family),
+        || preview_style::nomder_content(content_kit, s.is_dark(), family),
         |colors| colors.markdown_content(content_kit, family),
     ).table_wrap_long_text(true)
 }
@@ -222,8 +222,8 @@ pub(super) fn table_find_target(s: &State, d: &Document, byte: usize, outer: &st
     let key = d.preview_key()?;
     let start = block_start_at(d, byte)?;
     let row = Markdown::cached_windowed_table_body_row(d.preview_source(), key, dialect(), start, byte)?;
-    let kit = Kit::neutral(s.dark);
-    let github = (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.dark));
+    let kit = super::theme::kit_for(s);
+    let github = (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.is_dark()));
     let style = content_style(s, &kit, github);
     let known_width = d.reading_position.body_widths[usize::from(d.mode == Mode::Split)].is_some();
     Some(Markdown::windowed_table_body_row_selector(outer, row, &style, known_width))
@@ -235,7 +235,7 @@ pub(super) fn content_padding(split: bool) -> f32 {
 }
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let d = s.active_doc().expect("pane requires an active tab");
     let base = d
         .path
@@ -269,7 +269,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let github = (s.preview_style.selected() == Style::GitHub
         && disk_hit.is_none()
         && !d.literal_page())
-        .then(|| preview_style::GitHub::new(s.dark));
+        .then(|| preview_style::GitHub::new(s.is_dark()));
     let prefs = s.appearance.current();
     let style = content_style(s, k, github);
     let split = d.mode == Mode::Split;
@@ -315,8 +315,9 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         let builder = if let Some(wrapped) = d.code_blocks.wrap_overrides(d.preview_revision) {
             builder.code_wrap_key(wrapped.clone()).code_wrap(move |index, _| wrapped.contains(&index))
         } else { builder };
-        let code_frame_key = (preview_id, copied, s.dark, code_folds.clone());
-        let dark = s.dark;
+        let r = s.theme.resolved();
+    let code_frame_key = (preview_id, copied, r.id, r.dark, r.high_contrast, code_folds.clone());
+        let dark = s.is_dark();
         let image_base = base.clone();
         let editable = d.editable();
         let doc_id = d.id;
@@ -497,7 +498,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     );
     viewport
         .scroll_bar_styled(
-            super::scroll_sync::document_scrollbar(s.dark),
+            super::scroll_sync::document_scrollbar_tokens(s.theme_tokens()),
         )
         .grow(1.)
         .h_full()

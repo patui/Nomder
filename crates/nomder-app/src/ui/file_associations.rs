@@ -81,7 +81,7 @@ pub(super) fn section(s: &State, k: &Kit) -> El {
     let Some(panel) = &s.association_panel else {
         return col().key("association-body").w_full();
     };
-    let palette = Palette::new(s.dark);
+    let palette = Palette::of(s);
     let (status, indicator, description) = match &panel.registration {
         Ok(Registration::Current) => (
             "Added to Open with",

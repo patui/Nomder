@@ -10,17 +10,14 @@ use rune::{El, ScrollAnchor, ScrollPos, ScrollSource, Tx};
 /// `native` default `hover_width` is 4 px). Equal widths also keep Rune's
 /// certified `PoseOnly` GPU scroll-chrome fast path.
 pub(super) fn document_scrollbar(dark: bool) -> rune_kit::ScrollBarStyle {
+    let t = nomder_core::theme::generated::lookup(nomder_core::theme::ThemeId::Neutral, dark, false);
+    document_scrollbar_tokens(t)
+}
+
+pub(super) fn document_scrollbar_tokens(t: &nomder_core::theme::ThemeTokens) -> rune_kit::ScrollBarStyle {
     rune_kit::ScrollBarStyle::native(
-        if dark {
-            super::theme::rgb(95, 98, 105)
-        } else {
-            super::theme::rgb(211, 211, 211)
-        },
-        if dark {
-            super::theme::rgb(125, 128, 135)
-        } else {
-            super::theme::rgb(173, 175, 179)
-        },
+        super::theme::color(t.scrollbar_thumb),
+        super::theme::color(t.scrollbar_thumb_hover),
     )
     .inside()
     .always_visible()

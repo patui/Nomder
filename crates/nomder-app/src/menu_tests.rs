@@ -251,14 +251,14 @@ fn more_reload_reads_external_edit_and_is_disabled_on_dirty_tab() {
 #[test]
 fn settings_theme_switches_both_ways() {
     let mut rt = runtime(&[]);
-    assert!(!rt.state.dark);
+    assert!(!rt.state.is_dark());
     more(&mut rt, "settings");
     rt.click("settings-dark");
     settle(&mut rt);
-    assert!(rt.state.dark);
+    assert!(rt.state.is_dark());
     rt.click("settings-light");
     settle(&mut rt);
-    assert!(!rt.state.dark);
+    assert!(!rt.state.is_dark());
 }
 #[test]
 fn exit_paths_emit_real_shell_quit_and_guard_dirty_tabs() {
@@ -717,7 +717,7 @@ fn file_association_section_controls_fit_the_settings_pane() {
         let mut rt = app::build()
             .with_state(State::default())
             .headless_runtime(MIN_SIZE, Env::new(dark, 1.5));
-        rt.update(|s, _| s.dark = dark);
+        rt.update(|s, _| s.set_dark(dark));
         rt.frame(0.);
         open_associations_from_settings(&mut rt);
         let elements = rt.elements();

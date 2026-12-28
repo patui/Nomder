@@ -13,7 +13,7 @@ fn create_button(s:&State,k:&Kit,key:&str,label:&str,glyph:&'static Icon,directo
     let allowed=s.folders.can_create() && !s.file_picker_is_open() && s.pending_close.is_none();
     row().key(key).role("button").label(label).help(label).w(25.).h(25.).items_center().justify_center().radius(4.)
         .focusable(allowed).disabled(!allowed).press_on_return().cursor(Cursor::Pointer)
-        .hover(k.c.hover).press(rune::tok::theme(s.dark).press)
+        .hover(k.c.hover).press(k.c.pressed)
         .child(icon(glyph,15.).color(k.c.icon_muted).a11y_hidden())
         .on_press(move|s:&mut State,tx:&mut Tx|s.folders.begin_create(directory,tx))
 }
@@ -26,7 +26,7 @@ static MORE: Icon = Icon{name:"nomder-files-more",view:16.,body:r#"<path d="M8 2
 fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
     let trigger=row().key("files-more").role("button").label("Workspace folders").help("Workspace folders")
         .w(25.).h(25.).items_center().justify_center().radius(4.).cursor(Cursor::Pointer).focusable(true).press_on_return()
-        .hover(k.c.hover).press(rune::tok::theme(s.dark).press).child(icon(&MORE,15.).color(k.c.icon_muted))
+        .hover(k.c.hover).press(k.c.pressed).child(icon(&MORE,15.).color(k.c.icon_muted))
         .on_press(|s:&mut State|s.folders.menu_open=!s.folders.menu_open);
     let target=s.folders.selected_root();
     let label=target.as_ref().and_then(|id|s.folders.tree.get(id)).map(|node|format!("Remove {} from workspace",node.title)).unwrap_or_else(||"Remove folder from workspace".into());
@@ -42,7 +42,7 @@ fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El {
-    let current = if s.dark { super::theme::rgb(52, 54, 57) } else { super::theme::rgb(233, 234, 235) };
+    let current = super::theme::color(p.tokens().surface_selected);
     let mut style = TreeStyle::from_kit(k).gap(4.).radius(4.).label(k.ty.ui,k.c.text_base,k.c.text_base);
     style.row_height = 24.;
     style.indent = 10.;
@@ -98,7 +98,7 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
             // Import needs a destination folder, so it is offered in the header menu once a folder exists.
             .child(row().items_center().gap(3.)
                 .child(icon(&glyphs::FOLDER_OPEN, 14.).color(k.c.icon_muted).a11y_hidden())
-                .child(button("files-open-folder", "Add folder…", s.dark, open_folder)
+                .child(button("files-open-folder", "Add folder…", k.dark, open_folder)
                     .label("Add folder").help("Add a local project folder without moving files"))));
     } else {
         // No outer ScrollSpec: Rune Tree needs a bounded viewport for its virtual rows.
@@ -113,7 +113,7 @@ pub(super) fn pane(s: &State, k: &Kit, p: &Palette,overlays:&mut Vec<El>) -> El 
     if let Some(message)=&s.folders.action_notice {
         pane=pane.child(row().key("files-action-result").w_full().items_center().gap(3.)
             .child(text(message.clone()).key("files-action-message").font(k.ty.small).color(k.c.text_muted).grow(1.).wrap())
-            .child(button("files-action-dismiss","×",s.dark,|s,_|s.folders.action_notice=None)));
+            .child(button("files-action-dismiss","×",k.dark,|s,_|s.folders.action_notice=None)));
     }
     if let Some(menu)=context_menu(s,k,overlays){pane=pane.child(menu);}
     // No bottom footer: Add folder and Import live in the Files header menu, and the

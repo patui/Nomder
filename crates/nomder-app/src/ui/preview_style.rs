@@ -1,6 +1,6 @@
 //! Paint and measure only the rendered Markdown; the editor and shell keep their own palette.
 use super::theme::rgb;
-use rune::{Color, TextStyle, tok::{self, Family}};
+use rune::{Color, TextStyle, tok::Family};
 use rune_kit::{Kit, markdown::MarkdownStyle};
 
 #[derive(Clone, Copy)]
@@ -96,14 +96,13 @@ pub(super) fn nomder(k: &Kit, dark: bool) -> MarkdownStyle {
     nomder_content(k, dark, Family::Sans)
 }
 
-pub(super) fn nomder_content(k: &Kit, dark: bool, family: Family) -> MarkdownStyle {
-    let t = tok::theme(dark);
+pub(super) fn nomder_content(k: &Kit, _dark: bool, family: Family) -> MarkdownStyle {
     let prose = |size, weight, height| {
         TextStyle::new(k.text_size(size), weight).family(family).lh(k.text_size(height))
     };
     MarkdownStyle::from_kit(k)
         .body_font(prose(13., 400., 19.))
-        .text(if dark { t.text } else { rgb(10, 10, 10) })
+        .text(k.c.text_base)
         .heading_font(1, prose(28., 700., 35.))
         .heading_font(2, prose(24., 700., 31.))
         // Match Rune's default lower-level heading metrics, but carry the user's family.
@@ -117,8 +116,5 @@ pub(super) fn nomder_content(k: &Kit, dark: bool, family: Family) -> MarkdownSty
         .list_item_line_height(k.text_size(20.))
         .list(24., 1.)
         .link_icons(13., 4.)
-        .code_block(
-            if dark { t.card } else { rgb(243, 246, 249) },
-            Color::TRANSPARENT,
-        )
+        .code_block(k.c.layer_02, Color::TRANSPARENT)
 }

@@ -36,7 +36,7 @@ pub(super) fn status(s: &State) -> Option<El> {
             PlanStatus::Paused => "Paged preview · Reload to prepare continuous view",
         }
     };
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let mut content = row()
         .w_full()
         .h(34.)
@@ -56,7 +56,7 @@ pub(super) fn status(s: &State) -> Option<El> {
         content = content.child(button(
             "continuous-close",
             "Paged preview",
-            s.dark,
+            s.is_dark(),
             move |s, tx| {
                 s.go_to_page(Some(page), tx);
             },
@@ -65,7 +65,7 @@ pub(super) fn status(s: &State) -> Option<El> {
         content = content.child(button(
             "continuous-open",
             "Use continuous preview",
-            s.dark,
+            s.is_dark(),
             State::open_continuous,
         ));
     }
@@ -94,15 +94,15 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
     let for_estimate = units.clone();
     let for_key = units.clone();
     let (doc, epoch) = (d.id, reading.epoch);
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let preferences = s.appearance.current();
     let percent = preferences.preview_percent;
     let scaled = k.with_text_scale(k.text_scale() * f32::from(percent) / 100.);
     let family = typography::font(&preferences.preview_family, tok::Family::Sans);
     let github =
-        (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.dark));
+        (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.is_dark()));
     let style = github.map_or_else(
-        || preview_style::nomder_content(&scaled, s.dark, family),
+        || preview_style::nomder_content(&scaled, s.is_dark(), family),
         |colors| colors.markdown_content(&scaled, family),
     );
     let bg = github.map_or(background, |colors| colors.background);
@@ -198,7 +198,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
                 tx.live_only();
             })
             .scroll_bar_styled(
-                super::scroll_sync::document_scrollbar(s.dark),
+                super::scroll_sync::document_scrollbar_tokens(s.theme_tokens()),
             ),
     )
 }

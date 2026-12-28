@@ -86,7 +86,7 @@ impl Ticket {
             font: prefs.preview_family.clone(),
             preview_percent: prefs.preview_percent,
             size: size.to_bits(),
-            dark: s.dark,
+            dark: s.is_dark(),
         })
     }
 

@@ -24,7 +24,7 @@ pub(super) fn banner(s: &State, width: f32) -> Option<El> {
         } else {
             "File changed on disk. Copy or discard the unapplied input before resolving the change."
         };
-        let t = tok::theme(s.dark);
+        let t = super::theme::tok_for(s);
         return Some(
             col()
                 .key("external-conflict")
@@ -44,7 +44,7 @@ pub(super) fn banner(s: &State, width: f32) -> Option<El> {
     if !d.has_disk_conflict() {
         return None;
     }
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let shell = col()
         .key("external-conflict")
         .w_full()
@@ -57,7 +57,7 @@ pub(super) fn banner(s: &State, width: f32) -> Option<El> {
                 button(
                     "conflict-save-as",
                     "Save As…",
-                    s.dark,
+                    s.is_dark(),
                     State::begin_conflict_copy,
                 )
                 .fill(t.hover),
@@ -65,7 +65,7 @@ pub(super) fn banner(s: &State, width: f32) -> Option<El> {
             .child(button(
                 "conflict-reload",
                 "Reload Disk Version…",
-                s.dark,
+                s.is_dark(),
                 State::begin_conflict_reload,
             ))
     };
@@ -74,7 +74,7 @@ pub(super) fn banner(s: &State, width: f32) -> Option<El> {
             "Reload from disk? Your edits will be kept as a separate recovery draft.";
         let actions = controls()
             .child(
-                button("conflict-keep-editing", "Keep Editing", s.dark, |s, tx| {
+                button("conflict-keep-editing", "Keep Editing", s.is_dark(), |s, tx| {
                     s.cancel_conflict_reload(tx);
                 })
                 .fill(t.hover),
@@ -82,7 +82,7 @@ pub(super) fn banner(s: &State, width: f32) -> Option<El> {
             .child(button(
                 "conflict-confirm-reload",
                 "Reload Disk Version",
-                s.dark,
+                s.is_dark(),
                 move |s, tx| {
                     s.confirm_conflict_reload(&ticket, tx);
                 },

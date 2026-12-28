@@ -290,7 +290,7 @@ pub(super) fn pane(
             .child(text(label).font(k.ty.small).color(k.c.text_muted));
         if active.is_some() && l.pending.is_none() {
             hint = hint.child(
-                super::controls::button("live-source-open", "Open in Source", s.dark, |s, tx| {
+                super::controls::button("live-source-open", "Open in Source", s.is_dark(), |s, tx| {
                     s.open_in_source(tx)
                 })
                 .py(2.)
@@ -309,10 +309,10 @@ pub(super) fn pane(
             col().key("live-pending").role("status").w_full().min_w(0.).px(8.).gap(3.)
                 .child(text("Unapplied edit. Your Markdown is unchanged.").font(k.ty.small).color(k.c.text_base).w_full().wrap())
                 .child(row().w_full().min_w(0.).gap(4.).flex_wrap().items_center()
-                    .child(super::controls::button("live-copy-pending","Copy attempt",s.dark,
+                    .child(super::controls::button("live-copy-pending","Copy attempt",s.is_dark(),
                         move |s,tx|s.copy_pending_live(target,tx))
                         .label("Copy attempted version").press_on_return().tab_always(true))
-                    .child(super::controls::button("live-discard","Discard edit",s.dark,
+                    .child(super::controls::button("live-discard","Discard edit",s.is_dark(),
                         move |s,tx|s.discard_pending_live(target,tx))
                         .label("Discard attempted edit").press_on_return().tab_always(true))),
         );
@@ -322,10 +322,10 @@ pub(super) fn pane(
             col().key("live-pending-cell").role("status").w_full().min_w(0.).px(8.).gap(3.)
                 .child(text("Unapplied table cell. Your Markdown is unchanged.").font(k.ty.small).color(k.c.text_base).w_full().wrap())
                 .child(row().w_full().min_w(0.).gap(4.).flex_wrap().items_center()
-                    .child(super::controls::button("live-cell-copy-pending","Copy attempt",s.dark,
+                    .child(super::controls::button("live-cell-copy-pending","Copy attempt",s.is_dark(),
                         move |s,tx|s.copy_pending_cell(target,tx))
                         .label("Copy attempted cell text").press_on_return().tab_always(true))
-                    .child(super::controls::button("live-cell-discard","Discard edit",s.dark,
+                    .child(super::controls::button("live-cell-discard","Discard edit",s.is_dark(),
                         move |s,tx|s.discard_pending_cell(target,tx))
                         .label("Discard attempted cell edit").press_on_return().tab_always(true))),
         );
@@ -358,7 +358,7 @@ pub(super) fn pane(
                 super::controls::button(
                     "live-table-source-open",
                     "Edit table Markdown",
-                    s.dark,
+                    s.is_dark(),
                     |s, tx| s.open_in_source(tx),
                 )
                 .py(2.)
@@ -411,7 +411,7 @@ pub(super) fn pane(
                 super::controls::button(
                     "live-code-source-open",
                     "Edit fence in Source",
-                    s.dark,
+                    s.is_dark(),
                     |s, tx| s.open_in_source(tx),
                 )
                 .py(2.)
@@ -423,7 +423,7 @@ pub(super) fn pane(
     if d.live_line_break_escape_ready(){
         pane=pane.child(row().key("live-line-break-refusal").w_full().h(24.).px(18.).gap(8.).items_center()
             .child(text("This line break requires Source.").font(k.ty.small).color(k.c.text_muted))
-            .child(super::controls::button("live-line-break-source","Open in Source",s.dark,move |s,tx|s.open_live_line_break_source(target,tx)).py(2.).px(6.)));
+            .child(super::controls::button("live-line-break-source","Open in Source",s.is_dark(),move |s,tx|s.open_live_line_break_source(target,tx)).py(2.).px(6.)));
     }
     if let Some(hint) = source_hint {
         pane.child(hint)

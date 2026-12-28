@@ -50,7 +50,7 @@ fn reset_find_results(s: &mut State) {
 
 pub(super) fn find_panel(s: &State, count: usize) -> El {
     use rune::col;
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let label = if s.active_doc().expect("pane requires an active tab").large.is_some() {
         "Find in file source"
     } else {
@@ -84,13 +84,13 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                 .on_input_change(|s: &mut State, _| reset_find_results(s)),
         )
         .child(
-            toggle_button("find-match-case", "Aa", "Match Case", s.find_match_case, s.dark, |s, _| {
+            toggle_button("find-match-case", "Aa", "Match Case", s.find_match_case, s.is_dark(), |s, _| {
                 s.find_match_case = !s.find_match_case;
                 reset_find_results(s);
             }),
         )
         .child(
-            toggle_button("find-whole-word", "ab", "Whole Word", s.find_whole_word, s.dark, |s, _| {
+            toggle_button("find-whole-word", "ab", "Whole Word", s.find_whole_word, s.is_dark(), |s, _| {
                 s.find_whole_word = !s.find_whole_word;
                 reset_find_results(s);
             }),
@@ -103,10 +103,10 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         )
-        .child(button("prev", "↑", s.dark, |s, tx| {
+        .child(button("prev", "↑", s.is_dark(), |s, tx| {
             find_step(s, tx, false)
         }))
-        .child(button("next", "↓", s.dark, |s, tx| {
+        .child(button("next", "↓", s.is_dark(), |s, tx| {
             find_step(s, tx, true)
         }));
     if replace_available {
@@ -115,15 +115,15 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
             "Replace",
             "Toggle Replace (Ctrl+H)",
             s.replace_open,
-            s.dark,
+            s.is_dark(),
             |s, _| s.toggle_replace_row(),
         ));
     } else if s.active_doc().is_some_and(|d| d.mode == crate::workspace::Mode::Live && d.editable()) {
         // Same explicit transition as Ctrl+H, never an invisible source edit.
-        find_row = find_row.child(button("live-replace-source", "Replace in Source", s.dark,
+        find_row = find_row.child(button("live-replace-source", "Replace in Source", s.is_dark(),
             |s,tx| s.reveal_replace(tx)));
     }
-    find_row = find_row.child(button("close-find", "×", s.dark, |s, _| {
+    find_row = find_row.child(button("close-find", "×", s.is_dark(), |s, _| {
         s.find_open = false;
         s.replace_open = false;
         s.query = TextEdit::new("");
@@ -167,10 +167,10 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                         }
                     }),
                 )
-                .child(button("replace-one", "Replace", s.dark, |s, tx| {
+                .child(button("replace-one", "Replace", s.is_dark(), |s, tx| {
                     s.replace_current(tx)
                 }))
-                .child(button("replace-all", "Replace All", s.dark, |s, tx| {
+                .child(button("replace-all", "Replace All", s.is_dark(), |s, tx| {
                     s.replace_all(tx)
                 })),
         );
@@ -361,7 +361,7 @@ pub(super) fn large_reader(s: &State) -> El {
         .expect("large page controls only for large documents");
     let page = r.current + 1;
     let count = r.pages.len();
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let prev = page.saturating_sub(1);
     row()
         .key("large-reader")
@@ -382,7 +382,7 @@ pub(super) fn large_reader(s: &State) -> El {
             .key("large-reader-mode"),
         )
         .child(
-            button("page-prev", "‹", s.dark, move |s, tx| {
+            button("page-prev", "‹", s.is_dark(), move |s, tx| {
                 s.go_to_page(Some(prev), tx)
             })
             .label("Previous page")
@@ -420,7 +420,7 @@ pub(super) fn large_reader(s: &State) -> El {
                 .color(t.text_secondary),
         )
         .child(
-            button("page-next", "›", s.dark, move |s, tx| {
+            button("page-next", "›", s.is_dark(), move |s, tx| {
                 s.go_to_page(Some(page + 1), tx)
             })
             .label("Next page")

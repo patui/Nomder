@@ -2,7 +2,7 @@
 //! The closed picker neither creates rows nor touches document payloads.
 use super::{path_label::display_path, tab_window, theme::Palette};
 use crate::workspace::State;
-use rune::{Color, Cursor, El, Icon, icon, row, tok};
+use rune::{Color, Cursor, El, Icon, icon, row};
 use rune_kit::{Combobox, ComboboxOption, Kit, Placement};
 
 static TAB_LIST: Icon = Icon {
@@ -16,7 +16,7 @@ pub(super) fn visible(s: &State) -> bool {
 }
 
 pub(super) fn button(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -> El {
-    let theme = tok::theme(s.dark);
+    let theme = super::theme::tok_for(s);
     let trigger = row()
         .key("open-tabs-button")
         .role("button")

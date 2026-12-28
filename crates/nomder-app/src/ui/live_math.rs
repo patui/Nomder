@@ -35,11 +35,11 @@ fn object(s:&State,k:&Kit,target:MathTarget,m:&MathObject,base:TextStyle,ordinal
     // infer Ready/Failed or invent a bitmap. Rune itself supplies the raw
     // code card until/unless its native formula raster is actually ready.
     math_diag::render(target.model,target.revision,ordinal,start,generation);
-    let edit=super::controls::button(format!("live-math-edit-{start}"),"Edit formula",s.dark,move|s,tx|s.begin_live_body_edit(target,tx))
+    let edit=super::controls::button(format!("live-math-edit-{start}"),"Edit formula",s.is_dark(),move|s,tx|s.begin_live_body_edit(target,tx))
         .label("Edit formula TeX").py(3.).px(7.);
-    let source=super::controls::button(format!("live-math-source-{start}"),"Source",s.dark,move|s,tx|s.open_live_body_source(target,tx))
+    let source=super::controls::button(format!("live-math-source-{start}"),"Source",s.is_dark(),move|s,tx|s.open_live_body_source(target,tx))
         .label("Open exact formula Markdown in Source").py(3.).px(7.);
-    let remove=super::controls::button(format!("live-math-remove-{start}"),"Remove",s.dark,move|s,tx|s.remove_live_body(target,tx))
+    let remove=super::controls::button(format!("live-math-remove-{start}"),"Remove",s.is_dark(),move|s,tx|s.remove_live_body(target,tx))
         .label("Remove this formula").py(3.).px(7.);
     // Put actions above tall or scrollable output. Keep horizontal scrolling
     // of the native formula independent; never hijack it with an edit press.

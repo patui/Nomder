@@ -66,7 +66,7 @@ pub(in crate::ui) fn trigger(
     let button = super::super::controls::button(
         "live-table-actions",
         "Table actions…",
-        s.dark,
+        s.is_dark(),
         move |s, tx| s.open_live_table_actions(hit, TableActionAnchor::Footer, tx),
     )
     .label("Table actions (Shift+F10)")
@@ -124,13 +124,13 @@ pub(in crate::ui) fn confirm(s: &State, k: &Kit, overlays: &mut Vec<El>) {
     let cancel = super::super::controls::button(
         "live-table-delete-cancel",
         "Cancel",
-        s.dark,
+        s.is_dark(),
         move |s, tx| s.finish_live_table_delete(serial, false, tx),
     );
     let remove = super::super::controls::button(
         "live-table-delete-confirm",
         format!("Delete {}", c.label),
-        s.dark,
+        s.is_dark(),
         move |s, tx| s.finish_live_table_delete(serial, true, tx),
     );
     crate::ui::overlay::dialog(

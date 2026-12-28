@@ -38,7 +38,7 @@ pub(super) fn editor(s: &State, k: &Kit) -> El {
         "settings-editor-font-sample",
         "Source sample",
         k,
-        Palette::new(s.dark).reading,
+        Palette::of(s).reading,
         sample,
     )
 }
@@ -55,11 +55,11 @@ pub(super) fn preview(s: &State, k: &Kit) -> El {
     };
     let (style, bg) = match s.preview_style.selected() {
         Style::Nomder => (
-            preview_style::nomder_content(content_kit, s.dark, family),
-            Palette::new(s.dark).reading,
+            preview_style::nomder_content(content_kit, s.is_dark(), family),
+            Palette::of(s).reading,
         ),
         Style::GitHub => {
-            let colors = preview_style::GitHub::new(s.dark);
+            let colors = preview_style::GitHub::new(s.is_dark());
             (
                 colors.markdown_content(content_kit, family),
                 colors.background,

@@ -85,11 +85,11 @@ fn object(s:&State,k:&Kit,target:ImageTarget,i:&ImageObject,st:RenderState,pictu
             .child(text(explain).key(format!("live-image-state-{start}")).font(k.ty.small).color(k.c.text_muted).w_full().wrap())
     };
     card=card.child(content);
-    let edit=super::controls::button(format!("live-image-edit-{start}"),"Edit image",s.dark,move|s,tx|s.begin_live_image_edit(target,tx))
+    let edit=super::controls::button(format!("live-image-edit-{start}"),"Edit image",s.is_dark(),move|s,tx|s.begin_live_image_edit(target,tx))
         .label("Edit image alt text and destination").py(3.).px(7.);
-    let remove=super::controls::button(format!("live-image-remove-{start}"),"Remove",s.dark,move|s,tx|s.remove_live_image(target,tx))
+    let remove=super::controls::button(format!("live-image-remove-{start}"),"Remove",s.is_dark(),move|s,tx|s.remove_live_image(target,tx))
         .label("Remove image reference (keeps image file)").py(3.).px(7.);
-    let source=super::controls::button(format!("live-image-source-{start}"),"Source",s.dark,move|s,tx|s.open_live_image_source(target,tx))
+    let source=super::controls::button(format!("live-image-source-{start}"),"Source",s.is_dark(),move|s,tx|s.open_live_image_source(target,tx))
         .label("Open image Markdown in Source").py(3.).px(7.);
     card.child(row().key(format!("live-image-actions-{start}")).w_full().gap(4.).items_center().child(edit).child(remove).child(source))
 }

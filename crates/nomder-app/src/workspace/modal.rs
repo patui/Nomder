@@ -639,7 +639,7 @@ mod tests {
         assert!(rt.state.active_doc().unwrap().dirty());
 
         // Also test Dark theme & Close button dismissal
-        rt.update(|s, _| s.dark = true);
+        rt.update(|s, _| s.set_dark(true));
         settle(&mut rt);
         rt.click("zoom-diagram-1-0");
         settle(&mut rt);

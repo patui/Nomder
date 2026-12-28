@@ -202,7 +202,8 @@ fn toast_overlay_renders_dismisses_and_never_swallows_critical_status_or_blocks_
     assert!(rt.find("workspace-status").is_some());
 
     rt.update(|s, _| {
-        s.dark = !s.dark;
+        let next = !s.is_dark();
+        s.set_dark(next);
         s.push_toast(ToastKind::Info, "Theme check", None, 2.0);
     });
     settle(&mut rt);

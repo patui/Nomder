@@ -74,7 +74,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
     // preview and continuous reading viewports: native, inside, always visible, 8 px.
     scroll_sync::viewport(pane, id, 0)
         .scroll_bar_styled(
-            super::scroll_sync::document_scrollbar(s.dark),
+            super::scroll_sync::document_scrollbar_tokens(s.theme_tokens()),
         )
         .grow(1.)
         .h_full()
