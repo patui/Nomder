@@ -317,10 +317,15 @@ impl State {
         let selected = self.selection();
         let original = d.path.clone();
         self.hold_save_dialog(id);
+        let request = self.open_picker_pending.issue_save(super::picker_receipt::PickerKind::Save, id);
         tx.save_file(
             markdown_dialog_options("Save Markdown", Some(file_name)),
             move |s: &mut State, result, _| {
+                use super::picker_receipt::{PickerKind, PickerReceipt};
                 s.release_save_dialog(id);
+                if s.consume_save_picker(PickerKind::Save, request, id) != PickerReceipt::Accepted {
+                    return;
+                }
                 if let Some(i) = s.docs.iter().position(|d| d.id == id) {
                     match result {
                         Ok(Some(path)) if s.docs[i].has_disk_conflict() => {
@@ -452,10 +457,13 @@ pub(crate) fn open_dialog(s: &mut State, tx: &mut Tx) {
     if s.file_picker_is_open() {
         return;
     }
-    s.open_picker_pending = true;
+    let request = s.issue_open_picker(super::picker_receipt::PickerKind::OpenFiles);
     let opts = markdown_dialog_options("Open Markdown", None);
-    tx.open_files(opts, |s: &mut State, result, tx| {
-        s.open_picker_pending = false;
+    tx.open_files(opts, move |s: &mut State, result, tx| {
+        use super::picker_receipt::{PickerKind, PickerReceipt};
+        if s.consume_open_picker(PickerKind::OpenFiles, request) != PickerReceipt::Accepted {
+            return;
+        }
         match result {
             Ok(Some(paths)) => {
                 s.open(&paths);

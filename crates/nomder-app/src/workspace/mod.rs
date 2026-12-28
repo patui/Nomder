@@ -20,7 +20,7 @@ mod pinned;
 mod preview_search;
 pub(crate) mod reload_anchor;
 mod replace;
-mod residency;
+mod residency; pub(crate) mod picker_receipt;
 pub(crate) use preview_search::Hits;
 
 impl State {
@@ -121,7 +121,7 @@ pub(crate) struct State {
     pub(crate) table_edit: table_edit::TableEdit,
     pub(crate) outline_nav: crate::ui::outline::Navigation,
     pub(crate) menu: window_menu::WindowMenu,
-    pub(crate) open_picker_pending: bool,
+    pub(crate) open_picker_pending: picker_receipt::PickerSlot,
     #[cfg(any(target_os = "windows", test))]
     pub(crate) association_panel: Option<crate::ui::file_associations::Panel>,
     pub(crate) recent: nomder_core::recent::Recent,
@@ -197,7 +197,7 @@ impl Default for State {
             table_edit: Default::default(),
             outline_nav: Default::default(),
             menu: Default::default(),
-            open_picker_pending: false,
+            open_picker_pending: Default::default(),
             #[cfg(any(target_os = "windows", test))]
             association_panel: None,
             recent: Default::default(),

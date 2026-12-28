@@ -30,9 +30,15 @@ impl State {
         if d.path.is_none() {
             // Reuse Save As's save_at operation. Capture the clicked ID, not
             // the active tab index (the list may change while the picker is open).
+            let request = self.open_picker_pending.issue_save(super::picker_receipt::PickerKind::RenameSave, id);
             tx.save_file(
                 markdown_dialog_options("Save Markdown", Some(d.title())),
-                move |s: &mut State, result, _| match result {
+                move |s: &mut State, result, _| {
+                use super::picker_receipt::{PickerKind, PickerReceipt};
+                if s.consume_save_picker(PickerKind::RenameSave, request, id) != PickerReceipt::Accepted {
+                    return;
+                }
+                match result {
                     Ok(Some(path)) => {
                         if let Err(e) = s.save_rename_pick(id, path) {
                             s.status = e
@@ -40,6 +46,7 @@ impl State {
                     }
                     Err(e) => s.status = e.to_string(),
                     Ok(None) => {}
+                }
                 },
             );
             return;
