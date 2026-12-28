@@ -112,7 +112,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         &MORE_ICON,
         chrome,
         owner.is_more(),
-        s.dark,
+        s.is_dark(),
         move |s, _| {
             if s.menu.toggle_more(owner) {
                 s.tab_context = None;
@@ -294,7 +294,7 @@ fn tab_gap(cells: usize) -> El {
 
 fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
     let d = s.tab_header_at(i);
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     let chrome = p.chrome;
     let top = p.top;
     let selected = d.selected;
@@ -382,7 +382,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             .child(
                                 text(label)
                                     .font(TextStyle::new(13.0, 400.))
-                                    .color(if selected && !s.dark {
+                                    .color(if selected && !s.is_dark() {
                                         rgb(10, 10, 10)
                                     } else {
                                         t.text
@@ -403,7 +403,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             if d.pinned { &PINNED_ICON } else { &PIN_ICON },
                             if d.pinned { file_accent } else { chrome },
                             false,
-                            s.dark,
+                            s.is_dark(),
                             move |s, tx| toggle_pin(s, id, tx),
                         )
                         .help("")
@@ -425,7 +425,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             },
                             chrome,
                             false,
-                            s.dark,
+                            s.is_dark(),
                             move |s, _| {
                                 if let Some(i) =
                                     s.docs.iter().position(|d| d.id == id)
@@ -441,7 +441,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                     }),
             )
             .child(el().w_full().h(4.).radius(3.).fill(if selected {
-                if s.dark {
+                if s.is_dark() {
                     rgb(94, 110, 143)
                 } else {
                     rgb(164, 170, 186)
@@ -509,7 +509,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     &EDIT_ICON,
                     chrome,
                     d.is_some_and(|d| d.mode == Mode::Editor),
-                    s.dark,
+                    s.is_dark(),
                     |s, tx| s.request_mode(Mode::Editor, tx),
                 )
                 .disabled(d.is_none_or(|d| d.large.is_some()))
@@ -517,7 +517,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
     }
     if s.mode_available(Mode::Live) || d.is_some_and(|d| d.mode == Mode::Live) {
         toolbar = toolbar.child(
-                icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), s.dark, |s,tx| s.request_mode(Mode::Live,tx))
+                icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), s.is_dark(), |s,tx| s.request_mode(Mode::Live,tx))
                     .disabled(d.is_none_or(|v|!v.supports_live()))
         );
     }
@@ -529,7 +529,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     &SPLIT_ICON,
                     chrome,
                     d.is_some_and(|d| d.mode == Mode::Split),
-                    s.dark,
+                    s.is_dark(),
                     |s, tx| s.request_mode(Mode::Split, tx),
                 )
                 .disabled(d.is_none_or(|d| d.large.is_some()))
@@ -543,7 +543,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     &PREVIEW_ICON,
                     chrome,
                     d.is_some_and(|d| d.mode == Mode::Preview),
-                    s.dark,
+                    s.is_dark(),
                     |s, tx| s.request_mode(Mode::Preview, tx),
                 )
                 .disabled(d.is_none())

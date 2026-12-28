@@ -99,7 +99,7 @@ pub(crate) struct State {
     /// Replace row visible in the Find bar (Ctrl/Cmd+H or the toggle).
     pub(crate) replace_open: bool,
     pub(crate) replace_text: TextEdit,
-    pub(crate) dark: bool,
+    pub(crate) theme: nomder_core::theme::ThemeState,
     pub(crate) appearance: nomder_core::appearance::Store,
     pub(crate) font_picker: crate::ui::settings_font_picker::FontPicker,
     pub(crate) preview_style: nomder_core::preview_style::Store,
@@ -181,7 +181,7 @@ impl Default for State {
             find_whole_word: false,
             replace_open: false,
             replace_text: TextEdit::new(""),
-            dark: false,
+            theme: Default::default(),
             appearance: Default::default(),
             font_picker: Default::default(),
             preview_style: Default::default(),

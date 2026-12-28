@@ -63,7 +63,7 @@ fn source_fallback(
         .child(super::controls::button(
             format!("live-table-source-{}", t.source.start),
             "Open in Source",
-            s.dark,
+            s.is_dark(),
             |s, tx| s.open_in_source(tx),
         ))
 }
@@ -83,7 +83,7 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
         return source_fallback(s, k, t, t.source_snapshot(), base, true);
     }
     let available = l.rows.content_width();
-    let mut style = MarkdownStyle::neutral(s.dark)
+    let mut style = MarkdownStyle::neutral(s.is_dark())
         .table_font(base)
         .table_cell_padding(8., 5.)
         .table_full_width(true)

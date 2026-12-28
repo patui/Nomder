@@ -10,11 +10,10 @@ use std::{fs, io::Write, path::Path};
 const SAMPLE: &str = include_str!("../../../tests/preview-style.md");
 
 fn runtime(path: &Path, width: f32, dark: bool) -> Runtime<State> {
+    let mut state = State::default();
+    state.set_dark(dark);
     let mut rt = app::build()
-        .with_state(State {
-            dark,
-            ..State::default()
-        })
+        .with_state(state)
         .headless_runtime((width, 780.), Env::new(dark, 1.));
     rt.update(|s, _| s.open(&[path.to_path_buf()]));
     settle(&mut rt);
@@ -61,7 +60,7 @@ fn preview_style_setting_persists_without_changing_document_or_shell_theme() {
     choose_preview(&mut rt, "settings-github");
     assert_eq!(heading_size(&rt, "Partitioned Reading"), 30.);
     assert_eq!(Store::load(settings.clone()).selected(), Style::GitHub);
-    assert!(rt.state.dark);
+    assert!(rt.state.is_dark());
     assert_eq!(rt.state.active_doc().unwrap().mode, mode);
     assert_eq!(rt.state.active_doc().unwrap().editor().text, SAMPLE);
     assert!(!rt.state.active_doc().unwrap().dirty());
@@ -71,7 +70,7 @@ fn preview_style_setting_persists_without_changing_document_or_shell_theme() {
     settle(&mut rt);
     rt.click("settings-back");
     settle(&mut rt);
-    assert!(!rt.state.dark);
+    assert!(!rt.state.is_dark());
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
     choose_preview(&mut rt, "settings-nomder");
     assert_eq!(heading_size(&rt, "Partitioned Reading"), 28.);
@@ -138,7 +137,7 @@ fn github_preview_shares_nomder_gutters_and_available_width_in_preview_and_split
                 );
                 assert_eq!((size, new_size), (28., 30.));
                 assert_ne!(color, new_color);
-                assert_eq!(rt.state.dark, dark);
+                assert_eq!(rt.state.is_dark(), dark);
             }
         }
     }

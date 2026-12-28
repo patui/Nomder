@@ -76,7 +76,7 @@ fn shortcut_settings_uses_existing_preferences_and_nested_back_stays_on_settings
     assert!(rt.state.settings.is_open());
     rt.click("settings-dark");
     settle(&mut rt);
-    assert!(rt.state.dark);
+    assert!(rt.state.is_dark());
     rt.click("settings-github");
     settle(&mut rt);
     assert_eq!(Store::load(saved).selected(), Style::GitHub);
@@ -118,7 +118,7 @@ fn shortcut_settings_uses_existing_preferences_and_nested_back_stays_on_settings
     rt.click("settings-light");
     settle(&mut rt);
     assert_eq!(rt.state.preview_style.selected(), Style::GitHub);
-    assert!(!rt.state.dark);
+    assert!(!rt.state.is_dark());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn responsive_settings_keep_top_left_back_and_all_font_controls_reachable() {
             .with_state(crate::workspace::State::default())
             .headless_runtime((width, height), rune::Env::new(dark, 1.));
         rt.update(|s, _| {
-            s.dark = dark;
+            s.set_dark(dark);
         });
         rt.key(command(','));
         settle(&mut rt);

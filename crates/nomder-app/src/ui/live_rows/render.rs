@@ -96,11 +96,7 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
     // Same native field line fill as other decorations; no rich buffer or
     // independent scroll/caret. Use the closing-line separator for *paint*
     // only, so a final intentional empty row still has a visual surface.
-    let code_bg = if s.dark {
-        crate::ui::theme::rgb(37, 40, 46)
-    } else {
-        crate::ui::theme::rgb(243, 245, 247)
-    };
+    let code_bg = crate::ui::theme::color(s.theme_tokens().code_block_bg);
     for code in &l.view.code_blocks {
         let end = code.visible.end;
         let rest = &l.view.visible[end..];
@@ -398,6 +394,6 @@ pub(crate) fn chrome(s: &State, k: &Kit, target: InputTarget, size: f32, field: 
         .child(body);
     // Live Edit carries the same native scrollbar as the other document viewports.
     // The scroll body is sized by its parent, so the wrapper pins it to its edges.
-    scroll = crate::ui::scroll_sync::document_scrollbar(s.dark).fill_viewport(scroll);
+    scroll = crate::ui::scroll_sync::document_scrollbar_tokens(s.theme_tokens()).fill_viewport(scroll);
     col().w_full().grow(1.).min_h(0.).child(scroll)
 }

@@ -129,7 +129,7 @@ pub(super) fn titlebar(s: &State, cx: &Cx<State>, p: &Palette) -> El {
         bar = bar.child(row().key("workspace-toggle").role("button").label(label).help(label)
             .w(35.).h_full().items_center().justify_center().focusable(true).tab_always(true)
             .press_on_return().expanded(visible).cursor(Cursor::Pointer)
-            .hover(rune::tok::theme(s.dark).hover).press(rune::tok::theme(s.dark).press)
+            .hover(super::theme::tok_for(s).hover).press(super::theme::tok_for(s).press)
             .disabled(s.pending_close.is_some() || s.file_picker_is_open())
             .child(icon(&WORKSPACE, 16.).color(p.chrome))
             .on_press(toggle_workspace));
@@ -142,7 +142,7 @@ pub(super) fn titlebar(s: &State, cx: &Cx<State>, p: &Palette) -> El {
             &MINIMIZE,
             p,
             false,
-            s.dark,
+            s.is_dark(),
             |_, tx| tx.minimize(),
         ));
     }
@@ -157,7 +157,7 @@ pub(super) fn titlebar(s: &State, cx: &Cx<State>, p: &Palette) -> El {
             if maximized { &RESTORE } else { &MAXIMIZE },
             p,
             false,
-            s.dark,
+            s.is_dark(),
             maximize_button_pressed,
         ));
     }
@@ -168,7 +168,7 @@ pub(super) fn titlebar(s: &State, cx: &Cx<State>, p: &Palette) -> El {
             &CLOSE,
             p,
             true,
-            s.dark,
+            s.is_dark(),
             State::request_exit,
         ));
     }

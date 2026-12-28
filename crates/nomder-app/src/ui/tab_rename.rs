@@ -2,12 +2,12 @@ use super::controls::button;
 use crate::workspace::State;
 use rune::{
     row, text, text_input,
-    tok::{self, type_},
+    tok::type_,
     El, Key,
 };
 
 pub(super) fn panel(s: &State) -> El {
-    let t = tok::theme(s.dark);
+    let t = super::theme::tok_for(s);
     row()
         .key("rename-panel")
         .w_full()
@@ -42,10 +42,10 @@ pub(super) fn panel(s: &State) -> El {
                     _ => false,
                 }),
         )
-        .child(button("rename-apply", "Rename", s.dark, |s, _| {
+        .child(button("rename-apply", "Rename", s.is_dark(), |s, _| {
             s.submit_tab_rename()
         }))
-        .child(button("rename-cancel", "Cancel", s.dark, |s, _| {
+        .child(button("rename-cancel", "Cancel", s.is_dark(), |s, _| {
             s.tab_rename = None
         }))
 }

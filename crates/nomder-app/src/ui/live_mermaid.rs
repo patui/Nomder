@@ -60,11 +60,11 @@ fn object(
         }
     };
     diagram_diag::render(target.model,target.revision,ordinal,start,state,size);
-    let edit=super::controls::button(format!("live-mermaid-edit-{start}"),"Edit diagram",s.dark,move|s,tx|s.begin_live_body_edit(target,tx))
+    let edit=super::controls::button(format!("live-mermaid-edit-{start}"),"Edit diagram",s.is_dark(),move|s,tx|s.begin_live_body_edit(target,tx))
         .label("Edit Mermaid diagram source").py(3.).px(7.);
-    let source=super::controls::button(format!("live-mermaid-source-{start}"),"Source",s.dark,move|s,tx|s.open_live_body_source(target,tx))
+    let source=super::controls::button(format!("live-mermaid-source-{start}"),"Source",s.is_dark(),move|s,tx|s.open_live_body_source(target,tx))
         .label("Open exact Mermaid Markdown in Source").py(3.).px(7.);
-    let remove=super::controls::button(format!("live-mermaid-remove-{start}"),"Remove",s.dark,move|s,tx|s.remove_live_body(target,tx))
+    let remove=super::controls::button(format!("live-mermaid-remove-{start}"),"Remove",s.is_dark(),move|s,tx|s.remove_live_body(target,tx))
         .label("Remove this diagram").py(3.).px(7.);
     let host=col().key(format!("live-mermaid-{start}")).w_full().min_w(0.).gap(4.).py(4.)
         .instant_changes().instant_entrances()

@@ -56,9 +56,9 @@ use crate::workspace::{Close, Mode, State};
 use controls::button;
 use rune::{
     Cx, El, col, el, row, text,
-    tok::{self, type_},
+    tok::type_,
 };
-use rune_kit::{Kit, SplitPane};
+use rune_kit::SplitPane;
 use theme::Palette;
 
 pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -73,11 +73,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // placeholder until unrelated input (#60).
         s.images_ready.set(usize::MAX);
     }
-    overlay::configure_help_look(cx, s.dark);
-    let k = Kit::neutral(s.dark);
+    let wt = theme::WindowTheme::for_window(s, cx);
+    let dark = wt.resolved.dark;
+    overlay::configure_help_look(cx, dark);
+    let k = wt.kit;
     overlay::configure_focus(cx, &k);
-    let t = tok::theme(s.dark);
-    let p = Palette::new(s.dark);
+    let t = wt.tok;
+    let p = wt.palette;
     if s.settings.is_open() && s.pending_close.is_none() {
         return settings::page(s, cx, &k, &p);
     }
@@ -192,7 +194,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .justify_center()
                 .gap(12.)
                 .child(text("Unable to open this file").font(type_::LABEL))
-                .child(button("retry-sleeping-tab", "Retry", s.dark, |s, _| {
+                .child(button("retry-sleeping-tab", "Retry", dark, |s, _| {
                     s.status.clear();
                     s.hydrate_active();
                 })),
@@ -217,10 +219,10 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                         .child(button(
                             "empty-open",
                             "Open…",
-                            s.dark,
+                            dark,
                             crate::workspace::commands::open_dialog,
                         ))
-                        .child(button("empty-new", "New Tab", s.dark, State::new_tab)),
+                        .child(button("empty-new", "New Tab", dark, State::new_tab)),
                 ),
         );
     }
@@ -274,13 +276,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(8.)
                 .fill(t.bg)
                 .child(text(prompt).font(type_::LABEL).color(t.text))
-                .child(button("keep-editing", "Keep editing", s.dark, |s, tx| {
+                .child(button("keep-editing", "Keep editing", dark, |s, tx| {
                     s.cancel_pending_close(tx);
                 }))
                 .child(button(
                     "discard",
                     "Discard and close",
-                    s.dark,
+                    dark,
                     move |s, tx| {
                         s.pending_close = None;
                         match action {
@@ -329,7 +331,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(text(message).font(type_::LABEL).color(t.text))
             .child(el().grow(1.));
         let status = if link_back {
-            status.child(button("link-back", "← Back", s.dark, |s, tx| {
+            status.child(button("link-back", "← Back", dark, |s, tx| {
                 s.back_link(tx);
             }))
         } else {
@@ -338,7 +340,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         content = content.child(if s.session_warning.as_deref() == Some(message) {
             status
         } else {
-            status.child(button("clear-status", "×", s.dark, |s, _| {
+            status.child(button("clear-status", "×", dark, |s, _| {
                 s.status.clear()
             }))
         });
@@ -352,7 +354,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(8.)
                 .items_center()
                 .fill(t.bg)
-                .child(button("link-back", "← Back", s.dark, |s, tx| {
+                .child(button("link-back", "← Back", dark, |s, tx| {
                     s.back_link(tx);
                 }))
                 .child(

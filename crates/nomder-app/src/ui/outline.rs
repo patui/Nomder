@@ -200,7 +200,7 @@ pub(super) fn width(document_width: f32) -> f32 {
     if document_width.is_finite() { (document_width * 0.24).clamp(100., 218.) } else { 218. }
 }
 pub(super) fn toggle_button(s: &State, p: &Palette, expanded: bool) -> El {
-    let theme = tok::theme(s.dark);
+    let theme = super::theme::tok_for(s);
     let label = if expanded { "Hide Outline" } else { "Show Outline" };
     row().key("outline-direct").role("button").label(label).focusable(true)
         .tab_always(true).press_on_return().keeps_text_selection().expanded(expanded)
@@ -217,7 +217,7 @@ pub(super) fn toggle_button(s: &State, p: &Palette, expanded: bool) -> El {
 }
 
 pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
-    let theme = tok::theme(s.dark);
+    let theme = super::theme::tok_for(s);
     let doc = s.active_doc().expect("outline requires an active tab");
     let id = doc.id;
     let source = rows(doc);
@@ -266,12 +266,12 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
                     let Some(index) = index.filter(|&index| index < current.len()) else {
                         return el();
                     };
-                    col().w_full().child(heading(doc, current, index, s.dark))
+                    col().w_full().child(heading(doc, current, index, s.is_dark()))
                 },
             )
             .virtual_rows_version((epoch, doc.preview_revision, doc.reading_position.outline_heading, generation))
     } else if shown_count > 0 {
-        group.children(visible.iter().map(|&i| heading(doc, source, i, s.dark)))
+        group.children(visible.iter().map(|&i| heading(doc, source, i, s.is_dark())))
     } else if count > 0 && filtered {
         group.child(row_without_headings(
             no_match_key(id),
@@ -307,7 +307,7 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
                 .child(text(title).font(tok::type_::LABEL).color(theme.text_secondary).grow(1.))
                 .child(toggle_button(s, p, true)),
         )
-        .child(filter_input(doc, s.dark))
+        .child(filter_input(doc, s.is_dark()))
         .child(
             col()
                 .key(format!("outline-scroll-{id}"))

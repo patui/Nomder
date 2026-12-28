@@ -118,7 +118,7 @@ impl OwnerStamp {
             preview_percent: prefs.preview_percent,
             preview_family: prefs.preview_family.clone(),
             font_epoch: rune::text::font_epoch(),
-            dark: s.dark,
+            dark: s.is_dark(),
         })
     }
 }

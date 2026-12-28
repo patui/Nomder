@@ -396,7 +396,7 @@ pub(super) fn options(
             button(
                 format!("settings-{id}-{suffix}"),
                 title,
-                s.dark,
+                s.is_dark(),
                 move |s, _| step(s, target, direction),
             )
         };

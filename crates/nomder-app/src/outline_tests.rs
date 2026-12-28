@@ -234,7 +234,7 @@ fn narrow_light_and_dark_split_keep_outline_and_both_panes_reachable() {
             .headless_runtime(MIN_SIZE, rune::Env::new(false, 1.0));
         rt.update(|s, _| {
             s.open(std::slice::from_ref(&path));
-            s.dark = dark;
+            s.set_dark(dark);
         });
         rt.frame(0.);
         rt.click("mode-editor");
@@ -1281,7 +1281,7 @@ Text body.
                 .headless_runtime((width, 720.), rune::Env::new(false, 1.0));
             rt.update(|s, _| {
                 s.open(std::slice::from_ref(&path));
-                s.dark = dark;
+                s.set_dark(dark);
             });
             rt.frame(0.);
             rt.click(mode);

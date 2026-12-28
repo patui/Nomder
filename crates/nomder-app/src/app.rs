@@ -209,6 +209,7 @@ fn init() -> State {
         window_geometry: Store::load_user(),
         preview_style: nomder_core::preview_style::Store::load_user(),
         view_modes: nomder_core::view_modes::Store::load_user(),
+        theme: nomder_core::theme::ThemeState::load_user(),
         appearance: nomder_core::appearance::Store::load_user(),
         autosave: !std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0"),
         continuous_preview: std::env::var("NOMDER_CONTINUOUS_PREVIEW").is_ok_and(|v| v == "1")
@@ -392,7 +393,7 @@ pub(crate) fn build() -> App<State> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(keyboard),
-        scenes: &[("dark", |s| s.dark = true)],
+        scenes: &[("dark", |s| s.set_dark(true))],
         ..AppSpec::new("Nomder", DEFAULT_SIZE, init, view)
     };
     let app = App::new(spec);

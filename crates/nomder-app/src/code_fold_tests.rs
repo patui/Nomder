@@ -132,7 +132,7 @@ fn wide_code_remains_horizontally_scrollable_after_fold_and_theme_change() {
     assert!(position(&mut rt, &before).max[0] > 250.);
     rt.click("fold-code-1-0");
     settle(&mut rt);
-    rt.update(|s, _| s.dark = !s.dark);
+    rt.update(|s, _| { let next = !s.is_dark(); s.set_dark(next); });
     settle(&mut rt);
     assert!(!has_text(&rt, "wide-tail"));
     rt.click("fold-code-1-0");
