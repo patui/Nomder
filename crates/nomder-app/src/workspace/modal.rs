@@ -487,12 +487,40 @@ mod tests {
             settle(&mut rt);
             let picker_gen = rt.state.insert_picker_generation();
 
-            // External atomic replacement makes the open modal stale.
+            // External atomic replacement makes the open modal stale. The
+            // replacement is real and the open buffer holds an unsaved local
+            // edit, so every disk refresh (periodic poll, file-watch notice or
+            // an explicit refresh) re-derives the same conflict instead of
+            // clearing a simulated `disk_changed` flag or reloading a clean
+            // buffer from disk (#236). The local edit only changes the saved
+            // baseline, so the visible source bytes stay exactly `src`.
+            let external = "Before\r\n\r\nAfter (external replacement)\r\n";
             rt.update(|s, _| {
-                s.active_doc_mut().unwrap().disk_changed = true;
+                let d = s.active_doc_mut().unwrap();
+                d.saved = format!("{src}<!-- unsaved local edit baseline -->\n");
+                assert!(d.dirty(), "{mode}: buffer must hold an unsaved local edit");
+            });
+            let swap = path.with_extension("tmp_external");
+            std::fs::write(&swap, external).unwrap();
+            #[cfg(windows)]
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(&swap, &path).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), external.as_bytes(), "{mode}");
+            rt.update(|s, _| {
+                s.refresh_watched(&std::collections::HashSet::from([path.clone()]));
             });
             settle(&mut rt);
-            assert!(rt.state.stale_insert_form(serial), "{mode}");
+            // Delayed delivery: keep refreshing across several poll intervals
+            // and confirm the stale precondition still holds at delivery.
+            for _ in 0..3 {
+                rt.update(|s, _| {
+                    s.refresh(false);
+                });
+                settle(&mut rt);
+                assert!(rt.state.active_doc().unwrap().disk_changed, "{mode}: conflict must survive refresh");
+                assert!(rt.state.stale_insert_form(serial), "{mode}");
+            }
+            assert_eq!(rt.state.active_doc().unwrap().editor().text, src, "{mode}");
 
             // A late file-picker receipt from before the external replacement must NOT mutate the stale draft.
             rt.update(|s, _| {
@@ -516,9 +544,21 @@ mod tests {
 
             // Positive control: unchanged, non-stale dialog still accepts a matching picker receipt,
             // while an old picker_gen from a prior dialog is ignored.
+            // Resolve the external change by restoring the original disk bytes,
+            // then let the real refresh clear the conflict.
+            std::fs::write(&swap, src).unwrap();
+            #[cfg(windows)]
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(&swap, &path).unwrap();
             rt.update(|s, _| {
                 let d = s.active_doc_mut().unwrap();
-                d.disk_changed = false;
+                d.saved = src.to_owned();
+                s.refresh_watched(&std::collections::HashSet::from([path.clone()]));
+            });
+            settle(&mut rt);
+            assert!(!rt.state.active_doc().unwrap().disk_changed, "{mode}: restored disk must clear the conflict");
+            rt.update(|s, _| {
+                let d = s.active_doc_mut().unwrap();
                 d.editor_mut().set_caret(6);
                 d.sync_live();
             });
