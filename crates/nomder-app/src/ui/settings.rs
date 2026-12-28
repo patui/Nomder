@@ -110,8 +110,8 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> Option<bool
         s.settings.is_open(),
         has_child(s),
         blocked,
-        ev.is_command(','),
-        ev.key == Key::Escape || ev.is_command('w'),
+        crate::keymap::matches(crate::keymap::Bind::Settings, ev, None),
+        ev.key == Key::Escape || crate::keymap::matches(crate::keymap::Bind::CloseTab, ev, None),
     ) {
         KeyAction::Document => None,
         KeyAction::Open => {
@@ -127,7 +127,7 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> Option<bool
             tx.focus("settings-clear", false);
             Some(true)
         }
-        KeyAction::Settings if ev.is_command('q') => {
+        KeyAction::Settings if crate::keymap::matches(crate::keymap::Bind::Exit, ev, None) => {
             s.request_exit(tx);
             Some(true)
         }

@@ -141,11 +141,12 @@ pub(crate) fn keyboard(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(target) = keyboard_target(s) else {
         return false;
     };
-    let step_ = if ev.is_command('+') || ev.is_command('=') {
+    use crate::keymap::{Bind, matches};
+    let step_ = if matches(Bind::ZoomIn, ev, None) {
         Step::Larger
-    } else if ev.is_command('-') {
+    } else if matches(Bind::ZoomOut, ev, None) {
         Step::Smaller
-    } else if ev.is_command('0') {
+    } else if matches(Bind::ZoomReset, ev, None) {
         Step::Reset
     } else {
         return false;
