@@ -27,10 +27,8 @@ pub(crate) enum Phase {
     Modal,
     /// Full-window surfaces (Local History, Settings) that close on their own keys
     /// and swallow document shortcuts instead of acting on the hidden document.
-    #[allow(dead_code)]
     Surface,
     /// Zoom keys checked before the window-wide application shortcuts.
-    #[allow(dead_code)]
     BeforeApplication,
     /// Window-wide application shortcuts in `app::keyboard`.
     Application,
@@ -263,6 +261,12 @@ pub(crate) enum Section {
     App,
 }
 
+impl Section {
+    pub(crate) const ALL: [Section; 8] = [
+        Self::File, Self::Tab, Self::Edit, Self::View, Self::Find, Self::Format, Self::Insert, Self::App,
+    ];
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct CommandEntry {
     pub(crate) id: &'static str,
@@ -363,6 +367,12 @@ pub(crate) fn validation_errors() -> Vec<String> {
         if commands[..i].iter().any(|o| o.order == c.order) {
             errors.push(format!("duplicate command order {}", c.order));
         }
+        if c.title.text().is_empty() {
+            errors.push(format!("command {} has an empty title", c.id));
+        }
+        if !Section::ALL.contains(&c.section) {
+            errors.push(format!("command {} has an unknown section", c.id));
+        }
         if let Some(bind) = c.bind
             && binding(bind).command != c.id
         {
@@ -417,6 +427,14 @@ pub(crate) fn log_dispatch(bind: Bind, phase: Phase, outcome: &'static str) {
     crate::app_log::app_log!(crate::app_log::Level::Info, "keymap", "shortcut_dispatched",
         "binding" => crate::app_log::Value::Code(binding(bind).id),
         "command" => crate::app_log::Value::Code(binding(bind).command),
+        "phase" => crate::app_log::Value::Code(phase.code()),
+        "outcome" => crate::app_log::Value::Code(outcome));
+}
+
+/// Records a phase-level dispatch whose command is identified by a static id.
+pub(crate) fn log_dispatch_phase(phase: Phase, command: &'static str, outcome: &'static str) {
+    crate::app_log::app_log!(crate::app_log::Level::Info, "keymap", "shortcut_dispatched",
+        "command" => crate::app_log::Value::Code(command),
         "phase" => crate::app_log::Value::Code(phase.code()),
         "outcome" => crate::app_log::Value::Code(outcome));
 }

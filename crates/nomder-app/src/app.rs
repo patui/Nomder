@@ -238,6 +238,11 @@ fn init() -> State {
     }
     s
 }
+/// Whether a key event is a command chord, for content-free shortcut diagnostics.
+fn shortcut_like(ev: &rune::KeyEvent) -> bool {
+    ev.is_command_chord() || matches!(ev.key, rune::Key::Command(_))
+}
+
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // An in-flight filesystem move must finish before the editor or another
     // application shortcut can act on the same path.
@@ -254,14 +259,23 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
-    if let Some(used)=s.history_key(ev,tx) { return used; }
+    if let Some(used) = s.history_key(ev, tx) {
+        if shortcut_like(ev) {
+            crate::keymap::log_isolated(crate::keymap::Phase::Surface, if used { "history_owns_shortcut" } else { "history_passes_widget_key" });
+        }
+        return used;
+    }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
         return true;
     }
     if let Some(handled) = crate::ui::settings::keyboard(s, ev, tx) {
+        if shortcut_like(ev) {
+            crate::keymap::log_isolated(crate::keymap::Phase::Surface, if handled { "settings_owns_shortcut" } else { "settings_passes_widget_key" });
+        }
         return handled;
     }
     if crate::ui::typography::keyboard(s, ev, tx) {
+        crate::keymap::log_dispatch_phase(crate::keymap::Phase::BeforeApplication, "view.zoom", "success");
         return true;
     }
     use crate::keymap::{self, Bind};
