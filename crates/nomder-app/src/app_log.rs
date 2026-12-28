@@ -493,6 +493,9 @@ pub(crate) struct ReportInput {
     pub tabs: usize,
     pub unavailable_tabs: usize,
     pub dirty_tabs: usize,
+    /// Registered tracked state slots and their estimated heap bytes (#199).
+    pub state_slots: usize,
+    pub state_slot_bytes: usize,
 }
 
 /// Full build version computed by build.rs: the plain version for a clean release tag,
@@ -540,6 +543,10 @@ pub(crate) fn report(dir: Option<&Path>, input: &ReportInput) -> String {
     s.push_str(&format!(
         "  \"session\": {{\"tabs\": {}, \"unavailable_tabs\": {}, \"unsaved_tabs\": {}}},\n",
         input.tabs, input.unavailable_tabs, input.dirty_tabs
+    ));
+    s.push_str(&format!(
+        "  \"state_slots\": {{\"count\": {}, \"estimated_heap_bytes\": {}}},\n",
+        input.state_slots, input.state_slot_bytes
     ));
     let files: Vec<String> = dir
         .map(|d| {
@@ -643,6 +650,8 @@ mod tests {
             tabs: 2,
             unavailable_tabs: 1,
             dirty_tabs: 0,
+            state_slots: 1,
+            state_slot_bytes: 0,
         }
     }
 

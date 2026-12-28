@@ -11,6 +11,7 @@ mod local_images;
 mod remote_images;
 mod ui;
 mod workspace;
+mod state_slots;
 
 fn main() {
     app::run();

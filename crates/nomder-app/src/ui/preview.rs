@@ -308,7 +308,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         let diff_kit = k.clone();
         let diagram_kit = k.clone();
         let preview_id = (d.id, d.preview_identity(), d.preview_revision);
-        let copied = s.code_copy.visible(d);
+        let copied = s.code_copy().visible(d);
         let code_folds = d.code_blocks.visible(d.preview_revision, hits);
         let diff_folds = code_folds.clone();
         // Leave Rune's default scroll path untouched until the user opts a block into wrap.

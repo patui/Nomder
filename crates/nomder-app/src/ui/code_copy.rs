@@ -44,6 +44,39 @@ impl Confirmation {
     }
 }
 
+/// Pilot slot for the code-copy confirmation (#199): polled every tick, so it is a
+/// split slot whose steady-state polls do not bump its tracked version.
+static CODE_COPY: crate::state_slots::Slot<Confirmation> =
+    crate::state_slots::Slot::new_untracked_mut();
+
+pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
+    let mut slots = crate::state_slots::StateSlots::new();
+    slots.register(&CODE_COPY, Confirmation::default());
+    slots
+}
+
+impl State {
+    /// Tracked read of the window's code-copy confirmation.
+    pub(crate) fn code_copy(&self) -> &Confirmation {
+        self.slots.get(&CODE_COPY)
+    }
+
+    /// Tracked write of the code-copy confirmation.
+    pub(crate) fn code_copy_mut(&mut self) -> &mut Confirmation {
+        self.slots.get_mut(&CODE_COPY)
+    }
+
+    /// Per-tick expiry poll. Polling does not bump the slot version; only an actual
+    /// expiry marks the slot changed.
+    pub(crate) fn poll_code_copy(&mut self, now: f64) -> bool {
+        let changed = self.slots.poll_mut(&CODE_COPY).poll(now);
+        if changed {
+            self.slots.touch(&CODE_COPY);
+        }
+        changed
+    }
+}
+
 pub(super) fn frame(
     card: El,
     k: &Kit,
@@ -75,20 +108,20 @@ pub(super) fn frame(
             return;
         };
         let payload = d.code_copy.payload(d.preview_source(), index, diff, &source);
-        let request = s.code_copy.request.wrapping_add(1);
-        s.code_copy.request = request;
+        let request = s.code_copy_mut().request.wrapping_add(1);
+        s.code_copy_mut().request = request;
         tx.copy_then(payload, move |s: &mut State, result, tx| {
-            if s.code_copy.request != request || !s.active_doc().is_some_and(|d| id.matches(d)) {
+            if s.code_copy().request != request || !s.active_doc().is_some_and(|d| id.matches(d)) {
                 tx.live_only();
                 return;
             }
             if result.is_ok() {
                 let due = tx.clock() + 1.25;
-                s.code_copy.copied = Some((id, due));
+                s.code_copy_mut().copied = Some((id, due));
                 tx.wake_at(due);
                 tx.announce("Copied", LiveRegion::Polite);
             } else {
-                s.status = "Could not copy to the clipboard.".into();
+                crate::state_slots::AppFeedback::show_status(s, "Could not copy to the clipboard.".into());
             }
         });
         tx.live_only();
@@ -222,20 +255,20 @@ pub(super) fn diagram_frame(
                 return;
             };
             let _ = d;
-            let request = s.code_copy.request.wrapping_add(1);
-            s.code_copy.request = request;
+            let request = s.code_copy_mut().request.wrapping_add(1);
+            s.code_copy_mut().request = request;
             tx.copy_then(copy_source.to_string(), move |s: &mut State, result, tx| {
-                if s.code_copy.request != request || !s.active_doc().is_some_and(|d| id.matches(d)) {
+                if s.code_copy().request != request || !s.active_doc().is_some_and(|d| id.matches(d)) {
                     tx.live_only();
                     return;
                 }
                 if result.is_ok() {
                     let due = tx.clock() + 1.25;
-                    s.code_copy.copied = Some((id, due));
+                    s.code_copy_mut().copied = Some((id, due));
                     tx.wake_at(due);
                     tx.announce("Copied", LiveRegion::Polite);
                 } else {
-                    s.status = "Could not copy to the clipboard.".into();
+                    crate::state_slots::AppFeedback::show_status(s, "Could not copy to the clipboard.".into());
                 }
             });
             tx.live_only();
