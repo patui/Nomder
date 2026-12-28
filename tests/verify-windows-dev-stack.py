@@ -69,6 +69,7 @@ def main():
     modes.add_argument("--tooling", action="store_true")
     args = parser.parse_args()
     assert os.name == "nt" and len(args.commit) == 40
+    ct.windll.user32.SetProcessDPIAware()
     binary, out = args.binary.resolve(), args.out.resolve()
     out.mkdir(parents=True)
     profile = out / "profile"
@@ -106,14 +107,18 @@ def main():
             else:
                 time.sleep(2)
                 if args.source:
-                    # Click in empty space below the only line, then type one X.
-                    point = (w // 2) | ((h // 2) << 16)
+                    # Focus the first line near the top of the source pane.
+                    dpi = ct.windll.user32.GetDpiForWindow(wt.HWND(hwnd))
+                    point = (w // 2) | (round(136 * dpi / 96) << 16)
+                    note("click", dpi=dpi, x=w // 2, y=point >> 16)
                     post(0x200, 0, point)
                     post(0x201, 1, point)
+                    time.sleep(.1)
                     post(0x202, 0, point)
                     time.sleep(.3)
                     scan = ct.windll.user32.MapVirtualKeyW(ord("X"), 0) << 16
                     post(0x100, ord("X"), scan | 1)
+                    time.sleep(.2)
                     post(0x101, ord("X"), scan | 0xc0000001)
                     expected = original + b"x"
                 else:
@@ -141,7 +146,10 @@ def main():
             note("exit", code=hex(proc.returncode & 0xffffffff), build=version,
                  events=[r["event"] for r in events])
         assert version and version.endswith("+dev." + args.commit[:7])
-        assert "shutdown" in [r["event"] for r in events]
+        names = [r["event"] for r in events]
+        assert "open_batch" in names and "shutdown" in names
+        if args.source or args.tooling:
+            assert "save_ok" in names
         assert reserve == args.reserve, reserve
 
     if args.tooling:
