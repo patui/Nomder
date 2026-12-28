@@ -2,6 +2,7 @@
 //! decode worker pools; Nomder keeps a bounded in-memory LRU of decoded remote images.
 mod attachment;
 mod disk;
+pub(crate) mod localize;
 mod service;
 #[cfg(test)]
 mod swr_ui;
@@ -72,6 +73,7 @@ impl Drop for Entry {
 pub(crate) struct RemoteImages {
     pub(crate) menu: bool,
     service: Option<Arc<Service>>,
+    pub(crate) localizing: Option<localize::Job>,
     doc_id: Option<u64>,
     live: Option<(u64, u64, Option<usize>)>,
     parked: HashMap<((u64, u64, Option<usize>), Url), (std::time::Instant, Entry)>,
@@ -119,11 +121,7 @@ impl RemoteImages {
     }
 
     fn trim_lazy(&mut self, max_entries: usize, dec_budget: usize) {
-        let mut total = self
-            .handles
-            .values()
-            .map(|e| e.image.decoded_bytes())
-            .sum::<usize>();
+        let mut total: usize = self.handles.values().map(|e| e.image.decoded_bytes()).sum();
         if self.handles.len() <= max_entries && total <= dec_budget {
             return;
         }

@@ -1,8 +1,8 @@
 //! Save pasted clipboard images and dropped image files into a local `assets/`
 //! folder beside the active document and insert relative Markdown image links.
-//!
 //! Files are only ever created (never overwritten) inside `<doc_dir>/assets/`.
 //! Nothing here uploads or compresses images (see #1).
+mod localize;
 use super::State;
 use nomder_core::files::{MAX_BYTES, linked_image_in};
 use rune::Tx;

@@ -26,12 +26,12 @@ WIDTH, HEIGHT, FPS = 850, 580, 60
 
 class Inspector:
     def __init__(self, binary, folder, docs, *, watching=True, autosave=False, state=None,
-                 size=(WIDTH, HEIGHT), duration=120, scale=None, theme=None):
+                 size=(WIDTH, HEIGHT), duration=120, scale=None, theme=None, remote_images=False):
         self.folder = folder
         self.size = size
         folder.mkdir()
         env = dict(os.environ, NOMDER_STATE_DIR=str(state or folder / "state"),
-                   NOMDER_REMOTE_IMAGES="0", NOMDER_FILE_WATCH=str(int(watching)),
+                   NOMDER_REMOTE_IMAGES=str(int(remote_images)), NOMDER_FILE_WATCH=str(int(watching)),
                    NOMDER_AUTO_SAVE=str(int(autosave)))
         self.log = (folder / "stderr.log").open("w+b")
         self.window = os.environ.get("NOMDER_TEST_WINDOW") == "1"
