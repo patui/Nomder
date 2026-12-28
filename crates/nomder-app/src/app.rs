@@ -16,6 +16,7 @@ use std::{
 };
 
 fn setup(s: &mut State, wake: rune::Waker) {
+    crate::keymap::validate();
     crate::cjk_font::preload();
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
@@ -237,38 +238,61 @@ fn init() -> State {
     }
     s
 }
+/// Whether a key event is a command chord, for content-free shortcut diagnostics.
+fn shortcut_like(ev: &rune::KeyEvent) -> bool {
+    ev.is_command_chord() || matches!(ev.key, rune::Key::Command(_))
+}
+
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     // An in-flight filesystem move must finish before the editor or another
     // application shortcut can act on the same path.
     if s.folders.trash_running { return true; }
     // Unified modal layer owns the keyboard, not the document or application shortcuts.
-    if let Some(handled) = s.handle_modal_key(ev, tx) { return handled; }
+    if let Some(handled) = s.handle_modal_key(ev, tx) {
+        if ev.is_command_chord() || matches!(ev.key, rune::Key::Command(_)) {
+            crate::keymap::log_isolated(crate::keymap::Phase::Modal, "modal_owns_keyboard");
+        }
+        return handled;
+    }
     if ev.key == rune::Key::Escape && s.menu.close("escape") {
         tx.focus("more", true);
         return true;
     }
     if ev.key==rune::Key::Escape && (s.folders.menu_open || s.folders.context.is_some()) { s.folders.menu_open=false; s.folders.context=None; return true; }
-    if let Some(used)=s.history_key(ev,tx) { return used; }
+    if let Some(used) = s.history_key(ev, tx) {
+        if shortcut_like(ev) {
+            crate::keymap::log_isolated(crate::keymap::Phase::Surface, if used { "history_owns_shortcut" } else { "history_passes_widget_key" });
+        }
+        return used;
+    }
     if ev.key == rune::Key::Escape && s.cancel_conflict_reload(tx) {
         return true;
     }
     if let Some(handled) = crate::ui::settings::keyboard(s, ev, tx) {
+        if shortcut_like(ev) {
+            crate::keymap::log_isolated(crate::keymap::Phase::Surface, if handled { "settings_owns_shortcut" } else { "settings_passes_widget_key" });
+        }
         return handled;
     }
     if crate::ui::typography::keyboard(s, ev, tx) {
+        crate::keymap::log_dispatch_phase(crate::keymap::Phase::BeforeApplication, "view.zoom", "success");
         return true;
     }
-    if ev.key == rune::Key::Left
-        && ev.mods.alt
-        && !ev.mods.cmd
-        && !ev.mods.shift
-        && s.can_go_back_link()
-    {
+    use crate::keymap::{self, Bind};
+    let done = |bind: Bind, outcome: &'static str, handled: bool| {
+        keymap::log_dispatch(bind, keymap::Phase::Application, outcome);
+        handled
+    };
+    if keymap::matches(Bind::LinkBack, ev, Some(&*tx)) && !s.can_go_back_link() {
+        // No link history: the key is not consumed and keeps falling through.
+        keymap::log_dispatch(Bind::LinkBack, keymap::Phase::Application, "refused_no_link_history");
+    }
+    if keymap::matches(Bind::LinkBack, ev, Some(&*tx)) && s.can_go_back_link() {
         s.back_link(tx);
-        true
-    } else if ev.key == rune::Key::Tab && ev.mods.ctrl {
+        done(Bind::LinkBack, "success", true)
+    } else if keymap::matches(Bind::TabCycle, ev, Some(&*tx)) {
         s.cycle_tab(ev.mods.shift, tx);
-        true
+        done(Bind::TabCycle, "success", true)
     } else if ev.key == rune::Key::Escape && crate::ui::outline::escape(s, tx) {
         true
     } else if ev.key == rune::Key::Escape
@@ -284,44 +308,44 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.search_index = None;
         }
         true
-    } else if ev.is_command('q') {
+    } else if keymap::matches(Bind::Exit, ev, Some(&*tx)) {
         s.request_exit(tx);
-        true
-    } else if crate::ui::outline::FOCUS.matches_tx(ev, tx) {
+        done(Bind::Exit, "success", true)
+    } else if keymap::matches(Bind::OutlineFocus, ev, Some(&*tx)) {
         crate::ui::outline::focus(s, tx);
-        true
-    } else if crate::ui::outline::OPEN.matches_tx(ev, tx) {
+        done(Bind::OutlineFocus, "success", true)
+    } else if keymap::matches(Bind::Open, ev, Some(&*tx)) {
         open_dialog(s, tx);
-        true
-    } else if ev.is_command('e') {
+        done(Bind::Open, "success", true)
+    } else if keymap::matches(Bind::Recent, ev, Some(&*tx)) {
         if s.menu.is_recent() {
             s.menu.close("toggle");
             tx.focus("more", true);
         } else {
             s.show_recent(tx);
         }
-        true
-    } else if ev.is_command('f') {
+        done(Bind::Recent, "success", true)
+    } else if keymap::matches(Bind::Find, ev, Some(&*tx)) {
         reveal_find(s, tx);
-        true
-    } else if ev.is_command('h') {
+        done(Bind::Find, "success", true)
+    } else if keymap::matches(Bind::Replace, ev, Some(&*tx)) {
         s.reveal_replace(tx);
-        true
-    } else if ev.is_command('w') {
+        done(Bind::Replace, "success", true)
+    } else if keymap::matches(Bind::CloseTab, ev, Some(&*tx)) {
         if let Some(i) = s.active_index() {
             s.request_close(i);
         }
-        true
-    } else if ev.is_command('s') {
+        done(Bind::CloseTab, "success", true)
+    } else if keymap::matches(Bind::Save, ev, Some(&*tx)) {
         s.save(tx, ev.mods.shift);
-        true
-    } else if ev.is_command('n') {
+        done(if ev.mods.shift { Bind::SaveAs } else { Bind::Save }, "success", true)
+    } else if keymap::matches(Bind::NewTab, ev, Some(&*tx)) {
         s.new_tab(tx);
-        true
-    } else if ev.is_command('r') {
+        done(Bind::NewTab, "success", true)
+    } else if keymap::matches(Bind::Reload, ev, Some(&*tx)) {
         s.refresh(true);
-        true
-    } else if ev.is_command('z')
+        done(Bind::Reload, "success", true)
+    } else if keymap::matches(Bind::Undo, ev, Some(&*tx))
         && s.active_doc().is_some_and(|d| d.editable() && d.mode == crate::workspace::Mode::Preview)
     {
         if let Some(d) = s.active_doc_mut() {
@@ -337,11 +361,15 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.search_index = None;
             s.note_edit(id, tx);
         }
-        true
-    } else if ev.key == rune::Key::Function(3) {
+        done(if ev.mods.shift { Bind::Redo } else { Bind::Undo }, "success", true)
+    } else if keymap::matches(Bind::FindNext, ev, Some(&*tx)) {
         find_step(s, tx, !ev.mods.shift);
-        true
+        done(if ev.mods.shift { Bind::FindPrevious } else { Bind::FindNext }, "success", true)
     } else {
+        if keymap::matches(Bind::Undo, ev, Some(&*tx)) {
+            // Undo/Redo outside an editable Preview stays with the focused editor.
+            done(if ev.mods.shift { Bind::Redo } else { Bind::Undo }, "refused_not_preview", false);
+        }
         false
     }
 }

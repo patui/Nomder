@@ -88,8 +88,11 @@ pub(crate) const TEMPLATES: [Spec; 4] = [
 ];
 pub(crate) const SLASH: &[Spec] = &[RULE, LINK, IMAGE, H1, H2];
 
+/// Editor formatting shortcut for the focused editor's edit-command character,
+/// resolved through the authoritative keymap table (#198).
 pub(crate) fn shortcut(ch: char) -> Option<Spec> {
-    ACTIONS.into_iter().find(|spec| spec.shortcut == Some(ch))
+    let key = crate::keymap::editor_shortcut_key(ch)?;
+    ACTIONS.into_iter().find(|spec| spec.key == key)
 }
 
 enum Invocation { Direct(u64), Menu(Target), Slash(Target, Slot) }

@@ -3,11 +3,9 @@
 use super::theme::Palette;
 use crate::workspace::{Document, Mode, State, continuous_viewport::scroll_key};
 use nomder_core::{outline::Heading, semantic_windows::{HeadingRef, Outline}};
-use rune::{Chord, ChordKey, ChordMod, Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input, tok};
+use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input, tok};
 use std::borrow::Cow;
 
-pub(crate) const OPEN: Chord = Chord::new(ChordKey::Char('o')).with(ChordMod::Primary);
-pub(crate) const FOCUS: Chord = OPEN.with(ChordMod::Shift);
 
 #[derive(Debug, Clone, Copy)]
 enum Origin {
@@ -23,12 +21,8 @@ pub(crate) struct Navigation {
     origin: Option<(u64, Origin)>,
 }
 
-pub(super) fn shortcut_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘⇧O"
-    } else {
-        "Ctrl+Shift+O"
-    }
+pub(super) fn shortcut_label() -> String {
+    crate::keymap::outline_label(crate::keymap::Bind::OutlineFocus)
 }
 
 pub(super) fn available(s: &State) -> bool {

@@ -12,6 +12,7 @@ mod remote_images;
 mod ui;
 mod workspace;
 mod state_slots;
+mod keymap;
 
 fn main() {
     app::run();

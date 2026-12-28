@@ -106,11 +106,6 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             })
     };
     let d = s.active_doc();
-    let modifier = if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl+"
-    };
     let trigger = icon_button(
         "more",
         "More actions",
@@ -130,27 +125,27 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .placement(Placement::BottomEnd)
         .gutter(5.)
         .min_width(225.)
-        .item(action("open", "Open…", open_dialog).shortcut(format!("{modifier}O")))
-        .item(action("settings", "Settings…", super::settings::open).shortcut(format!("{modifier},")))
+        .item(action("open", "Open…", open_dialog).shortcut(crate::keymap::menu_label(crate::keymap::Bind::Open)))
+        .item(action("settings", "Settings…", super::settings::open).shortcut(crate::keymap::menu_label(crate::keymap::Bind::Settings)))
         .item(action("files-workspace", if s.workspace_visible() && !s.history.workbench.open() {"Hide Files"} else {"Show Files"},
              super::window::toggle_workspace))
         .item(
             action("show-recent", "Recent Files", State::show_recent)
-                .shortcut(format!("{modifier}E")),
+                .shortcut(crate::keymap::menu_label(crate::keymap::Bind::Recent)),
         )
         .item(action("localize-images", "Localize Images", State::localize_images)
             .disabled(d.is_none_or(|doc| !doc.editable() || doc.path.is_none())
                 || s.remote_images.borrow().localizing.is_some()))
-        .item(action("new", "New Tab", State::new_tab).shortcut(format!("{modifier}N")))
+        .item(action("new", "New Tab", State::new_tab).shortcut(crate::keymap::menu_label(crate::keymap::Bind::NewTab)))
         .item(
             action("save", "Save", |s, tx| s.save(tx, false))
                 .disabled(d.is_none_or(|d| !d.dirty()))
-                .shortcut(format!("{modifier}S")),
+                .shortcut(crate::keymap::menu_label(crate::keymap::Bind::Save)),
         )
         .item(
             action("save-as", "Save As…", |s, tx| s.save(tx, true))
                 .disabled(d.is_none_or(|d| d.large.is_some()))
-                .shortcut(format!("{modifier}Shift+S")),
+                .shortcut(crate::keymap::menu_label(crate::keymap::Bind::SaveAs)),
         );
     let menu = if s.has_unavailable_tabs() {
         menu.item(action(
@@ -170,13 +165,13 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         .item(
             action("show-find", "Find…", reveal_find)
                 .disabled(d.is_none())
-                .shortcut(format!("{modifier}F")),
+                .shortcut(crate::keymap::menu_label(crate::keymap::Bind::Find)),
         )
         .item(
             action("reload", "Reload from Disk", |s, _| {
                 s.refresh(true);
             })
-            .shortcut(format!("{modifier}R"))
+            .shortcut(crate::keymap::menu_label(crate::keymap::Bind::Reload))
             .disabled(d.is_none_or(|d| d.path.is_none() || d.dirty())),
         )
         .item(action("exit", "Exit", State::request_exit))

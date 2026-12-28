@@ -178,8 +178,8 @@ impl State {
     pub(crate) fn history_key(&mut self,ev:&KeyEvent,tx:&mut Tx)->Option<bool>{
         if !self.history.workbench.open()||self.pending_close.is_some()||self.settings.is_open(){return None}
         if ev.key==Key::Escape && self.history.workbench.model.restore!=RestoreStage::Idle{self.cancel_history_restore();return Some(true)}
-        if ev.key==Key::Escape||ev.is_command('w'){self.leave_history(tx);return Some(true)}
-        if ev.is_command('q'){self.request_exit(tx);return Some(true)}
+        if ev.key==Key::Escape||crate::keymap::matches(crate::keymap::Bind::CloseTab,ev,None){self.leave_history(tx);return Some(true)}
+        if crate::keymap::matches(crate::keymap::Bind::Exit,ev,None){self.request_exit(tx);return Some(true)}
         // Let Rune dispatch ordinary widget keys (including copy). Never send document
         // save/undo/redo/open shortcuts to an invisible editor behind the history page.
         Some(['s','z','y','n','o','r','e',','].iter().any(|c|ev.is_command(*c))||
