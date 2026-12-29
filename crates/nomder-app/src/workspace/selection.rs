@@ -55,6 +55,8 @@ impl State {
     /// Clear transient navigation state only when the tab still exists.
     pub(crate) fn activate_tab(&mut self, id: u64) -> bool {
         let Some(index) = self.docs.iter().position(|d| d.id == id) else { return false };
+        self.startup_note_first_input("tab_switch");
+        self.startup_promote_tab(id);
         self.select_existing(Some(id));
         self.active_index_hint.set(index);
         self.search_index = None;

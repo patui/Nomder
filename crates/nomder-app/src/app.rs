@@ -17,20 +17,20 @@ use std::{
 
 fn setup(s: &mut State, wake: rune::Waker) {
     crate::keymap::validate();
-    crate::cjk_font::preload();
+    crate::cjk_font::preload_async(wake.clone());
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
     s.folders.set_waker(wake.clone());
     if s.continuous_preview {
         s.continuous_wake = Some(wake.clone());
     }
-    #[cfg(not(test))]
-    s.start_file_watch(wake.clone());
+    s.startup_on_setup(wake.clone());
     s.images = Some(std::rc::Rc::new(rune::ImageCache::new(wake)));
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
-    let mut changed = crate::ui::narrow::flush_noted_width(s);
+    let mut changed = s.poll_startup(tx);
+    changed |= crate::ui::narrow::flush_noted_width(s);
     changed |= crate::cjk_font::register(tx);
     let math_changed=s.math.changed();
     changed |= math_changed;
@@ -180,7 +180,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // Root addition becomes durable in the same poll that publishes its UI,
     // not on the next one-second periodic maintenance tick.
     if folder_changed { changed |= s.persist_folder_workspace(); }
-    if s.workspace_visible() && !s.settings.is_open() && !s.history.workbench.open() {
+    if s.startup_allows_deferred_work()
+        && s.workspace_visible()
+        && !s.settings.is_open()
+        && !s.history.workbench.open()
+    {
         changed |= s.folders.resume_restore(tx);
     }
     let (created, path) = s.folders.poll_create(tx);
@@ -207,6 +211,7 @@ fn init() -> State {
         remote_images_enabled: !std::env::var("NOMDER_REMOTE_IMAGES").is_ok_and(|v| v == "0"),
         ..State::default()
     };
+    s.startup_begin_launch(crate::startup::gpu_policy::GpuPolicy::current());
     if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
     s.show_workspace=s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
     s.folders.initialize_default_folder(crate::workspace::default_folder::documents_dir(), s.show_workspace);
@@ -228,6 +233,7 @@ fn init() -> State {
     if !paths.is_empty() {
         s.open(&paths);
     }
+    s.startup_mark_active_doc_ready();
     s
 }
 /// Whether a key event is a command chord, for content-free shortcut diagnostics.
@@ -236,6 +242,7 @@ fn shortcut_like(ev: &rune::KeyEvent) -> bool {
 }
 
 fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    s.startup_note_first_input("keyboard");
     // An in-flight filesystem move must finish before the editor or another
     // application shortcut can act on the same path.
     if s.folders.trash_running { return true; }
@@ -452,16 +459,13 @@ pub(crate) fn build() -> App<State> {
 /// normal GPU swap chain outside a drag, and gates its synchronous drag path on the
 /// actual adapter, window and swap-chain capabilities.
 fn desktop_presentation(app: App<State>) -> App<State> {
-    #[cfg(target_os = "windows")]
-    let app = app
-        .cpu_first(WINDOWS_CPU_FIRST)
-        .resize_sync(rune::ResizeSync::On);
-    app
+    let policy = crate::startup::gpu_policy::GpuPolicy::current();
+    crate::startup::gpu_policy::desktop_presentation(app, &policy)
 }
 
 /// Windows first-frame strategy on every architecture: pure GPU, no CPU first frame.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
-const WINDOWS_CPU_FIRST: rune::CpuFirst = rune::CpuFirst::Off;
+const WINDOWS_CPU_FIRST: rune::CpuFirst = crate::startup::gpu_policy::WINDOWS_CPU_FIRST;
 
 #[cfg(test)]
 mod desktop_presentation_tests {
@@ -474,6 +478,7 @@ mod desktop_presentation_tests {
 }
 
 fn finish_window(s: &mut State, tx: &mut Tx) {
+    s.startup_on_shutdown();
     if !s.capture_continuous_position(true, tx) {
         s.persist_session();
     }
