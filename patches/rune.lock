@@ -36,3 +36,4 @@ rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/image.rs	b4
 rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/render/blocks/stack.rs	71a4c155c2eb75876852b9dcc30954baa932e558	e233378d23005e3a3beb5e5b1ed14c6c08a3f2a1
 rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs	cae7045bfc2b62dcf0a12b86adc9914d0ef7c1eb	f99d672a90881c1bc0e6c2afac9474d0e272a213
 rune-handover-staged-reveal.patch	crates/rune-host/src/platform/win32/dcomp_handover.rs	2c6853268fe6d643c66a5f055f3fdb714e32536e	21f8e4a33259e93e344e63bea31c277f2acca49d
+rune-el-child-buffer-reuse.patch	crates/rune-el/src/el/pool.rs	2af42d5344921b07ec84038b5069123c60b41496	742973f7d311b6b8f41670de72d113fa8a743421
