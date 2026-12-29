@@ -468,7 +468,7 @@ fn row_without_headings(key: String, label: &'static str, color: Color) -> El {
 }
 
 fn heading(doc: &Document, source: Rows<'_>, index: usize, resolved: nomder_core::theme::ResolvedTheme) -> El {
-    let theme = super::theme::build_tok_theme(resolved.tokens, resolved.dark);
+    let theme = super::theme::control_tok(resolved);
     let (title, level, seek) = match source {
         Rows::Page(headings) => (&*headings[index].title, headings[index].level, None),
         Rows::Whole { epoch, headings: Some(headings) } => {
@@ -1021,7 +1021,7 @@ fn panel_scrolled(s: &mut State, id: u64, pos: rune::ScrollPos, tx: &mut Tx) {
 }
 
 fn filter_input(doc: &Document, resolved: nomder_core::theme::ResolvedTheme) -> El {
-    let theme = super::theme::build_tok_theme(resolved.tokens, resolved.dark);
+    let theme = super::theme::control_tok(resolved);
     let id = doc.id;
     text_input(&doc.reading_position.outline_ui.filter, tok::type_::LABEL)
         .key(filter_key(id))

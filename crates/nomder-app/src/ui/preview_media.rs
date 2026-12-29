@@ -254,9 +254,24 @@ pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<
     }
 }
 
-fn prominent_close_button(k: &Kit) -> El {
+fn prominent_close_button(s: &State, k: &Kit) -> El {
+    let neutral = k.forced.is_none() && super::theme::is_neutral_standard(s.theme.resolved());
     let (bg, hover, press, fg) = if k.forced.is_some() {
-        (k.c.bg_accent, k.c.bg_accent, k.c.bg_accent, k.c.text_base)
+        (k.c.surface_raised, k.c.surface_raised, k.c.surface_raised, k.c.text_base)
+    } else if neutral && k.dark {
+        (
+            Color::srgb_u8(244, 244, 245),
+            Color::srgb_u8(228, 228, 231),
+            Color::srgb_u8(212, 212, 216),
+            Color::srgb_u8(24, 24, 27),
+        )
+    } else if neutral {
+        (
+            Color::srgb_u8(24, 24, 27),
+            Color::srgb_u8(39, 39, 42),
+            Color::srgb_u8(9, 9, 11),
+            Color::srgb_u8(255, 255, 255),
+        )
     } else {
         (
             k.c.bg_inverse,
@@ -319,9 +334,16 @@ fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2], overlays:
     let card_h = (window[1] - 48.).clamp(220., 860.).min((window[1] - 16.).max(180.));
     let pane = [(card_w - 40.).max(200.), (card_h - 92.).max(140.)];
     let content = s.diagram_size;
-    let card_bg = k.c.surface_raised;
-    let card_border = k.c.border_base;
-    let canvas_bg = k.c.bg_base;
+    let (card_bg, card_border, canvas_bg) =
+        if k.forced.is_none() && super::theme::is_neutral_standard(s.theme.resolved()) {
+            if s.is_dark() {
+                (Color::srgb_u8(28, 28, 32), Color::srgb_u8(63, 63, 70), Color::srgb_u8(20, 20, 23))
+            } else {
+                (Color::srgb_u8(255, 255, 255), Color::srgb_u8(212, 212, 216), Color::srgb_u8(248, 249, 250))
+            }
+        } else {
+            (k.c.surface_raised, k.c.border_base, k.c.bg_base)
+        };
     let copy_btn = Button::new("Copy source")
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
@@ -343,7 +365,7 @@ fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2], overlays:
         .child(text("Esc to close").font(k.ty.small).color(k.c.text_muted))
         .child(el().grow(1.))
         .child(copy_btn)
-        .child(prominent_close_button(k));
+        .child(prominent_close_button(s, k));
 
     let viewport = col()
         .key("diagram-preview-viewport")

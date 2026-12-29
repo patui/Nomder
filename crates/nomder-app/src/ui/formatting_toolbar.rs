@@ -218,7 +218,8 @@ fn control_with_icon(k: &Kit, key: impl Into<String>, caption: &str, label: &str
             None => text(caption).font(k.ty.small).color(ink),
         });
     if enabled {
-        button = k.focus_ring(button.cursor(Cursor::Pointer).hover(k.c.hover).press(k.c.pressed)
+        let t = super::theme::kit_control_tok(k);
+        button = k.focus_ring(button.cursor(Cursor::Pointer).hover(t.hover).press(t.press)
             .press_on_return().on_press(press), 1., -1.);
     }
     button

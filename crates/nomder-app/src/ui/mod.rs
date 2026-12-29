@@ -80,7 +80,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let motion = motion::MotionPolicy::for_reduced(reduced_motion);
     let wt = theme::WindowTheme::for_window(s, cx);
     let dark = wt.resolved.dark;
-    overlay::configure_help_look(cx, dark, reduced_motion);
+    overlay::configure_help_look(cx, &wt, reduced_motion);
     let k = wt.kit;
     overlay::configure_focus(cx, &k);
     let t = wt.tok;

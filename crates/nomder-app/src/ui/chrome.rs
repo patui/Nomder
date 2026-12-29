@@ -2,7 +2,7 @@ use super::{
     panels::reveal_find,
     path_label::display_path,
     recent, tab_drag, tab_picker, tab_window,
-    theme::{Palette, build_tok_theme, color, is_neutral_standard, rgb},
+    theme::{Palette, control_tok, color, is_neutral_standard, rgb},
 };
 use crate::workspace::{Mode, State, commands::open_dialog};
 use nomder_core::theme::ResolvedTheme;
@@ -66,7 +66,7 @@ fn icon_button(
     resolved: ResolvedTheme,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let t = build_tok_theme(resolved.tokens, resolved.dark);
+    let t = control_tok(resolved);
     let tab_control = key.starts_with("close-") || key.starts_with("pin-");
     row()
         .key(key)

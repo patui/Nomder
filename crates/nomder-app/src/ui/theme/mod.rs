@@ -26,6 +26,36 @@ pub(super) fn is_neutral_standard(resolved: ResolvedTheme) -> bool {
     resolved.id == ThemeId::Neutral && !resolved.high_contrast
 }
 
+/// Marks kits whose generic controls follow an adapted (non-default) theme.
+#[derive(Clone, Copy)]
+struct AdaptedControlTheme(ResolvedTheme);
+
+/// Controls that previously used Rune's light/dark tokens retain those exact
+/// pixels under default Neutral and follow semantic tokens in every other theme.
+pub(super) fn control_tok(resolved: ResolvedTheme) -> tok::Theme {
+    if is_neutral_standard(resolved) {
+        tok::theme(resolved.dark)
+    } else {
+        build_tok_theme(resolved.tokens, resolved.dark)
+    }
+}
+
+pub(super) fn kit_control_tok(k: &Kit) -> tok::Theme {
+    if k.forced.is_some() {
+        return tok::Theme {
+            bg: k.c.bg_base,
+            card: k.c.surface_raised,
+            text: k.c.text_base,
+            hover: k.c.layer_02,
+            press: k.c.layer_03,
+            ..tok::theme(k.dark)
+        };
+    }
+    k.ext_override::<AdaptedControlTheme>()
+        .map(|t| control_tok(t.0))
+        .unwrap_or_else(|| tok::theme(k.dark))
+}
+
 pub(super) fn outline_active_colors(resolved: ResolvedTheme) -> (Color, Color) {
     if is_neutral_standard(resolved) {
         if resolved.dark {
@@ -121,6 +151,9 @@ impl WindowTheme {
     ) -> Self {
         FRAME_THEME.with(|cell| cell.set(Some(resolved)));
         let mut kit = build_kit(resolved.tokens, resolved.dark, resolved.high_contrast, forced);
+        if !is_neutral_standard(resolved) {
+            kit.set_ext(AdaptedControlTheme(resolved));
+        }
         crate::ui::motion::MotionPolicy::for_reduced(reduced_motion).apply_to_kit(&mut kit);
         let tok = build_tok_theme(resolved.tokens, resolved.dark);
         let mut palette = Palette::from_resolved(resolved);
@@ -321,7 +354,7 @@ pub(super) fn current_tok(dark: bool) -> tok::Theme {
     FRAME_THEME
         .with(Cell::get)
         .filter(|r| r.dark == dark)
-        .map(|r| build_tok_theme(r.tokens, r.dark))
+        .map(control_tok)
         .unwrap_or_else(|| tok::theme(dark))
 }
 

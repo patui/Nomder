@@ -328,3 +328,152 @@ fn non_neutral_theme_propagates_to_split_github_preview_frontmatter_chrome_and_o
         .expect("neutral active outline heading row");
     assert_eq!(toc_neutral.fill, Color::srgb_u8(230, 236, 248));
 }
+
+#[test]
+fn every_theme_variant_renders_consistent_preview_controls_and_diagrams() {
+    use crate::ui::theme::{color, control_tok, kit_control_tok, outline_active_colors};
+    use nomder_core::theme::contrast_ratio;
+    use rune::{HelpLook, tok};
+
+    let fixture = Fixture::new();
+    let path = fixture.0.join("theme-matrix.md");
+    std::fs::write(
+        &path,
+        "---\ntitle: Matrix\n---\n# Heading One\n\n> quote\n\n| A | B |\n|---|---|\n| 1 | 2 |\n",
+    ).unwrap();
+    let yaml = fixture.0.join("theme-matrix-yaml.md");
+    std::fs::write(&yaml, "---\nitems: [one, two]\n---\n# YAML Heading\n").unwrap();
+    let mut rt = runtime(&[path]);
+    rt.state.theme = ThemeState::load(fixture.0.join("theme-matrix"));
+
+    let mut variants = 0;
+    for theme in ThemeId::ALL {
+        for appearance in [AppearancePreference::Light, AppearancePreference::Dark] {
+            for contrast in [ContrastPreference::Standard, ContrastPreference::High] {
+                variants += 1;
+                let dark = appearance == AppearancePreference::Dark;
+                let neutral = theme == ThemeId::Neutral && contrast == ContrastPreference::Standard;
+                rt.update(|s, tx| {
+                    s.apply_theme(ThemePreference { theme, appearance, contrast });
+                    s.preview_style.choose(Style::GitHub).unwrap();
+                    s.request_mode(Mode::Preview, tx);
+                    s.outline = true;
+                    s.viewing_diagram = None;
+                });
+                settle(&mut rt);
+                let resolved = rt.state.theme.resolved();
+                let t = resolved.tokens;
+                let label = format!("{theme:?} {appearance:?} {contrast:?}");
+                let find = |elements: Vec<rune::ElementInfo>, name: &str| {
+                    elements.into_iter().find(|e| e.key.as_deref() == Some(name))
+                        .unwrap_or_else(|| panic!("{label}: missing {name}"))
+                };
+                let id = rt.state.active_doc().unwrap().id;
+                let wt = WindowTheme::from_resolved(resolved, None);
+
+                let expected_bg = if !neutral {
+                    color(t.canvas)
+                } else if dark {
+                    Color::srgb_u8(13, 17, 23)
+                } else {
+                    Color::srgb_u8(255, 255, 255)
+                };
+                assert_eq!(find(rt.elements(), &format!("scroll-{id}")).fill, expected_bg, "{label} preview");
+                let expected_fm = if !neutral {
+                    color(t.table_header_bg)
+                } else if dark {
+                    Color::srgb_u8(21, 27, 35)
+                } else {
+                    Color::srgb_u8(246, 248, 250)
+                };
+                let fm = rt.elements().into_iter()
+                    .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("frontmatter-") && !k.starts_with("frontmatter-toggle-")))
+                    .unwrap_or_else(|| panic!("{label}: missing frontmatter"));
+                assert_eq!(fm.fill, expected_fm, "{label} frontmatter");
+
+                let (fg, bg) = outline_active_colors(resolved);
+                assert_eq!(find(rt.elements(), &format!("toc-{id}-0")).fill, bg, "{label} outline");
+                let control = control_tok(resolved);
+                assert_eq!(kit_control_tok(&wt.kit).hover, control.hover, "{label} toolbar hover");
+                assert_eq!(kit_control_tok(&wt.kit).press, control.press, "{label} toolbar press");
+                let tooltip = crate::ui::overlay::tooltip::help_look(&wt);
+                if neutral {
+                    let legacy = tok::theme(dark);
+                    assert_eq!(control.hover, legacy.hover, "{label}");
+                    assert_eq!(control.press, legacy.press, "{label}");
+                    assert_eq!(control.text, legacy.text, "{label}");
+                    assert_eq!(control.bg, legacy.bg, "{label}");
+                    assert_eq!(control.card, legacy.card, "{label}");
+                    assert_eq!(tooltip, HelpLook::system(dark), "{label} tooltip");
+                } else {
+                    assert_eq!(control.hover, color(t.surface_hover), "{label}");
+                    assert_eq!(control.text, color(t.text_primary), "{label}");
+                    assert_eq!(fg, color(t.selected_fg), "{label}");
+                    assert_eq!(find(rt.elements(), &format!("tab-indicator-{id}")).fill, color(t.accent), "{label} tab");
+                    assert_eq!(tooltip.fill, wt.kit.c.surface_raised, "{label} tooltip");
+                    assert_eq!(tooltip.ink, wt.kit.c.text_base, "{label} tooltip ink");
+                    for (name, back) in [
+                        ("canvas", t.canvas),
+                        ("header", t.table_header_bg),
+                        ("inline", t.inline_code_bg),
+                    ] {
+                        assert!(contrast_ratio(t.text_primary, back) >= 4.5, "{label} text on {name}");
+                    }
+                    assert!(contrast_ratio(t.link, t.canvas) >= 4.5, "{label} link");
+                    assert!(contrast_ratio(t.selected_fg, t.selected_bg) >= 4.5, "{label} selection");
+                    assert!(contrast_ratio(t.text_inverse, t.text_primary) >= 4.5, "{label} diagram close");
+                }
+
+                rt.update(|s, _| s.viewing_diagram = Some("graph TD; A-->B".into()));
+                settle(&mut rt);
+                let (card, canvas) = if !neutral {
+                    (color(t.surface_overlay), color(t.canvas))
+                } else if dark {
+                    (Color::srgb_u8(28, 28, 32), Color::srgb_u8(20, 20, 23))
+                } else {
+                    (Color::srgb_u8(255, 255, 255), Color::srgb_u8(248, 249, 250))
+                };
+                assert_eq!(find(rt.elements(), "diagram-preview").fill, card, "{label} diagram card");
+                assert_eq!(find(rt.elements(), "diagram-preview-viewport").fill, canvas, "{label} diagram canvas");
+                let close = if !neutral {
+                    color(t.text_primary)
+                } else if dark {
+                    Color::srgb_u8(244, 244, 245)
+                } else {
+                    Color::srgb_u8(24, 24, 27)
+                };
+                assert_eq!(find(rt.elements(), "diagram-close").fill, close, "{label} diagram close");
+
+                rt.update(|s, _| {
+                    s.viewing_diagram = None;
+                    s.preview_style.choose(Style::Nomder).unwrap();
+                });
+                settle(&mut rt);
+                assert_eq!(find(rt.elements(), &format!("scroll-{id}")).fill, color(t.canvas), "{label} Nomder preview");
+                let fm = rt.elements().into_iter()
+                    .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("frontmatter-") && !k.starts_with("frontmatter-toggle-")))
+                    .unwrap_or_else(|| panic!("{label}: missing Nomder frontmatter"));
+                assert_eq!(fm.fill, color(t.surface_secondary), "{label} Nomder frontmatter");
+            }
+        }
+    }
+    assert_eq!(variants, 16);
+
+    // YAML fallback cards follow the same GitHub preview palette when the theme changes.
+    let mut yaml_rt = runtime(&[yaml]);
+    yaml_rt.state.theme = ThemeState::load(fixture.0.join("theme-matrix-yaml"));
+    yaml_rt.update(|s, tx| {
+        s.preview_style.choose(Style::GitHub).unwrap();
+        s.request_mode(Mode::Preview, tx);
+        s.apply_theme(ThemePreference {
+            theme: ThemeId::Tide,
+            appearance: AppearancePreference::Dark,
+            contrast: ContrastPreference::High,
+        });
+    });
+    settle(&mut yaml_rt);
+    let fallback = yaml_rt.elements().into_iter()
+        .find(|e| e.key.as_deref() == Some("frontmatter-yaml-fallback"));
+    assert!(fallback.is_some(), "YAML fallback card");
+    assert_eq!(fallback.unwrap().fill, color(yaml_rt.state.theme.resolved().tokens.table_header_bg));
+}

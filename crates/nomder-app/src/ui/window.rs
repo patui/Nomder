@@ -87,7 +87,7 @@ fn control(
     dark: bool,
     perform: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let t = super::theme::build_tok_theme(p.tokens(), dark);
+    let t = super::theme::control_tok(p.resolved);
     let neutral_std = super::theme::is_neutral_standard(p.resolved);
     let glyph_color = if dark {
         if neutral_std {

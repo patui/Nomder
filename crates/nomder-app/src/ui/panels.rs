@@ -84,13 +84,13 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
                 .on_input_change(|s: &mut State, _| reset_find_results(s)),
         )
         .child(
-            toggle_button("find-match-case", "Aa", "Match Case", s.find_match_case, s.is_dark(), t, |s, _| {
+            toggle_button("find-match-case", "Aa", "Match Case", s.find_match_case, s.is_dark(), super::theme::control_tok(s.theme.resolved()), |s, _| {
                 s.find_match_case = !s.find_match_case;
                 reset_find_results(s);
             }),
         )
         .child(
-            toggle_button("find-whole-word", "ab", "Whole Word", s.find_whole_word, s.is_dark(), t, |s, _| {
+            toggle_button("find-whole-word", "ab", "Whole Word", s.find_whole_word, s.is_dark(), super::theme::control_tok(s.theme.resolved()), |s, _| {
                 s.find_whole_word = !s.find_whole_word;
                 reset_find_results(s);
             }),
@@ -116,7 +116,7 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
             "Toggle Replace (Ctrl+H)",
             s.replace_open,
             s.is_dark(),
-            t,
+            super::theme::control_tok(s.theme.resolved()),
             |s, _| s.toggle_replace_row(),
         ));
     } else if s.active_doc().is_some_and(|d| d.mode == crate::workspace::Mode::Live && d.editable()) {
