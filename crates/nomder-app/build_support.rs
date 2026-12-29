@@ -243,3 +243,133 @@ pub fn ref_watch_target(
     }
     None
 }
+
+const RT_ICON: u16 = 3;
+const RT_GROUP_ICON: u16 = 14;
+
+/// Converts an ICO file into a Windows binary `.res` payload containing all
+/// `RT_ICON` images and the `RT_GROUP_ICON` directory.
+pub fn icon_resource(ico: &[u8]) -> std::io::Result<Vec<u8>> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid ICO header or image range",
+        )
+    };
+    let header = ico.get(..6).ok_or_else(invalid)?;
+    let count = u16::from_le_bytes([header[4], header[5]]);
+    if header[..4] != [0, 0, 1, 0] || count == 0 {
+        return Err(invalid());
+    }
+    let dir_end = 6 + usize::from(count) * 16;
+    let directory = ico.get(6..dir_end).ok_or_else(invalid)?;
+    let mut group = Vec::from(header);
+    let mut res = Vec::new();
+    push_resource(&mut res, 0, 0, 0, &[]);
+    for (i, entry) in (1..=count).zip(directory.chunks_exact(16)) {
+        let size = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
+        let offset = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as usize;
+        if size == 0 || offset < dir_end {
+            return Err(invalid());
+        }
+        let end = offset.checked_add(size).ok_or_else(invalid)?;
+        let image = ico.get(offset..end).ok_or_else(invalid)?;
+        push_resource(&mut res, RT_ICON, i, 0, image);
+        group.extend_from_slice(&entry[..12]);
+        group.extend_from_slice(&i.to_le_bytes());
+    }
+    push_resource(&mut res, RT_GROUP_ICON, 1, 0, &group);
+    Ok(res)
+}
+
+fn run_git(workspace_root: &Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace_root)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn emit_rerun_if_changed(path: &Path) {
+    if let Some(path) = path.to_str().filter(|p| !p.is_empty()) {
+        println!("cargo:rerun-if-changed={path}");
+    }
+}
+
+fn watch_git_file(workspace_root: &Path, path: &str) {
+    let path = resolve_git_reported_path(workspace_root, path);
+    if path.is_file() {
+        emit_rerun_if_changed(&path);
+    }
+}
+
+fn watch_git_dir(workspace_root: &Path, path: &str) {
+    let path = resolve_git_reported_path(workspace_root, path);
+    if path.is_dir() {
+        emit_rerun_if_changed(&path);
+    }
+}
+
+fn watch_selected_ref(workspace_root: &Path) {
+    let Some(reference) = run_git(workspace_root, &["symbolic-ref", "-q", "HEAD"]) else {
+        return; // Detached HEAD: the commit id lives in HEAD itself.
+    };
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return;
+    }
+    let Some(path) = run_git(workspace_root, &["rev-parse", "--git-path", reference]) else {
+        return;
+    };
+    let path = resolve_git_reported_path(workspace_root, &path);
+    let target = ref_watch_target(&path, &|p| p.is_file(), &|p| p.is_dir());
+    if let Some(target) = target {
+        emit_rerun_if_changed(&target);
+    }
+}
+
+/// Computes `NOMDER_BUILD_VERSION` (see AGENTS.md, "Versioning & Releases") and
+/// emits Cargo `rerun-if-changed` directives for git metadata and tracked files
+/// so both `nomder` (single-file/DLL) and `nomder-win-host` stay in lockstep.
+pub fn emit_build_version(workspace_root: &Path, pkg: &str) -> String {
+    let sha = run_git(workspace_root, &["rev-parse", "--short=7", "HEAD"])
+        .map(|s| s.trim().to_owned())
+        .filter(|s| (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (dirty, release_tag) = if sha.is_some() {
+        let dirty = run_git(workspace_root, &["status", "--porcelain", "--untracked-files=no"])
+            .is_none_or(|status| !status.trim().is_empty());
+        let tag = format!("v{pkg}");
+        let release_tag = run_git(workspace_root, &["tag", "--points-at", "HEAD"])
+            .is_some_and(|tags| tags.lines().any(|line| line.trim() == tag));
+        if let Some(path) = run_git(workspace_root, &["rev-parse", "--git-path", "refs/tags"]) {
+            watch_git_dir(workspace_root, path.trim());
+        }
+        for spec in ["HEAD", "index", "packed-refs"] {
+            if let Some(path) = run_git(workspace_root, &["rev-parse", "--git-path", spec]) {
+                watch_git_file(workspace_root, path.trim());
+            }
+        }
+        watch_selected_ref(workspace_root);
+        if let Some(files) = run_git(workspace_root, &["ls-files", "-z"]) {
+            for file in files.split('\0').filter(|f| !f.is_empty()) {
+                watch_git_file(workspace_root, file);
+            }
+        }
+        (dirty, release_tag)
+    } else {
+        (false, false)
+    };
+    let build = format_build_version(pkg, sha.as_deref(), dirty, release_tag);
+    println!("cargo:rustc-env=NOMDER_BUILD_VERSION={build}");
+    println!(
+        "cargo:rustc-env=NOMDER_GIT_SHA={}",
+        sha.as_deref().unwrap_or("unknown")
+    );
+    build
+}

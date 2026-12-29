@@ -1,0 +1,11 @@
+[package]
+name = "nomder-win-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Windows packaged Nomder thin host: loads nomder.dll beside nomder.exe"
+publish = false
+
+[[bin]]
+name = "nomder-host"
+path = "src/main.rs"

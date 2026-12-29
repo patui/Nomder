@@ -13,6 +13,10 @@
     "crates/nomder-platform/Cargo.toml": {
       "name": "nomder-platform",
       "layer": "platform"
+    },
+    "crates/nomder-win-host/Cargo.toml": {
+      "name": "nomder-win-host",
+      "layer": "app"
     }
   },
   "file_budgets": {
