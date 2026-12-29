@@ -1041,6 +1041,47 @@ def check_dialog_size(root, paths, result):
     summary("dialog-size", f"{checked} nomder UI sources checked for DialogSize preset compliance")
 
 
+SHARED_HTTP_BUILDER = GUARD_APP + "/src/remote_images/trust.rs"
+HTTP_CLIENT_BUILD_RE = re.compile(
+    r"\b(?:reqwest\s*::\s*)?(?:blocking\s*::\s*)?Client\s*::\s*(?:builder|new)\s*\("
+    r"|\bClientBuilder\s*::\s*new\s*\(|\bureq\s*::")
+
+
+def check_shared_http_client(root, paths, result):
+    """Remote image networking (#207): production code builds HTTP clients only in the shared builder."""
+    before = len(result.failures)
+    checked = 0
+    for relative in sorted(paths):
+        if not relative.endswith(".rs") or not production_rust(relative):
+            continue
+        if relative == SHARED_HTTP_BUILDER:
+            continue
+        checked += 1
+        text = path_under(root, relative).read_text(encoding="utf-8")
+        if "Client" not in text and "ureq" not in text:
+            continue
+        tokens = field_tokens(text)
+        spans = _cfg_test_spans(tokens)
+        joined = " "
+        # Token-level scan so whitespace and line breaks do not hide a builder call.
+        for i in range(len(tokens)):
+            if any(a <= i <= b for a, b in spans):
+                continue
+            window = "".join(tokens[i:i + 12])
+            if tokens[i] not in {"Client", "ClientBuilder", "ureq"}:
+                continue
+            if i > 0 and tokens[i - 1] == ".":
+                continue
+            if HTTP_CLIENT_BUILD_RE.match(window):
+                if tokens[i] == "ureq":
+                    result.fail("shared-http-client", f"{relative}: ureq used outside {SHARED_HTTP_BUILDER}")
+                elif "Client::builder(" in window or "Client::new(" in window or "ClientBuilder::new(" in window:
+                    result.fail("shared-http-client", f"{relative}: HTTP client built outside the shared "
+                                f"remote-image builder {SHARED_HTTP_BUILDER} (#207)")
+    summary = result.ok if len(result.failures) == before else result.info
+    summary("shared-http-client", f"{checked} production sources build HTTP clients only via {SHARED_HTTP_BUILDER}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -1064,6 +1105,7 @@ def main(argv=None):
         check_folder_shape(root,paths,policy,old,base,result)
         check_stderr_safety(root,paths,result)
         check_dialog_size(root,paths,result)
+        check_shared_http_client(root,paths,result)
         if not result.failures and GUARD_APP+"/Cargo.toml" in packages:
             rune_verifier(root,rustc,packages[GUARD_APP+"/Cargo.toml"],targets,result)
         elif result.failures:

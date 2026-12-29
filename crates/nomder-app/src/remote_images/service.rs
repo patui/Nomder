@@ -604,7 +604,7 @@ mod tests {
                 .timeout(Duration::from_secs(3))
                 .build()
                 .unwrap();
-            transfer(&client, &url, max, old)
+            transfer(&client, &url, max, old, true)
         }
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         FIXTURE.set(listener.local_addr().unwrap()).unwrap();

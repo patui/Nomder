@@ -119,14 +119,15 @@ pub(super) fn load(
     // This client never follows redirects and never sends cookies or an origin validator.
     use crate::diagnostics::{Event, current, millis};
     let t = std::time::Instant::now();
-    let r = client
-        .get(origin.clone())
-        .header(
-            ACCEPT,
-            "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
-        )
-        .header(ACCEPT_ENCODING, "identity")
-        .send()
+    let r = trust::send(client, origin, false, |client, target| {
+        client
+            .get(target)
+            .header(
+                ACCEPT,
+                "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
+            )
+            .header(ACCEPT_ENCODING, "identity")
+    })
         .map_err(|e| {
             if e.is_timeout() {
                 current(Event::HttpTimeout, millis(t));
@@ -161,7 +162,7 @@ pub(super) fn load(
     let allowed = !protected(r.headers());
     drop(r);
     resolve(&target, id, allowed, old, |url, m| {
-        transfer(client, url, max, m)
+        transfer(client, url, max, m, false)
     })
 }
 fn resolve(

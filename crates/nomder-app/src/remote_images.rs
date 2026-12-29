@@ -4,6 +4,7 @@ mod attachment;
 mod disk;
 pub(crate) mod localize;
 mod service;
+mod trust;
 #[cfg(test)]
 mod swr_ui;
 use reqwest::{
@@ -211,6 +212,10 @@ impl RemoteImages {
     }
     pub(crate) fn init_user(&mut self, wake: rune::Waker) {
         self.service = Service::for_user(wake);
+        // Build the shared TLS client on its own background thread, off the startup path.
+        if std::env::var("NOMDER_REMOTE_IMAGES").map_or(true, |v| v != "0") {
+            trust::prewarm();
+        }
     }
     pub(crate) fn enabled(&self, offline: bool) -> bool {
         self.service.as_ref().is_some_and(|s| {
@@ -588,6 +593,7 @@ impl Resolve for PublicDns {
     }
 }
 
+#[cfg(test)]
 fn image_redirect(attempt: reqwest::redirect::Attempt<'_>) -> reqwest::redirect::Action {
     if attempt.previous().len() >= 5 || !public_url(attempt.url()) {
         attempt.stop()
@@ -614,29 +620,8 @@ fn network_impl(
     old: Option<&disk::Meta>,
     attachment: bool,
 ) -> Result<Reply, &'static str> {
-    static DIRECT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
-    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
     let direct = old.is_some() || attachment;
-    let client = if direct { &DIRECT } else { &CLIENT }
-        .get_or_init(|| {
-            Client::builder()
-                .https_only(true)
-                // A proxy can independently resolve URLs and bypass the public-address filter.
-                .no_proxy()
-                .referer(false)
-                .dns_resolver(Arc::new(PublicDns))
-                .redirect(if direct {
-                    Policy::none()
-                } else {
-                    Policy::custom(image_redirect)
-                })
-                .connect_timeout(Duration::from_secs(4))
-                .timeout(Duration::from_secs(12))
-                .pool_max_idle_per_host(1)
-                .build()
-        })
-        .as_ref()
-        .map_err(|_| "Could not initialize image networking")?;
+    let client = &trust::shared_client()?;
     if attachment {
         let reply = attachment::load(client, url, max, old);
         if !matches!(reply, Err("Unsupported attachment route")) {
@@ -650,7 +635,7 @@ fn network_impl(
         }
         return Ok(fresh);
     }
-    let reply = transfer(client, url, max, old);
+    let reply = transfer(client, url, max, old, !direct);
     if matches!(reply, Err("Redirect during validation")) {
         network(url, max, None)
     } else {
@@ -660,7 +645,7 @@ fn network_impl(
 
 #[cfg(test)]
 fn download(client: &Client, url: &Url, max: usize) -> Result<Arc<[u8]>, &'static str> {
-    match transfer(client, url, max, None)? {
+    match transfer(client, url, max, None, true)? {
         Reply::Body(_, b) => Ok(b),
         _ => Err("Unexpected validation response"),
     }
@@ -670,27 +655,31 @@ fn transfer(
     url: &Url,
     max: usize,
     old: Option<&disk::Meta>,
+    follow: bool,
 ) -> Result<Reply, &'static str> {
     let start = disk::now();
-    // The disk cache may accept Vary on these two headers because all requests use
-    // these exact values for both initial loads and conditional revalidation.
-    let mut request = client
-        .get(url.clone())
-        .header(
-            ACCEPT,
-            "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
-        )
-        .header(ACCEPT_ENCODING, "identity");
-    if let Some(m) = old {
-        if !m.etag.is_empty() {
-            request = request.header("if-none-match", &m.etag);
-        } else if !m.modified.is_empty() {
-            request = request.header("if-modified-since", &m.modified);
+    let build = |client: &Client, target: Url| {
+        // The disk cache may accept Vary on these two headers because all requests use
+        // these exact values for both initial loads and conditional revalidation.
+        let mut request = client
+            .get(target)
+            .header(
+                ACCEPT,
+                "image/png,image/jpeg,image/webp,image/gif,image/svg+xml",
+            )
+            .header(ACCEPT_ENCODING, "identity");
+        if let Some(m) = old {
+            if !m.etag.is_empty() {
+                request = request.header("if-none-match", &m.etag);
+            } else if !m.modified.is_empty() {
+                request = request.header("if-modified-since", &m.modified);
+            }
         }
-    }
+        request
+    };
     use crate::diagnostics::{Event, current, millis};
     let started = std::time::Instant::now();
-    let response = request.send().map_err(|e| {
+    let response = trust::send(client, url, follow, build).map_err(|e| {
         if e.is_timeout() {
             current(Event::HttpTimeout, millis(started));
         }
@@ -817,7 +806,7 @@ mod tests {
             let url = Url::parse(&format!("http://{addr}/image")).unwrap();
             let client = Client::builder().no_proxy().build().unwrap();
             assert!(
-                matches!(transfer(&client,&url,1024,Some(&m)),Ok(Reply::Same(new)) if new.fresh>=disk::now()+118)
+                matches!(transfer(&client,&url,1024,Some(&m),false),Ok(Reply::Same(new)) if new.fresh>=disk::now()+118)
             );
             worker.join().unwrap();
         }
@@ -1174,4 +1163,5 @@ mod tests {
         assert!(supported_image(b"<svg/>", true));
         assert!(!supported_image(&vec![b'x'; 1024 * 1024 + 1], true));
     }
+
 }
