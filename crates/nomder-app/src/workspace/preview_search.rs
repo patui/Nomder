@@ -37,7 +37,10 @@ impl PreviewSearch {
     pub(crate) fn hits(&self, d: &Document, query: &str, options: FindOptions) -> Rc<Hits> {
         let content_revision = if d.resident() { d.editor().content_revision() } else { 0 };
         self.get(d.id, d.preview_revision, content_revision, query, options, || {
-            let source = d.preview_source();
+            let full = d.preview_source();
+            let fm = nomder_core::frontmatter::split(full);
+            let source = fm.body;
+            let rest = fm.rest_offset;
             let dialect = crate::ui::preview::dialect();
             let case = if options.match_case { Case::Sensitive } else { Case::Insensitive };
             let mut hits = if let Some(key) = d.preview_key() {
@@ -45,8 +48,16 @@ impl PreviewSearch {
             } else {
                 markdown::find_with(source, query, case, dialect)
             };
+            if rest > 0 {
+                for fragments in &mut hits {
+                    for range in fragments.iter_mut() {
+                        range.start += rest;
+                        range.end += rest;
+                    }
+                }
+            }
             if options.whole_word {
-                hits.retain(|fragments| whole_word_hit(source, fragments, query));
+                hits.retain(|fragments| whole_word_hit(full, fragments, query));
             }
             hits
         })

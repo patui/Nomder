@@ -1,4 +1,5 @@
 use crate::code_copy::CopyIndex;
+use crate::frontmatter;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,18 +10,41 @@ pub struct Heading {
 }
 
 pub fn headings(source: &str) -> Vec<Heading> {
-    index(source, true, false, false).0
+    indexed(source, true, false, false).0
 }
 
 /// Source line starts for rendered top-level blocks. The preview renderer may
 /// decline a key when its Markdown dialect disagrees; callers skip those anchors.
 pub fn block_starts(source: &str) -> Vec<usize> {
-    index(source, false, true, false).1
+    indexed(source, false, true, false).1
 }
 
 /// Build heading and top-level navigation offsets in the same parser pass.
+///
+/// When leading YAML frontmatter is split out of the preview body (#202), offsets
+/// are still reported in the original untouched source coordinate space.
 pub fn markdown_index(source: &str) -> (Vec<Heading>, Vec<usize>, CopyIndex) {
-    index(source, true, true, true)
+    indexed(source, true, true, true)
+}
+
+fn indexed(
+    source: &str,
+    collect_headings: bool,
+    collect_starts: bool,
+    collect_code: bool,
+) -> (Vec<Heading>, Vec<usize>, CopyIndex) {
+    let fm = frontmatter::split(source);
+    let (mut out, mut starts, mut copy) = index(fm.body, collect_headings, collect_starts, collect_code);
+    if fm.rest_offset > 0 {
+        for heading in &mut out {
+            heading.offset += fm.rest_offset;
+        }
+        for start in &mut starts {
+            *start += fm.rest_offset;
+        }
+        copy.shift(fm.rest_offset);
+    }
+    (out, starts, copy)
 }
 
 fn index(source: &str, collect_headings: bool, collect_starts: bool, collect_code: bool) -> (Vec<Heading>, Vec<usize>, CopyIndex) {
