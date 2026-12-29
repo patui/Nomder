@@ -1,6 +1,9 @@
 use super::{
     StartupStage,
-    gpu_policy::{GpuPolicy, HandoverOutcome, PlatformTarget, WINDOWS_CPU_FIRST, parse_cpu_first_env},
+    gpu_policy::{
+        GpuPolicy, HandoverOutcome, PlatformTarget, WINDOWS_CPU_FIRST, launch_color_scheme,
+        parse_cpu_first_env,
+    },
 };
 use crate::{
     menu_tests::{Fixture, key, settle},
@@ -17,47 +20,87 @@ fn build_staged_runtime(state: State) -> Runtime<State> {
 }
 
 #[test]
-fn gpu_policy_keeps_windows_arm64_safe_fallback_and_supports_env_overrides() {
-    assert_eq!(WINDOWS_CPU_FIRST, rune::CpuFirst::Off);
+fn gpu_policy_restores_windows_cpu_first_with_kill_switch_and_keeps_linux_macos() {
+    // #86: Windows opens on a CPU first frame again; the staged reveal patch handles the hand-over.
+    assert_eq!(WINDOWS_CPU_FIRST, rune::CpuFirst::Auto);
 
     let arm64 = GpuPolicy::for_target(PlatformTarget::WindowsArm64, None);
-    assert_eq!(arm64.default_cpu_first, rune::CpuFirst::Off);
-    assert_eq!(arm64.effective_cpu_first, rune::CpuFirst::Off);
+    assert_eq!(arm64.default_cpu_first, rune::CpuFirst::Auto);
+    assert_eq!(arm64.effective_cpu_first, rune::CpuFirst::Auto);
     assert_eq!(arm64.resize_sync, rune::ResizeSync::On);
-    assert!(arm64.arm64_safe_fallback);
-    assert_eq!(arm64.policy_code(), "win_arm64_gpu_safe_fallback");
-    assert_eq!(arm64.initial_handover_outcome(), HandoverOutcome::NotApplicableDirectGpu);
+    assert!(!arm64.arm64_safe_fallback);
+    assert_eq!(arm64.policy_code(), "win_arm64_cpu_first_staged");
+    assert_eq!(arm64.initial_handover_outcome(), HandoverOutcome::Pending);
 
     let x64 = GpuPolicy::for_target(PlatformTarget::WindowsX64, None);
-    assert_eq!(x64.default_cpu_first, rune::CpuFirst::Off);
+    assert_eq!(x64.default_cpu_first, rune::CpuFirst::Auto);
+    assert_eq!(x64.effective_cpu_first, rune::CpuFirst::Auto);
     assert_eq!(x64.resize_sync, rune::ResizeSync::On);
     assert!(!x64.arm64_safe_fallback);
-    assert_eq!(x64.policy_code(), "win_x64_gpu_first_safe");
+    assert_eq!(x64.policy_code(), "win_x64_cpu_first_staged");
+    assert_eq!(x64.initial_handover_outcome(), HandoverOutcome::Pending);
 
+    // Linux and macOS are unchanged: Rune's GPU first frame, no resize sync.
     let linux = GpuPolicy::for_target(PlatformTarget::Linux, None);
     assert_eq!(linux.default_cpu_first, rune::CpuFirst::Off);
     assert_eq!(linux.resize_sync, rune::ResizeSync::Off);
     assert!(!linux.arm64_safe_fallback);
     assert_eq!(linux.policy_code(), "linux_gpu_first");
+    assert_eq!(linux.initial_handover_outcome(), HandoverOutcome::NotApplicableDirectGpu);
 
     let mac = GpuPolicy::for_target(PlatformTarget::MacOs, None);
     assert_eq!(mac.default_cpu_first, rune::CpuFirst::Off);
     assert_eq!(mac.resize_sync, rune::ResizeSync::Off);
     assert_eq!(mac.policy_code(), "macos_gpu_first");
 
-    // Controlled env overrides (e.g., for real-hardware A/B benchmarks).
-    let auto = GpuPolicy::for_target(PlatformTarget::WindowsX64, Some("auto"));
-    assert_eq!(auto.effective_cpu_first, rune::CpuFirst::Auto);
-    assert_eq!(auto.policy_code(), "env_override_auto");
-    assert_eq!(auto.initial_handover_outcome(), HandoverOutcome::Pending);
+    // Kill-switch: RUNE_CPU_FIRST=0/off returns to the PR #88 pure GPU first frame.
+    for raw in ["0", "off", " OFF "] {
+        let off = GpuPolicy::for_target(PlatformTarget::WindowsArm64, Some(raw));
+        assert_eq!(off.effective_cpu_first, rune::CpuFirst::Off, "{raw:?}");
+        assert!(off.arm64_safe_fallback);
+        assert_eq!(off.policy_code(), "env_override_off");
+        assert_eq!(off.initial_handover_outcome(), HandoverOutcome::NotApplicableDirectGpu);
+        let off_x64 = GpuPolicy::for_target(PlatformTarget::WindowsX64, Some(raw));
+        assert_eq!(off_x64.effective_cpu_first, rune::CpuFirst::Off);
+        assert!(!off_x64.arm64_safe_fallback);
+    }
+
+    let gpu = GpuPolicy::for_target(PlatformTarget::WindowsX64, Some("gpu"));
+    assert_eq!(gpu.effective_cpu_first, rune::CpuFirst::Gpu);
+    assert_eq!(gpu.policy_code(), "env_override_gpu");
+    assert_eq!(gpu.initial_handover_outcome(), HandoverOutcome::Pending);
 
     let only = GpuPolicy::for_target(PlatformTarget::WindowsArm64, Some("only"));
     assert_eq!(only.effective_cpu_first, rune::CpuFirst::Only);
     assert_eq!(only.initial_handover_outcome(), HandoverOutcome::FallbackCpuOnly);
 
+    // An unknown value keeps the platform default.
+    let junk = GpuPolicy::for_target(PlatformTarget::WindowsArm64, Some("invalid"));
+    assert_eq!(junk.effective_cpu_first, rune::CpuFirst::Auto);
+    assert_eq!(junk.env_override, None);
+
     assert_eq!(parse_cpu_first_env("0"), Some(rune::CpuFirst::Off));
     assert_eq!(parse_cpu_first_env("prefer-gpu"), Some(rune::CpuFirst::Gpu));
     assert_eq!(parse_cpu_first_env("invalid"), None);
+}
+
+#[test]
+fn launch_color_scheme_follows_the_saved_appearance_before_the_window_exists() {
+    use nomder_core::theme::{AppearancePreference, ThemeState};
+    assert_eq!(launch_color_scheme(AppearancePreference::System), rune::ColorScheme::System);
+    assert_eq!(launch_color_scheme(AppearancePreference::Light), rune::ColorScheme::Light);
+    assert_eq!(launch_color_scheme(AppearancePreference::Dark), rune::ColorScheme::Dark);
+
+    // The scheme comes from the persisted preference, the same store init() loads for frame 1.
+    let f = Fixture::new();
+    let path = f.0.join("theme-store");
+    let mut theme = ThemeState::load(path.clone());
+    let mut pref = theme.committed();
+    pref.appearance = AppearancePreference::Dark;
+    assert!(theme.apply(pref).is_ok());
+    let reloaded = ThemeState::load(path);
+    assert_eq!(reloaded.committed().appearance, AppearancePreference::Dark);
+    assert_eq!(launch_color_scheme(reloaded.committed().appearance), rune::ColorScheme::Dark);
 }
 
 #[test]
