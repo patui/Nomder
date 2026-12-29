@@ -105,6 +105,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
         || preview_style::nomder_content(&scaled, s.is_dark(), family),
         |colors| colors.markdown_content(&scaled, family),
     );
+    let style = preview_style::consistent_tables(style, k, s, github);
     let bg = github.map_or(background, |colors| colors.background);
     let list = col()
         .key("continuous-view")

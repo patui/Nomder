@@ -25,6 +25,10 @@ NEW_TABLE = {p for p, (before, _) in TABLE_LAYER.items() if before == "absent"}
 FINAL = {p: sha for _, p, _, sha in FILES} | {p: sha for p, (_, sha) in TABLE_LAYER.items()}
 # Issue 130: follow-up renderer patch keeps every Preview table row empty cell mounted.
 FINAL["crates/rune-kit-core/src/markdown/table.rs"] = "b00fbeb5d96ee74942e459d380f6c1720718b246"
+BORDER_PATCH = ROOT / "patches/rune-preview-table-borders.patch"
+for row in (ROOT / "patches/rune-preview-table-borders.lock").read_text().splitlines():
+    border_path, _, border_after = row.split("	")
+    FINAL[border_path] = border_after
 # Issue 162: placement identity is applied over the windowed Markdown rows.
 FINAL["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
 
@@ -85,6 +89,7 @@ def suite(binary, seed, autocrlf):
         def remove_overlay():
             # Standalone old base patch tests must not leave the final overlay
             # on a deliberately incomplete prerequisite.
+            git("apply", "--reverse", "--ignore-space-change", str(BORDER_PATCH))
             git("apply", "--reverse", "--ignore-space-change", str(TABLE_PATCH))
 
         bootstrap()
@@ -95,6 +100,23 @@ def suite(binary, seed, autocrlf):
         for path, (data, stamp) in files.items():
             assert (repo / path).read_bytes() == data
             assert (repo / path).stat().st_mtime_ns == stamp
+
+        # Upgrade the previous release and reject partial or locally edited borders.
+        git("apply", "--reverse", "--ignore-space-change", str(BORDER_PATCH))
+        bootstrap()
+        assert_complete()
+        for border_path in ("crates/rune-kit-core/src/markdown/table.rs",
+                            "crates/rune-kit-core/src/markdown/table/rows.rs"):
+            saved = (repo / border_path).read_bytes()
+            git("apply", "--reverse", "--ignore-space-change", f"--include={border_path}", str(BORDER_PATCH))
+            expect_preserved()
+            (repo / border_path).write_bytes(saved + bytes([10]) + b'// local border edit' + bytes([10]))
+            expect_preserved()
+            (repo / border_path).write_bytes(saved)
+        border_rows = "crates/rune-kit-core/src/markdown/table/rows.rs"
+        git("add", border_rows)
+        expect_preserved()
+        git("restore", "--staged", "--", border_rows)
 
         # Unrelated additions, staged hashes and subtle unrelated modifications
         # in the same tracked source remain protected.

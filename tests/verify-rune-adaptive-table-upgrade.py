@@ -27,7 +27,13 @@ def verify(rune, root):
     table = {file: (before, after) for file, before, after in (
         line.split("\t") for line in (root/"patches/rune-table-structure.lock").read_text().splitlines()
     )}
-    for file, want in (base | {file: pair[1] for file, pair in table.items()} | {"crates/rune-kit-core/src/markdown/table.rs": "b00fbeb5d96ee74942e459d380f6c1720718b246"}).items():
+    expected = base | {file: pair[1] for file, pair in table.items()}
+    expected.update({file: after for file, _, after in (
+        line.split(chr(9)) for line in (root/"patches/rune-preview-table-borders.lock").read_text().splitlines()
+    )})
+    # Issue 162: placement identity is applied over the windowed Markdown rows.
+    expected["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
+    for file, want in expected.items():
         got=git(rune,"hash-object",f"--path={file}",file).decode().strip()
         assert got==want,(file,got,want)
 

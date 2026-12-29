@@ -399,10 +399,11 @@ fn content_style(s: &State, k: &Kit, github: Option<preview_style::GitHub>) -> M
         &text_kit
     };
     let family = super::typography::font(&prefs.preview_family, rune::tok::Family::Sans);
-    github.map_or_else(
+    let style = github.map_or_else(
         || preview_style::nomder_content(content_kit, s.is_dark(), family),
         |colors| colors.markdown_content(content_kit, family),
-    ).table_wrap_long_text(true)
+    );
+    preview_style::consistent_tables(style, k, s, github)
 }
 
 pub(super) fn table_find_target(s: &State, d: &Document, byte: usize, outer: &str) -> Option<String> {

@@ -1,0 +1,75 @@
+diff --git a/crates/rune-kit-core/src/markdown/table.rs b/crates/rune-kit-core/src/markdown/table.rs
+index b00fbeb..b49f5ff 100644
+--- a/crates/rune-kit-core/src/markdown/table.rs
++++ b/crates/rune-kit-core/src/markdown/table.rs
+@@ -323,6 +323,15 @@ impl MarkdownStyle {
+     }
+ }
+ 
++/// Paint the outline after the rows so a snapped header fill cannot cover any edge (#130).
++fn table_outline_overlay(color: Color, radius: f32) -> El {
++    el().key("table-outline")
++        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
++        .radius(radius)
++        .border(0.5, color)
++        .a11y_hidden()
++}
++
+ impl Renderer<'_> {
+     pub(super) fn head_font(&self) -> TextStyle {
+         self.cell_font(TextStyle {
+@@ -522,7 +531,14 @@ impl Renderer<'_> {
+             // Centred, the frame and its scroll viewport are only as wide as the table, so they
+             // sit in the middle of the column; wider than the column, the viewport keeps the
+             // column's width and the rows scroll inside it.
+-            return self.wide_frame(decor, frame.w(rows_w), over, center.then_some(card), viewport_corners, live_cols);
++            let result = self.wide_frame(decor, frame.w(rows_w), over, center.then_some(card), viewport_corners, live_cols);
++            return match ring {
++                Some(c) if !framed => result.child(table_outline_overlay(c, s.table_radius)),
++                _ => result,
++            };
++        }
++        if let Some(c) = ring && !framed {
++            frame = frame.child(table_outline_overlay(c, s.table_radius));
+         }
+         let card = total + 2.0 * inset;
+         let prose_cap = s.prose_width.filter(|_| center).map(|pw| if s.table_full_width { card.max(pw) } else { card });
+@@ -602,11 +618,18 @@ impl Renderer<'_> {
+         let table_dir = geom.dir;
+         let widest_first = widths.is_none() && !self.scroll_wide && self.s.table_shrink == TableShrink::WidestFirst;
+         let full = self.s.table_full_width && total > 0.0;
++        let rtl = table_dir == Some(rune::Direction::Rtl);
+         let with_col_rule = |e: El, c: Option<Color>| match c {
+-            Some(c) => e.child(col_motion(
+-                el().key("rule").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(0.5).fill(c).a11y_hidden(),
+-                live_cols,
+-            )),
++            Some(c) => {
++                // A border snaps to a full device pixel; a subpixel filled strip can disappear
++                // between pixels at fractional positions. Keep the original rule's geometry.
++                let sides = if rtl { [0.0, 0.5, 0.0, 0.0] } else { [0.0, 0.0, 0.0, 0.5] };
++                e.child(col_motion(
++                    el().key("rule").pin(Some(0.0), Some(0.0), None, Some(0.0)).w(0.5).fill(c).a11y_hidden(),
++                    live_cols,
++                ))
++                .border_sides(sides, c)
++            }
+             None => e,
+         };
+         let col_count = cols.natural.len().min(cols.min.len());
+diff --git a/crates/rune-kit-core/src/markdown/table/rows.rs b/crates/rune-kit-core/src/markdown/table/rows.rs
+index 1c76a01..aab53e3 100644
+--- a/crates/rune-kit-core/src/markdown/table/rows.rs
++++ b/crates/rune-kit-core/src/markdown/table/rows.rs
+@@ -185,7 +185,10 @@ impl Renderer<'_> {
+         };
+         let mut key_buf = [0u8; 24];
+         let key = before.map_or("s-end", |i| fmt_prefixed_usize(&mut key_buf, b's', i));
+-        col_motion(el().key(key).w_full().h(0.5).fill(color).a11y_hidden(), self.has_streaming_motion())
++        col_motion(el().key(key).w_full().h(0.5).fill(color)
++            .child(el().key("rule-line").pin(Some(0.0), Some(0.0), Some(0.0), None).h(1.0)
++                .border_sides([0.5, 0.0, 0.0, 0.0], color).a11y_hidden())
++            .a11y_hidden(), self.has_streaming_motion())
+     }
+ 
+     /// Reserves the width of omitted trailing columns `rendered_len..col_count`: a single spacer

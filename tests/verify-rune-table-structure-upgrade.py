@@ -21,6 +21,12 @@ ADDED, = [p for p, (start, _) in OVERLAY.items() if start == "absent"]
 FINAL = BASE | {p: end for p, (_, end) in OVERLAY.items()}
 # Issue 130: follow-up renderer patch keeps every Preview table row empty cell mounted.
 FINAL["crates/rune-kit-core/src/markdown/table.rs"] = "b00fbeb5d96ee74942e459d380f6c1720718b246"
+BORDER_PATCH = ROOT / "patches/rune-preview-table-borders.patch"
+for row in (ROOT / "patches/rune-preview-table-borders.lock").read_text().splitlines():
+    border_path, _, border_after = row.split("	")
+    FINAL[border_path] = border_after
+# Issue 162: placement identity is applied over the windowed Markdown rows.
+FINAL["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
 ENGINE = {
     "bash": ["bash", "bootstrap.sh", "--prepare-only"],
     "pwsh": ["pwsh", "-NoProfile", "-NonInteractive", "-File", "bootstrap.ps1", "-PrepareOnly"],
@@ -148,7 +154,7 @@ def verify(seed, engine, autocrlf, verifier):
         assert additional.read_bytes() == final_bytes
         migrated = snap()[3]
         # Issue 130 intentionally upgrades the table renderer blob during migration.
-        assert all(migrated[p] == previous[p] for p in BASE if p not in OVERLAY and p != "crates/rune-kit-core/src/markdown/table.rs")
+        assert all(migrated[p] == previous[p] for p in BASE if p not in OVERLAY and p not in ('crates/rune-kit-core/src/markdown/table.rs', 'crates/rune-kit-core/src/markdown/table/rows.rs', 'crates/rune-kit-core/src/markdown/render/blocks/window.rs'))
         print(f"{engine} autocrlf={autocrlf}: PASS actual 59cc412 migrate, untouched 29 prerequisite paths", flush=True)
 
         git("add", "--", ADDED)
