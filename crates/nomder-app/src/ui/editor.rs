@@ -20,6 +20,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         })
         .on_key(move |s: &mut State, ev, tx| {
             if s.slash_key(id, ev, tx) { return true; }
+            if s.multi_caret_source_key(id, ev, tx) { return true; }
             if super::typography::keyboard(s, ev, tx) || super::formatting_toolbar::source_key(s, id, ev, tx) { return true; }
             if ev.key == rune::Key::Tab && ev.mods.ctrl {
                 s.cycle_tab(ev.mods.shift, tx);

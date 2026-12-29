@@ -78,6 +78,9 @@ impl State {
             #[cfg(feature = "table-structure-edit")]
             self.dismiss_table_edit();
             let prev_id = self.selection.id;
+            if let Some(old_id) = prev_id {
+                self.collapse_multi_carets(old_id, "tab_switch");
+            }
             if let Some(d) = self.active_doc_mut() {
                 if let Some(r) = d.large.as_mut() {
                     r.find = None;

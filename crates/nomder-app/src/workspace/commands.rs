@@ -379,6 +379,9 @@ impl State {
         let id = d.id;
         d.sync_mode(mode);
         if from != mode {
+            self.collapse_multi_carets(id, "mode_switch");
+        }
+        if from != mode {
             self.menu.close("mode_change");
             crate::op_log::operation(crate::app_log::Level::Info, "mode_switch", &[
                 ("from", crate::app_log::Value::Code(crate::op_log::mode_name(from))),

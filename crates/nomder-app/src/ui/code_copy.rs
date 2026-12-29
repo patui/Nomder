@@ -59,6 +59,7 @@ pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
     crate::workspace::residency::register_slots(&mut slots);
     crate::workspace::incremental_md::register_slots(&mut slots);
     crate::startup::register_slots(&mut slots);
+    crate::workspace::multi_caret::register_slots(&mut slots);
     slots
 }
 

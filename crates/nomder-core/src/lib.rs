@@ -17,6 +17,7 @@ pub mod history;
 pub mod images;
 pub mod incremental_md;
 pub mod links;
+pub mod multi_caret;
 pub mod outline;
 pub mod paging;
 pub mod preview_style;

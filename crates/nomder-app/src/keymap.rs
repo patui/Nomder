@@ -75,6 +75,9 @@ pub(crate) enum Bind {
     ZoomReset,
     Bold,
     Italic,
+    AddNextOccurrence,
+    AddCaretAbove,
+    AddCaretBelow,
 }
 
 /// How the existing handler recognised the shortcut. Kept per row so moving a
@@ -142,6 +145,9 @@ static BINDS: LazyLock<Vec<Binding>> = LazyLock::new(|| {
         row(ZoomReset, "view.zoomReset", "view.zoomReset", BeforeApplication, Command('0'), "mod+0"),
         row(Bold, "format.bold", "bold", Editor, EditCommand('b'), "mod+b"),
         row(Italic, "format.italic", "italic", Editor, EditCommand('i'), "mod+i"),
+        row(AddNextOccurrence, "edit.addNextOccurrence", "edit.addNextOccurrence", Editor, Exact, "mod+d"),
+        row(AddCaretAbove, "edit.addCaretAbove", "edit.addCaretAbove", Editor, Exact, "ctrl+alt+up"),
+        row(AddCaretBelow, "edit.addCaretBelow", "edit.addCaretBelow", Editor, Exact, "ctrl+alt+down"),
     ]
 });
 
@@ -302,6 +308,9 @@ pub(crate) static COMMANDS: &[CommandEntry] = &[
     cmd("find.previous", "Find Previous", Some(Bind::FindPrevious), Section::Find, 120),
     cmd("edit.undo", "Undo", Some(Bind::Undo), Section::Edit, 130),
     cmd("edit.redo", "Redo", Some(Bind::Redo), Section::Edit, 140),
+    cmd("edit.addNextOccurrence", "Add Next Occurrence", Some(Bind::AddNextOccurrence), Section::Edit, 142),
+    cmd("edit.addCaretAbove", "Add Caret Above", Some(Bind::AddCaretAbove), Section::Edit, 144),
+    cmd("edit.addCaretBelow", "Add Caret Below", Some(Bind::AddCaretBelow), Section::Edit, 146),
     cmd("outline.focus", "Focus Outline Filter", Some(Bind::OutlineFocus), Section::View, 150),
     cmd("outline.toggle", "Toggle Outline", None, Section::View, 160),
     cmd("view.zoomIn", "Zoom In", Some(Bind::ZoomIn), Section::View, 170),
@@ -397,6 +406,7 @@ const BIND_LIST: &[Bind] = &[
     Bind::QuickOpen, Bind::Find, Bind::Replace, Bind::CloseTab, Bind::Save, Bind::SaveAs, Bind::NewTab,
     Bind::Reload, Bind::Undo, Bind::Redo, Bind::FindNext, Bind::FindPrevious, Bind::Settings,
     Bind::ZoomIn, Bind::ZoomOut, Bind::ZoomReset, Bind::Bold, Bind::Italic,
+    Bind::AddNextOccurrence, Bind::AddCaretAbove, Bind::AddCaretBelow,
 ];
 const _: () = {
     let mut i = 0;
