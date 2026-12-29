@@ -2,12 +2,12 @@
 //! Covers Source & Split multi-caret shortcuts, transactional insert/backspace/delete/indent/paste,
 //! CJK/emoji/CRLF/reversed selections, atomic unsafe-batch rejection, Preview read-only & IME
 //! guards, tab/mode/modal/external-conflict collapse, 100/1000-caret stress, single Undo/Redo
-//! exact byte fidelity, and privacy-safe diagnostics.
+//! exact byte fidelity, privacy-safe diagnostics, and real keyboard/paste input-path wiring.
 
 use std::time::Instant;
 
 use nomder_core::multi_caret::{BatchRejectReason, TextEdit as CoreEdit};
-use rune::{Caret, Ime, Key, KeyEvent, Mods, Runtime};
+use rune::{Caret, ClipboardContent, Ime, Key, KeyEvent, Mods, Runtime};
 
 use crate::menu_tests::{Fixture, runtime, settle};
 use crate::workspace::{Mode, State};
@@ -394,4 +394,255 @@ SECRET_CLIPBOARD_225", tx).unwrap();
     assert!(rt.state.multi_caret_slot().batches_applied >= 1);
     assert!(rt.state.multi_caret_slot().batches_rejected >= 1);
     assert!(rt.state.multi_caret_slot().collapses >= 1);
+}
+
+
+fn send_text(rt: &mut Runtime<State>, text: &str) {
+    rt.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::NONE,
+    });
+    settle(rt);
+}
+
+fn send_key(rt: &mut Runtime<State>, key: Key) {
+    rt.key(KeyEvent { key, mods: Mods::NONE });
+    settle(rt);
+}
+
+fn send_shift_tab(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods { shift: true, ..Mods::NONE },
+    });
+    settle(rt);
+}
+
+/// Real keyboard / paste events must go through `nomder_core::multi_caret` when
+/// secondary carets are active — not only the test-only `multi_caret_*` methods.
+#[test]
+fn real_input_path_routes_insert_backspace_delete_indent_paste_through_planner() {
+    let f = Fixture::new();
+    let orig = "foo one\nfoo two\nfoo three\n";
+    let path = f.file("mc-input.md", orig);
+
+    for mode in [Mode::Editor, Mode::Split] {
+        let mut rt = runtime(std::slice::from_ref(&path));
+        settle(&mut rt);
+        let id = rt.state.active_doc().unwrap().id;
+        rt.update(|s, tx| s.set_mode(mode, tx));
+        settle(&mut rt);
+        focus_source(&mut rt, id);
+
+        rt.update(|s, _| {
+            s.active_doc_mut().unwrap().editor_mut().set_caret(1);
+        });
+        send_mod_d(&mut rt);
+        send_mod_d(&mut rt);
+        send_mod_d(&mut rt);
+        assert_eq!(rt.state.active_doc().unwrap().editor().carets().len(), 3);
+
+        let applied_before = rt.state.multi_caret_slot().batches_applied;
+
+        // Real Key::Text insert replaces all three "foo" selections in ONE undo group.
+        send_text(&mut rt, "X");
+        assert_eq!(
+            rt.state.active_doc().unwrap().editor().text,
+            "X one\nX two\nX three\n"
+        );
+        assert_eq!(rt.state.active_doc().unwrap().editor().carets().len(), 3);
+        assert!(rt.state.multi_caret_slot().batches_applied > applied_before);
+        assert_eq!(rt.state.multi_caret_slot().last_reason, "insert");
+
+        rt.update(|s, _| {
+            s.active_doc_mut().unwrap().editor_mut().undo();
+        });
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, orig);
+        assert_eq!(rt.state.active_doc().unwrap().editor().carets().len(), 3);
+
+        // Real Backspace across carets.
+        // Carets sit on the 'o' of each "foo" (offset 1 inside each line after undo restores selections).
+        // After Mod+D on caret inside "foo", selections are (0,3)/(8,11)/(16,19) for this fixture —
+        // re-seed collapsed carets after undo restored selection carets, then backspace.
+        rt.update(|s, _| {
+            let ed = s.active_doc_mut().unwrap().editor_mut();
+            ed.set_carets(
+                Caret::caret(3),
+                [Caret::caret(11), Caret::caret(19)],
+            );
+        });
+        let before_bs = rt.state.active_doc().unwrap().editor().text.clone();
+        let applied_bs = rt.state.multi_caret_slot().batches_applied;
+        send_key(&mut rt, Key::Backspace);
+        assert_ne!(rt.state.active_doc().unwrap().editor().text, before_bs);
+        assert!(rt.state.multi_caret_slot().batches_applied > applied_bs);
+        assert_eq!(rt.state.multi_caret_slot().last_reason, "backspace");
+        assert_eq!(
+            rt.state.active_doc().unwrap().editor().text,
+            "fo one\nfo two\nfo three\n"
+        );
+
+        rt.update(|s, _| {
+            s.active_doc_mut().unwrap().editor_mut().undo();
+        });
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, before_bs);
+
+        // Real forward Delete.
+        rt.update(|s, _| {
+            let ed = s.active_doc_mut().unwrap().editor_mut();
+            ed.set_carets(
+                Caret::caret(0),
+                [Caret::caret(8), Caret::caret(16)],
+            );
+        });
+        let applied_del = rt.state.multi_caret_slot().batches_applied;
+        send_key(&mut rt, Key::Delete);
+        assert_eq!(
+            rt.state.active_doc().unwrap().editor().text,
+            "oo one\noo two\noo three\n"
+        );
+        assert!(rt.state.multi_caret_slot().batches_applied > applied_del);
+        assert_eq!(rt.state.multi_caret_slot().last_reason, "delete");
+        rt.update(|s, _| {
+            s.active_doc_mut().unwrap().editor_mut().undo();
+        });
+
+        // Real Tab indent / Shift+Tab outdent.
+        rt.update(|s, _| {
+            let ed = s.active_doc_mut().unwrap().editor_mut();
+            ed.replace_text_recorded(orig.to_owned());
+            ed.set_carets(
+                Caret::caret(0),
+                [Caret::caret(8), Caret::caret(16)],
+            );
+        });
+        let applied_ind = rt.state.multi_caret_slot().batches_applied;
+        send_key(&mut rt, Key::Tab);
+        assert_eq!(
+            rt.state.active_doc().unwrap().editor().text,
+            "    foo one\n    foo two\n    foo three\n"
+        );
+        assert!(rt.state.multi_caret_slot().batches_applied > applied_ind);
+        assert_eq!(rt.state.multi_caret_slot().last_reason, "indent");
+
+        send_shift_tab(&mut rt);
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, orig);
+        assert_eq!(rt.state.multi_caret_slot().last_reason, "outdent");
+
+        // Real clipboard paste across carets (line-distributed when line count matches).
+        rt.update(|s, _| {
+            let ed = s.active_doc_mut().unwrap().editor_mut();
+            ed.replace_text_recorded(orig.to_owned());
+            ed.set_carets(
+                Caret::selection(0, 3),
+                [Caret::selection(8, 11), Caret::selection(16, 19)],
+            );
+        });
+        let board = rune::clipboard::memory();
+        rt.use_clipboard(&board);
+        board.set_content(ClipboardContent::new("aa\nbb\ncc"));
+        let applied_paste = rt.state.multi_caret_slot().batches_applied;
+        rt.paste_content(ClipboardContent::new("aa\nbb\ncc"));
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.active_doc().unwrap().editor().text,
+            "aa one\nbb two\ncc three\n"
+        );
+        assert!(rt.state.multi_caret_slot().batches_applied > applied_paste);
+        assert_eq!(rt.state.multi_caret_slot().last_reason, "paste");
+
+        // Single Undo restores exact pre-paste bytes.
+        rt.update(|s, _| {
+            s.active_doc_mut().unwrap().editor_mut().undo();
+        });
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, orig);
+    }
+}
+
+#[test]
+fn real_input_path_leaves_single_caret_on_native_and_skips_ime_composition() {
+    let f = Fixture::new();
+    let path = f.file("mc-native.md", "hello\n");
+    let mut rt = runtime(&[path]);
+    settle(&mut rt);
+    let id = rt.state.active_doc().unwrap().id;
+    rt.update(|s, tx| s.set_mode(Mode::Editor, tx));
+    settle(&mut rt);
+    focus_source(&mut rt, id);
+
+    // Single caret: interceptor must decline so pinned Rune keeps the key.
+    let applied_before = rt.state.multi_caret_slot().batches_applied;
+    rt.update(|s, _| s.active_doc_mut().unwrap().editor_mut().set_caret(5));
+    let mut declined = false;
+    rt.update(|s, tx| {
+        let ev = KeyEvent { key: Key::Text("!".into()), mods: Mods::NONE };
+        declined = !s.multi_caret_source_key(id, &ev, tx);
+    });
+    assert!(declined, "single-caret typing must not be claimed by the planner");
+    assert_eq!(rt.state.multi_caret_slot().batches_applied, applied_before);
+
+    // Multi-caret + IME composing: do not intercept (leave native / IME path alone).
+    rt.update(|s, _| {
+        let ed = s.active_doc_mut().unwrap().editor_mut();
+        ed.replace_text_recorded("ab\ncd\n");
+        ed.set_carets(Caret::caret(1), [Caret::caret(4)]);
+        ed.ime(&Ime::Preedit("秘".into(), None, Vec::new()));
+    });
+    assert!(rt.state.active_doc().unwrap().editor().has_extra_carets());
+    assert!(rt.state.active_doc().unwrap().editor().preedit().is_some());
+    let rejected_ime = rt.state.multi_caret_slot().batches_rejected;
+    // Planner rejects composing; real key path must return false (not apply).
+    rt.update(|s, tx| {
+        assert_eq!(
+            s.multi_caret_insert(id, "X", tx),
+            Err(BatchRejectReason::Composing)
+        );
+    });
+    assert!(rt.state.multi_caret_slot().batches_rejected > rejected_ime);
+    assert_eq!(rt.state.multi_caret_slot().last_reason, "ime_composing");
+    // Interceptor must decline while composing (returns false → native IME keeps ownership).
+    declined = false;
+    rt.update(|s, tx| {
+        let ev = KeyEvent { key: Key::Text("Z".into()), mods: Mods::NONE };
+        declined = !s.multi_caret_source_key(id, &ev, tx);
+    });
+    assert!(declined);
+}
+
+#[test]
+fn preview_real_input_stays_read_only_with_multi_carets() {
+    let f = Fixture::new();
+    let orig = "alpha\nbeta\n";
+    let path = f.file("mc-preview.md", orig);
+    let mut rt = runtime(&[path]);
+    settle(&mut rt);
+    let id = rt.state.active_doc().unwrap().id;
+
+    // Seed multi-carets in Source, then switch to Preview.
+    rt.update(|s, tx| s.set_mode(Mode::Editor, tx));
+    settle(&mut rt);
+    focus_source(&mut rt, id);
+    settle(&mut rt);
+    rt.update(|s, _| {
+        let ed = s.active_doc_mut().unwrap().editor_mut();
+        ed.set_carets(Caret::caret(0), [Caret::caret(6)]);
+    });
+    assert!(rt.state.active_doc().unwrap().editor().has_extra_carets());
+
+    rt.update(|s, tx| s.set_mode(Mode::Preview, tx));
+    settle(&mut rt);
+    // Mode switch collapses extra carets by design; also verify planner rejects Preview.
+    rt.update(|s, _| {
+        // Re-seed carets even if Preview keeps the buffer resident.
+        if let Some(ed) = s.active_doc_mut().and_then(|d| d.loaded_editor_mut()) {
+            ed.set_carets(Caret::caret(0), [Caret::caret(6)]);
+        }
+    });
+    rt.update(|s, tx| {
+        assert_eq!(
+            s.multi_caret_insert(id, "NO", tx),
+            Err(nomder_core::multi_caret::BatchRejectReason::ReadOnly)
+        );
+    });
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, orig);
 }
