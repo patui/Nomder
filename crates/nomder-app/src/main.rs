@@ -39,6 +39,9 @@ mod code_fold_tests;
 mod preview_style_tests;
 
 #[cfg(test)]
+mod preview_readonly_tests;
+
+#[cfg(test)]
 mod session_tests;
 
 #[cfg(test)]

@@ -355,28 +355,19 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         s.refresh(true);
         done(Bind::Reload, "success", true)
     } else if keymap::matches(Bind::Undo, ev, Some(&*tx))
-        && s.active_doc().is_some_and(|d| d.editable() && d.mode == crate::workspace::Mode::Preview)
+        && s.active_doc().is_some_and(|d| d.mode == crate::workspace::Mode::Preview)
     {
-        if let Some(d) = s.active_doc_mut() {
-            if ev.mods.shift {
-                d.editor_mut().redo();
-            } else {
-                d.editor_mut().undo();
-            }
-            crate::op_log::operation(crate::app_log::Level::Info, if ev.mods.shift { "redo" } else { "undo" },
-                &[("trigger", crate::app_log::Value::Code("shortcut")), ("mode", crate::app_log::Value::Code("preview"))]);
-            d.refresh_markdown();
-            let id = d.id;
-            s.search_index = None;
-            s.note_edit(id, tx);
-        }
-        done(if ev.mods.shift { Bind::Redo } else { Bind::Undo }, "success", true)
+        // Preview is strictly read-only (#252): undo/redo must not mutate source.
+        crate::app_log::app_log!(crate::app_log::Level::Info, "preview", "mutation_blocked",
+            "action" => crate::app_log::Value::Code(if ev.mods.shift { "redo" } else { "undo" }),
+            "trigger" => crate::app_log::Value::Code("shortcut"));
+        done(if ev.mods.shift { Bind::Redo } else { Bind::Undo }, "refused_preview_readonly", true)
     } else if keymap::matches(Bind::FindNext, ev, Some(&*tx)) {
         find_step(s, tx, !ev.mods.shift);
         done(if ev.mods.shift { Bind::FindPrevious } else { Bind::FindNext }, "success", true)
     } else {
         if keymap::matches(Bind::Undo, ev, Some(&*tx)) {
-            // Undo/Redo outside an editable Preview stays with the focused editor.
+            // Undo/Redo outside Preview stays with the focused editor.
             done(if ev.mods.shift { Bind::Redo } else { Bind::Undo }, "refused_not_preview", false);
         }
         false
