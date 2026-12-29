@@ -425,5 +425,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     quick_open::render(s, &k, &mut overlays);
     overlay::render_toasts(s, &k, [width, height], &mut overlays);
     narrow::render_drawers(s, &k, &p, [width, height], &mut overlays);
+    s.startup_note_first_frame();
     motion.apply_root(overlay::mount_root(root, overlays))
 }

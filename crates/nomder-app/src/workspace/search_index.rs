@@ -340,6 +340,29 @@ impl State {
         self.slots.touch(&SEARCH);
     }
 
+    /// Post-first-frame deferred warmup of the Quick Open path index (#176, #201).
+    /// Only indexes when workspace roots are already mounted; bounded by `BuildBudget`.
+    pub(crate) fn warm_search_index_if_roots(&mut self) -> bool {
+        let live: Vec<(String, PathBuf)> = self
+            .folders
+            .tree
+            .children(None)
+            .filter_map(|id| {
+                self.folders
+                    .tree
+                    .get(id)
+                    .map(|n| (id.to_owned(), n.path.clone()))
+            })
+            .collect();
+        if live.is_empty() {
+            return false;
+        }
+        let host = self.search_host_mut();
+        host.sync_roots(&live);
+        host.ensure_index();
+        true
+    }
+
     /// Open Quick Open (Go to File). Entry point is the Mod+P shortcut / More menu
     /// command — no toolbar button is added or moved.
     pub(crate) fn open_quick_open(&mut self, tx: &mut rune::Tx) {

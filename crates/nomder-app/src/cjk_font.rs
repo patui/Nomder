@@ -104,21 +104,56 @@ fn load(candidates: Vec<Candidate>) -> Option<InstalledCjk> {
     })
 }
 
+static CJK: OnceLock<Option<InstalledCjk>> = OnceLock::new();
+
 pub(crate) fn installed() -> Option<&'static InstalledCjk> {
-    static CJK: OnceLock<Option<InstalledCjk>> = OnceLock::new();
     CJK.get_or_init(|| load(candidates())).as_ref()
 }
 
-pub(crate) fn preload() {
-    let _ = installed();
+/// Start loading OS CJK fonts without blocking the first interactive frame (#176).
+/// In production builds, disk reads run on a dedicated background thread and wake
+/// the window once ready; tests remain synchronous and deterministic.
+pub(crate) fn preload_async(wake: rune::Waker) {
+    #[cfg(test)]
+    {
+        let _ = wake;
+        let _ = installed();
+    }
+    #[cfg(not(test))]
+    {
+        if CJK.get().is_some() {
+            return;
+        }
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        if STARTED.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("nomder-cjk-font".into())
+            .spawn(move || {
+                let _ = installed();
+                wake();
+            });
+    }
 }
 
 pub(crate) fn register(tx: &mut Tx) -> bool {
     static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.load(Ordering::Acquire) {
+        return false;
+    }
+    #[cfg(not(test))]
+    let Some(loaded) = CJK.get() else {
+        return false;
+    };
+    #[cfg(not(test))]
+    let fonts = loaded.as_ref();
+    #[cfg(test)]
+    let fonts = installed();
     if DONE.swap(true, Ordering::SeqCst) {
         return false;
     }
-    let Some(fonts) = installed() else {
+    let Some(fonts) = fonts else {
         return false;
     };
     let families = tx.add_font(Arc::clone(&fonts.regular));
