@@ -11,6 +11,10 @@
 //! - All Nomder multi-caret transactions therefore validate atomically through
 //!   `nomder_core::multi_caret` and commit in a single `TextEdit::undo_group` over the
 //!   one canonical source buffer.
+//! - When secondary carets are active, Source / Split source-side typing, Backspace,
+//!   Delete, Tab / Shift+Tab indent, Enter, and text paste are intercepted and routed
+//!   through that planner (single undo group). Single-caret editing and IME composition
+//!   stay on the pinned Rune native path; Live Edit and Preview are untouched.
 
 use std::time::Instant;
 
@@ -37,6 +41,10 @@ pub(crate) struct MultiCaretSlot {
 }
 
 static MULTI_CARET: Slot<MultiCaretSlot> = Slot::new();
+
+/// Matches pinned Rune `CodeEditor` default `IndentStyle::Spaces(4)`.
+const SOURCE_INDENT_UNIT: &str = "    ";
+const SOURCE_INDENT_WIDTH: usize = 4;
 
 pub(crate) fn register_slots(slots: &mut StateSlots) {
     slots.register(&MULTI_CARET, MultiCaretSlot::default());
@@ -146,7 +154,7 @@ impl State {
         Some((EditGuards { read_only, composing, guarded }, edit.carets().len(), edit.content_revision()))
     }
 
-    /// Source-editor key handler for #225 shortcuts registered in `keymap.rs`.
+    /// Source-editor key handler for #225 shortcuts and multi-caret edit routing.
     pub(crate) fn multi_caret_source_key(&mut self, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if keymap::matches(Bind::AddNextOccurrence, ev, Some(&*tx)) {
             let ok = self.multi_caret_add_next_occurrence(id);
@@ -181,7 +189,76 @@ impl State {
                 return true;
             }
         }
-        false
+        self.multi_caret_source_edit_key(id, ev, tx)
+    }
+
+    /// Routes real Source / Split typing, erase, indent, and Enter through the
+    /// transactional planner when secondary carets are active. Returns `false` for
+    /// single-caret editing and during IME composition so pinned Rune stays in charge.
+    fn multi_caret_source_edit_key(&mut self, id: u64, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let m = ev.mods;
+        if m.cmd || m.ctrl || m.alt || m.logo {
+            return false;
+        }
+        {
+            let Some(d) = self.docs.iter().find(|d| d.id == id && d.resident()) else {
+                return false;
+            };
+            let edit = d.editor();
+            if !edit.has_extra_carets() {
+                return false;
+            }
+            // Never intercept IME composition unsafely — leave the native path alone.
+            if edit.is_composing() || edit.preedit().is_some() {
+                return false;
+            }
+        }
+
+        let result = match &ev.key {
+            Key::Text(text) if !text.is_empty() => self.multi_caret_insert(id, text, tx),
+            Key::Backspace if !m.shift => self.multi_caret_backspace(id, tx),
+            Key::Delete if !m.shift => self.multi_caret_delete_forward(id, tx),
+            Key::Tab if !m.shift => self.multi_caret_indent(id, SOURCE_INDENT_UNIT, tx),
+            Key::Tab if m.shift => self.multi_caret_outdent(id, SOURCE_INDENT_WIDTH, tx),
+            Key::Enter if !m.shift => self.multi_caret_insert(id, "\n", tx),
+            _ => return false,
+        };
+        match result {
+            Ok(()) => true,
+            // Let IME keep composing if a race flips composing after the pre-check.
+            Err(BatchRejectReason::Composing) => false,
+            // Consume the key on other rejects so Rune native multi-caret cannot partially apply.
+            Err(_) => true,
+        }
+    }
+
+    pub(crate) fn multi_caret_source_paste(
+        &mut self,
+        id: u64,
+        content: &rune::ClipboardContent,
+        tx: &mut Tx,
+    ) -> bool {
+        let text = content.text();
+        if text.is_empty() {
+            return false;
+        }
+        {
+            let Some(d) = self.docs.iter().find(|d| d.id == id && d.resident()) else {
+                return false;
+            };
+            let edit = d.editor();
+            if !edit.has_extra_carets() {
+                return false;
+            }
+            if edit.is_composing() || edit.preedit().is_some() {
+                return false;
+            }
+        }
+        match self.multi_caret_paste(id, text, tx) {
+            Ok(()) => true,
+            Err(BatchRejectReason::Composing) => false,
+            Err(_) => true,
+        }
     }
 
     /// Collapses extra carets on document `id` back to primary, recording a privacy-safe diagnostic.
