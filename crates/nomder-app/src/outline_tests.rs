@@ -1318,15 +1318,15 @@ Text body.
                     !overlaps(toggle, task),
                     "{label}: collapsed Outline toggle {toggle:?} overlaps first task {task:?}"
                 );
+                let before = rt.state.active_doc().unwrap().editor().text.clone();
                 click_rect(&mut rt, task);
                 assert_eq!(
                     rt.state.active_doc().unwrap().editor().text,
-                    source.replacen("- [ ]", "- [x]", 1),
-                    "{label}: clicking the first task checkbox must toggle it"
+                    before,
+                    "{label}: Preview task checkbox must stay read-only (#252)"
                 );
                 assert!(!rt.state.outline, "{label}: checkbox click must not open Outline");
-                chord_undo(&mut rt);
-                assert_eq!(rt.state.active_doc().unwrap().editor().text, source, "{label}: undo");
+                assert!(!rt.state.active_doc().unwrap().dirty(), "{label}: Preview stays clean");
             } else {
                 let toolbar = outline_rect(&rt, "markdown-format-toolbar");
                 assert!(
@@ -1400,20 +1400,18 @@ Text body.
             }
             // Wide side-by-side keeps the document interactive with Outline open.
             // Narrow drawers cover the document with a dismiss scrim (#206).
-            if task_mode != Mode::Live && !narrow {
+            // Preview surfaces stay read-only (#252); Live Edit keeps its own checkbox path.
+            if matches!(task_mode, Mode::Preview | Mode::Split) && !narrow {
                 let task = first_task_rect(&rt);
+                let before = rt.state.active_doc().unwrap().editor().text.clone();
                 click_rect(&mut rt, task);
                 assert_eq!(
                     rt.state.active_doc().unwrap().editor().text,
-                    source.replacen("- [ ]", "- [x]", 1),
-                    "{label}: first task checkbox stays clickable with Outline open"
+                    before,
+                    "{label}: Preview surface task checkbox stays read-only with Outline open (#252)"
                 );
             }
         }
     }
 }
 
-fn chord_undo(rt: &mut rune::Runtime<crate::workspace::State>) {
-    rt.key(KeyEvent { key: Key::Command('z'), mods: Mods::CMD });
-    settle(rt);
-}

@@ -2072,23 +2072,36 @@ fn preview_shows_raw_html_as_text_and_keeps_code_urls_clickable() {
 }
 
 #[test]
-fn editable_preview_task_toggle_writes_source_and_undo_restores_it() {
+fn preview_task_checkboxes_are_strictly_read_only() {
+    // #252: Preview (default mode) must not mutate source via task checkboxes.
     let f = Fixture::new();
-    let a = f.file("tasks.md", "- [ ] Ship it\n- [x] Done\n");
+    let source = "- [ ] Ship it\n- [x] Done\n";
+    let a = f.file("tasks.md", source);
     let mut rt = runtime(&[a]);
     settle(&mut rt);
-    let box_ = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.role == "checkbox" && e.label.as_deref() == Some("Ship it"))
-        .expect("open task");
-    rt.pointer_down(box_.rect[0] + 4., box_.rect[1] + 4.);
-    rt.pointer_up(box_.rect[0] + 4., box_.rect[1] + 4.);
-    settle(&mut rt);
-    assert_eq!(rt.state.docs[1].editor().text, "- [x] Ship it\n- [x] Done\n");
+    assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Preview);
+    let before = rt.state.docs[1].editor().text.clone();
+    let rev = rt.state.docs[1].editor().content_revision();
+    for label in ["Ship it", "Done"] {
+        let box_ = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.role == "checkbox" && e.label.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("missing task checkbox {label}"));
+        rt.pointer_down(box_.rect[0] + 4., box_.rect[1] + 4.);
+        rt.pointer_up(box_.rect[0] + 4., box_.rect[1] + 4.);
+        settle(&mut rt);
+    }
+    assert_eq!(rt.state.docs[1].editor().text, before, "Preview must not toggle tasks");
+    assert_eq!(
+        rt.state.docs[1].editor().content_revision(),
+        rev,
+        "Preview checkbox clicks must not touch undo history"
+    );
+    assert!(!rt.state.docs[1].dirty(), "Preview must stay clean");
     chord(&mut rt, 'z', false);
     settle(&mut rt);
-    assert_eq!(rt.state.docs[1].editor().text, "- [ ] Ship it\n- [x] Done\n");
+    assert_eq!(rt.state.docs[1].editor().text, source, "Preview undo must not mutate");
 }
 
 #[test]

@@ -516,7 +516,6 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let code_frame_key = (preview_id, copied, r.id, r.dark, r.high_contrast, code_folds.clone());
         let dark = s.is_dark();
         let image_base = base.clone();
-        let editable = d.editable();
         let doc_id = d.id;
         let mut builder = builder
             .dialect(dialect())
@@ -649,21 +648,9 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 // HTTP(S) opens in the browser; #anchors and relative documents navigate inside Nomder.
                 s.follow_preview_link(url, tx);
             });
-        if editable {
-            builder = builder.on_task_tx(move |s: &mut State, _, offset, checked, tx| {
-                let Some(d) = s.docs.iter_mut().find(|d| d.id == doc_id) else {
-                    return;
-                };
-                if !d.toggle_task(offset.saturating_add(rest), checked) {
-                    return;
-                }
-                d.refresh_markdown();
-                s.search_index = None;
-                s.note_edit(doc_id, tx);
-            });
-        } else {
-            builder = builder.tasks_read_only();
-        }
+        // Preview surfaces (standalone Preview and Split's preview pane) are
+        // strictly read-only (#252): never bind task toggles that mutate source.
+        builder = builder.tasks_read_only();
         builder.render_str_with_table_width(&style, body, body_width.map(|w| w as f32))
     };
     if !windowed && disk_hit.is_none() && !d.literal_page() {
