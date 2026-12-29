@@ -2,6 +2,7 @@
 //! The closed picker neither creates rows nor touches document payloads.
 use super::{path_label::display_path, tab_window, theme::Palette};
 use crate::workspace::State;
+use nomder_core::search::file_rank::rank_titled_paths;
 use rune::{Color, Cursor, El, Icon, icon, row};
 use rune_kit::{Combobox, ComboboxOption, Kit, Placement};
 
@@ -59,6 +60,11 @@ pub(super) fn button(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) ->
     .placement(Placement::BottomEnd)
     .width(380.)
     .max_height(300.)
+    .filter_with(|options, query| {
+        rank_titled_paths(options.len(), query, |i| {
+            (options[i].label.as_str(), options[i].detail.as_str())
+        })
+    })
     .on_choose(|s, id, tx| {
         if let Ok(id) = id.parse()
             && s.activate_tab(id)

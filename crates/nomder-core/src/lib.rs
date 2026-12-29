@@ -19,6 +19,7 @@ pub mod outline;
 pub mod paging;
 pub mod preview_style;
 pub mod recent;
+pub mod search;
 pub mod semantic_windows;
 pub mod session;
 pub mod settings_pref;

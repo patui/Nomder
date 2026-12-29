@@ -331,6 +331,9 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
             s.show_recent(tx);
         }
         done(Bind::Recent, "success", true)
+    } else if keymap::matches(Bind::QuickOpen, ev, Some(&*tx)) {
+        s.open_quick_open(tx);
+        done(Bind::QuickOpen, "success", true)
     } else if keymap::matches(Bind::Find, ev, Some(&*tx)) {
         reveal_find(s, tx);
         done(Bind::Find, "success", true)

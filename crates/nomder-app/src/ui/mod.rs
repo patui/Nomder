@@ -21,6 +21,7 @@ mod files_tests;
 pub(crate) mod history_view;
 pub(crate) mod motion;
 pub(crate) mod outline;
+pub(crate) mod quick_open;
 pub(crate) mod overlay;
 pub(crate) mod narrow;
 #[cfg(any(target_os = "windows", test))]
@@ -421,6 +422,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     typography::indicator(s, &k, [width, height], &mut overlays);
     files::create_dialog(s,&k,&mut overlays);
     files::trash_dialog(s,&k,&mut overlays);
+    quick_open::render(s, &k, &mut overlays);
     overlay::render_toasts(s, &k, [width, height], &mut overlays);
     narrow::render_drawers(s, &k, &p, [width, height], &mut overlays);
     motion.apply_root(overlay::mount_root(root, overlays))

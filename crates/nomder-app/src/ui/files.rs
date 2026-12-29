@@ -37,7 +37,7 @@ fn folder_menu(s:&State,k:&Kit,overlays:&mut Vec<El>)->El{
             .disabled(!s.folders.can_create() || s.file_picker_is_open() || s.pending_close.is_some())
             .on_select_tx(|s:&mut State,tx|{s.folders.menu_open=false;s.folders.begin_import(tx);}))
         .item(MenuItem::new(label).key("workspace-remove-root").disabled(target.is_none()||!s.folders.can_remove_root())
-            .on_select_tx(move|s:&mut State,_|{s.folders.menu_open=false;if let Some(id)=&target{if s.folders.remove_root(id){s.persist_folder_workspace();}} }))
+            .on_select_tx(move|s:&mut State,_|{s.folders.menu_open=false;if let Some(id)=&target{if s.folders.remove_root(id){s.note_workspace_root_removed();s.persist_folder_workspace();}} }))
         .open(s.folders.menu_open).on_close(|s:&mut State|s.folders.menu_open=false).build(k,overlays)
 }
 
@@ -175,7 +175,7 @@ fn perform_action(s:&mut State,id:&str,action:Action,tx:&mut Tx){
         Action::NewNote=>s.folders.begin_create(false,tx),
         Action::NewFolder=>s.folders.begin_create(true,tx),
         Action::Import=>s.folders.begin_import(tx),
-        Action::RemoveRoot=>{if s.folders.remove_root(id){s.persist_folder_workspace();}},
+        Action::RemoveRoot=>{if s.folders.remove_root(id){s.note_workspace_root_removed();s.persist_folder_workspace();}},
         Action::CopyPath|Action::Reveal=>match s.folders.checked_node(id){
             Ok((path,_))=>if matches!(action,Action::CopyPath){tx.copy(path.to_string_lossy().into_owned());}else if let Err(e)=tx.reveal_path(&path){s.folders.action_notice=Some(e.to_string());},
             Err(error)=>s.folders.action_notice=Some(error),

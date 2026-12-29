@@ -631,9 +631,9 @@ fn visible_rows(doc: &Document, source: Rows<'_>) -> Vec<usize> {
             return rows.clone();
         }
     }
-    let needle = query.to_lowercase();
+    let needle = nomder_core::search::case_fold::fold_str(query);
     let rows: Vec<usize> = (0..source.len())
-        .filter(|&i| title_at(source, i).to_lowercase().contains(&needle))
+        .filter(|&i| nomder_core::search::case_fold::fold_str(title_at(source, i)).contains(&needle))
         .collect();
     *cache.borrow_mut() = Some((doc.preview_revision, source.epoch(), query.to_owned(), rows.clone()));
     rows

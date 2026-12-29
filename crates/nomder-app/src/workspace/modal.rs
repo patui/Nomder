@@ -23,6 +23,7 @@ pub(crate) enum ModalKind {
     ImageViewer,
     FilesCreate,
     FilesTrash,
+    QuickOpen,
 }
 
 impl ModalKind {
@@ -37,6 +38,7 @@ impl ModalKind {
             Self::ImageViewer => "image_viewer",
             Self::FilesCreate => "files_create",
             Self::FilesTrash => "files_trash",
+            Self::QuickOpen => "quick_open",
         }
     }
 }
@@ -112,6 +114,9 @@ impl State {
         }
         if self.folders.trash.is_some() {
             return Some(ModalKind::FilesTrash);
+        }
+        if self.search_host().is_open() {
+            return Some(ModalKind::QuickOpen);
         }
         None
     }
@@ -292,6 +297,12 @@ impl State {
             | ModalKind::MermaidDraft
             | ModalKind::FilesCreate
             | ModalKind::FilesTrash => Some(false),
+            ModalKind::QuickOpen => {
+                if crate::ui::quick_open::on_key(self, ev, tx) {
+                    return Some(true);
+                }
+                Some(false)
+            }
         }
     }
 }
