@@ -160,10 +160,28 @@ impl State {
 
     /// Settings toggle. Returns false when the last enabled mode would be disabled.
     pub(crate) fn set_view_mode_available(&mut self, mode: ViewMode, on: bool) -> bool {
-        let Some(next) = self.available_modes().with(mode, on) else {
-            return false;
+        // #191: Intent -> Validate -> ApplyEffect -> PersistOutcome through the
+        // shared settings pipeline and the unchanged view-modes-v1 store.
+        use nomder_core::settings_pref::{self, PersistOutcome, ViewModeApply};
+        let report = match settings_pref::apply_view_mode(&mut self.view_modes, mode, on) {
+            ViewModeApply::Rejected(_) => return false,
+            ViewModeApply::Applied(report) => report,
         };
-        if let Err(error) = self.view_modes.set(next) {
+        let result = report.result;
+        crate::app_log::app_log!(
+            match result.outcome {
+                PersistOutcome::Failed => crate::app_log::Level::Warn,
+                _ => crate::app_log::Level::Info,
+            },
+            "settings_pref",
+            "persist",
+            "domain" => crate::app_log::Value::Code(result.domain.id()),
+            "key" => crate::app_log::Value::Code(settings_pref::view_mode_key(mode).id()),
+            "outcome" => crate::app_log::Value::Code(result.outcome.code()),
+            "version" => crate::app_log::Value::Count(result.domain_version),
+        );
+        if result.outcome == PersistOutcome::Failed {
+            let error = report.persist_error.as_deref().unwrap_or("write failed");
             self.status = format!("Could not save available view modes: {error}");
         }
         self.enforce_view_modes();

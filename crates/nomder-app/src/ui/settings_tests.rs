@@ -350,3 +350,118 @@ fn file_associations_section_is_listed_between_images_and_system() {
     assert!(rt.find("settings-associations").is_none());
     assert!(rt.find("settings-diagnostics").is_some());
 }
+
+#[test]
+fn settings_sections_keep_every_control_reachable_and_in_order_after_unification() {
+    // #191 regression: routing the remaining persisted preferences through the
+    // shared pipeline must not move, rename or drop any Settings control.
+    let mut rt = runtime(&[]);
+    rt.key(command(','));
+    settle(&mut rt);
+    let present = |rt: &rune::Runtime<crate::workspace::State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+    };
+    let nav = [
+        "settings-appearance",
+        "settings-editing",
+        "settings-images",
+        "settings-file-associations",
+        "settings-system",
+        "settings-about",
+    ];
+    let mut last = f32::MIN;
+    for key in nav {
+        let rect = present(&rt, key).unwrap_or_else(|| panic!("{key} missing"));
+        assert!(rect[1] > last, "{key} moved out of sidebar order");
+        last = rect[1];
+    }
+    let sections: [(&str, &[&str]); 5] = [
+        (
+            "settings-appearance",
+            &[
+                "settings-nomder",
+                "settings-github",
+                "settings-editor-family-value-trigger",
+                "settings-preview-family-value-trigger",
+                "settings-view-mode-source-show",
+                "settings-view-mode-source-hide",
+                "settings-view-mode-live-show",
+                "settings-view-mode-live-hide",
+                "settings-view-mode-split-show",
+                "settings-view-mode-split-hide",
+                "settings-view-mode-preview-show",
+                "settings-view-mode-preview-hide",
+            ],
+        ),
+        ("settings-images", &["settings-cache", "settings-offline", "settings-clear"]),
+        ("settings-system", &[
+            "settings-diagnostics",
+            "settings-open-log",
+            "settings-export-diagnostics",
+            "settings-clear-logs",
+        ]),
+        ("settings-editing", &[]),
+        ("settings-about", &["settings-about-name", "settings-about-version"]),
+    ];
+    for (section, keys) in sections {
+        rt.click(section);
+        settle(&mut rt);
+        let mut previous = f32::MIN;
+        for key in keys {
+            rt.update(|_, tx| tx.scroll_into_view(*key));
+            settle(&mut rt);
+            let rect = present(&rt, key).unwrap_or_else(|| panic!("{key} missing in {section}"));
+            assert!(rect[2] > 0. && rect[3] > 0., "{key} has no size");
+            if section != "settings-appearance" || !key.ends_with("-hide") {
+                assert!(rect[1] >= previous, "{key} moved above the previous control");
+                previous = rect[1];
+            }
+        }
+        assert!(present(&rt, "settings-back").is_some());
+    }
+    // Editor and Preview font controls stay separate.
+    rt.click("settings-appearance");
+    settle(&mut rt);
+    let editor = present(&rt, "settings-editor-family-value-trigger").unwrap();
+    let preview = present(&rt, "settings-preview-family-value-trigger").unwrap();
+    assert!(preview[1] > editor[1]);
+}
+
+#[test]
+fn settings_view_mode_and_remote_image_changes_keep_existing_behavior() {
+    let mut rt = runtime(&[]);
+    rt.key(command(','));
+    settle(&mut rt);
+    use nomder_core::view_modes::ViewMode;
+    rt.update(|s, _| {
+        assert!(s.set_view_mode_available(ViewMode::Split, false));
+        assert!(s.set_view_mode_available(ViewMode::Source, false));
+        assert!(s.set_view_mode_available(ViewMode::Live, false));
+        // Last enabled mode is refused and stays available.
+        assert!(!s.set_view_mode_available(ViewMode::Preview, false));
+        // Re-selecting the current value is accepted.
+        assert!(s.set_view_mode_available(ViewMode::Preview, true));
+    });
+    settle(&mut rt);
+    let available = rt.state.available_modes();
+    assert!(available.is_last(ViewMode::Preview));
+    rt.update(|s, _| {
+        for mode in [ViewMode::Split, ViewMode::Source, ViewMode::Live] {
+            assert!(s.set_view_mode_available(mode, true));
+        }
+    });
+    assert_eq!(rt.state.available_modes().count(), 4);
+
+    rt.click("settings-images");
+    settle(&mut rt);
+    let before = rt.state.remote_images.borrow().enabled(true);
+    rt.click("settings-offline");
+    settle(&mut rt);
+    assert_eq!(rt.state.remote_images.borrow().enabled(true), !before);
+    rt.click("settings-offline");
+    settle(&mut rt);
+    assert_eq!(rt.state.remote_images.borrow().enabled(true), before);
+}

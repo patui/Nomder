@@ -91,12 +91,17 @@ fn apply(s: &mut State, next: Preferences) {
                     "Typography could not be saved: {}",
                     report.persist_error.as_deref().unwrap_or("write failed")
                 ),
-                PersistOutcome::Unchanged | PersistOutcome::Saved | PersistOutcome::NoStorage => {
+                PersistOutcome::Unchanged
+                | PersistOutcome::Saved
+                | PersistOutcome::NoStorage
+                | PersistOutcome::Queued => {
                     String::new()
                 }
             }
         }
         Err(ValidationError::InvalidFontFamily { message, .. }) => message,
+        // Appearance intents only validate font families.
+        Err(_) => String::new(),
     };
 }
 

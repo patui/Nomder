@@ -231,6 +231,13 @@ impl RemoteImages {
             s.finish_settings();
         }
     }
+    /// Settings generation of the remote image service (0 without a service).
+    pub(crate) fn settings_generation(&self) -> u64 {
+        self.service.as_ref().map_or(0, |s| s.settings_generation())
+    }
+    pub(crate) fn has_service(&self) -> bool {
+        self.service.is_some()
+    }
     pub(crate) fn setting(&mut self, which: u8) {
         if let Some(s) = &self.service {
             s.settings(which);

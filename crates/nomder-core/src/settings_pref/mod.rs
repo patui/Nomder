@@ -1,15 +1,17 @@
-//! Store-backed settings preference descriptors and intent outcomes (#191 Phase A).
+//! Store-backed settings preference descriptors and intent outcomes (#191).
 //!
 //! Reuses Nomder's existing domain stores and atomic wire formats. Does not
-//! introduce write-behind, redesign Settings UI, move controls, or depend on
-//! unfinished #131 document lifecycle contracts. Document/session-adjacent
-//! preferences (view modes, autosave) stay outside this pipeline until those
-//! contracts land.
+//! introduce write-behind, redesign Settings UI, or move controls. The
+//! persisted Settings preferences (theme, appearance/typography, preview
+//! style, available view modes, remote image cache/offline) all report their
+//! durable result through this shared vocabulary. Session-only status
+//! (autosave, draft recovery), platform actions (file associations) and
+//! diagnostic actions are not preferences and have no store.
 //!
 //! Pipeline per representative control: Intent → Validate → ApplyEffect →
 //! PersistOutcome, stamped by preference domain and a domain revision.
 
-use crate::{appearance, preview_style, theme};
+use crate::{appearance, preview_style, theme, view_modes};
 
 #[cfg(test)]
 mod tests;
@@ -20,6 +22,8 @@ pub enum PreferenceDomain {
     Theme,
     Appearance,
     PreviewStyle,
+    ViewModes,
+    RemoteImages,
 }
 
 impl PreferenceDomain {
@@ -28,6 +32,8 @@ impl PreferenceDomain {
             Self::Theme => "theme",
             Self::Appearance => "appearance",
             Self::PreviewStyle => "preview_style",
+            Self::ViewModes => "view_modes",
+            Self::RemoteImages => "remote_images",
         }
     }
 
@@ -36,6 +42,8 @@ impl PreferenceDomain {
             Self::Theme => "theme-v1",
             Self::Appearance => "appearance-v1",
             Self::PreviewStyle => "preview-style-v1",
+            Self::ViewModes => "view-modes-v1",
+            Self::RemoteImages => "image-cache-settings-v1",
         }
     }
 }
@@ -51,6 +59,12 @@ pub enum PreferenceKey {
     EditorSize,
     PreviewFamily,
     PreviewPercent,
+    ViewModeSource,
+    ViewModeLive,
+    ViewModeSplit,
+    ViewModePreview,
+    RemoteImageCache,
+    RemoteImageOffline,
 }
 
 impl PreferenceKey {
@@ -64,6 +78,12 @@ impl PreferenceKey {
             Self::EditorSize => "editor_size",
             Self::PreviewFamily => "preview_family",
             Self::PreviewPercent => "preview_percent",
+            Self::ViewModeSource => "view_mode_source",
+            Self::ViewModeLive => "view_mode_live",
+            Self::ViewModeSplit => "view_mode_split",
+            Self::ViewModePreview => "view_mode_preview",
+            Self::RemoteImageCache => "remote_image_cache",
+            Self::RemoteImageOffline => "remote_image_offline",
         }
     }
 }
@@ -77,9 +97,10 @@ pub struct PreferenceDescriptor {
     pub restart_required: bool,
 }
 
-/// Catalog of store-backed preferences covered by Phase A. Navigation, About,
-/// File associations, view modes, and session-only toggles are intentionally
-/// absent until later batches.
+/// Catalog of every persisted Settings preference. Navigation, About, File
+/// associations (platform registration), diagnostics actions, and the
+/// session-only Editing status are intentionally absent: none of them stores a
+/// preference.
 pub const CATALOG: &[PreferenceDescriptor] = &[
     PreferenceDescriptor {
         key: PreferenceKey::ThemeVariant,
@@ -129,7 +150,53 @@ pub const CATALOG: &[PreferenceDescriptor] = &[
         label: "Preview zoom",
         restart_required: false,
     },
+    PreferenceDescriptor {
+        key: PreferenceKey::ViewModeSource,
+        domain: PreferenceDomain::ViewModes,
+        label: "Source Editor",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::ViewModeLive,
+        domain: PreferenceDomain::ViewModes,
+        label: "Live Edit",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::ViewModeSplit,
+        domain: PreferenceDomain::ViewModes,
+        label: "Split View",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::ViewModePreview,
+        domain: PreferenceDomain::ViewModes,
+        label: "Preview",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::RemoteImageCache,
+        domain: PreferenceDomain::RemoteImages,
+        label: "Cache images on disk",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::RemoteImageOffline,
+        domain: PreferenceDomain::RemoteImages,
+        label: "Offline mode",
+        restart_required: false,
+    },
 ];
+
+/// Preference key of one Available View Modes row.
+pub const fn view_mode_key(mode: view_modes::ViewMode) -> PreferenceKey {
+    match mode {
+        view_modes::ViewMode::Source => PreferenceKey::ViewModeSource,
+        view_modes::ViewMode::Live => PreferenceKey::ViewModeLive,
+        view_modes::ViewMode::Split => PreferenceKey::ViewModeSplit,
+        view_modes::ViewMode::Preview => PreferenceKey::ViewModePreview,
+    }
+}
 
 pub fn descriptor(key: PreferenceKey) -> Option<&'static PreferenceDescriptor> {
     CATALOG.iter().find(|row| row.key == key)
@@ -141,6 +208,34 @@ pub enum SettingsIntent {
     Theme(theme::ThemePreference),
     Appearance(appearance::Preferences),
     PreviewStyle(preview_style::Style),
+    /// Show or hide one ordinary view mode.
+    ViewMode { mode: view_modes::ViewMode, on: bool },
+    /// Toggle one remote image setting (cache on disk or offline mode).
+    RemoteImage(RemoteImageSetting),
+}
+
+/// The two persisted remote image preferences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum RemoteImageSetting {
+    CacheOnDisk,
+    Offline,
+}
+
+impl RemoteImageSetting {
+    /// Settings checkbox index used by the remote image service.
+    pub const fn from_index(which: u8) -> Option<Self> {
+        match which {
+            0 => Some(Self::CacheOnDisk),
+            1 => Some(Self::Offline),
+            _ => None,
+        }
+    }
+    pub const fn key(self) -> PreferenceKey {
+        match self {
+            Self::CacheOnDisk => PreferenceKey::RemoteImageCache,
+            Self::Offline => PreferenceKey::RemoteImageOffline,
+        }
+    }
 }
 
 impl SettingsIntent {
@@ -149,6 +244,8 @@ impl SettingsIntent {
             Self::Theme(_) => PreferenceDomain::Theme,
             Self::Appearance(_) => PreferenceDomain::Appearance,
             Self::PreviewStyle(_) => PreferenceDomain::PreviewStyle,
+            Self::ViewMode { .. } => PreferenceDomain::ViewModes,
+            Self::RemoteImage(_) => PreferenceDomain::RemoteImages,
         }
     }
 }
@@ -158,6 +255,10 @@ impl SettingsIntent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ValidationError {
     InvalidFontFamily { which: FontTarget, message: String },
+    /// Hiding this mode would leave no ordinary view mode available.
+    LastViewMode { mode: view_modes::ViewMode },
+    /// Not a remote image preference index (for example the cache purge action).
+    UnknownRemoteImageSetting { index: u8 },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -181,6 +282,9 @@ pub enum PersistOutcome {
     Saved,
     Unchanged,
     NoStorage,
+    /// Accepted and handed to the store's background writer; the durable
+    /// result is not known synchronously.
+    Queued,
     Failed,
 }
 
@@ -190,6 +294,7 @@ impl PersistOutcome {
             Self::Saved => "saved",
             Self::Unchanged => "unchanged",
             Self::NoStorage => "no_storage",
+            Self::Queued => "queued",
             Self::Failed => "failed",
         }
     }
@@ -216,7 +321,10 @@ pub struct ApplyReport {
 /// Validate an intent without mutating stores.
 pub fn validate(intent: &SettingsIntent) -> Result<(), ValidationError> {
     match intent {
-        SettingsIntent::Theme(_) | SettingsIntent::PreviewStyle(_) => Ok(()),
+        SettingsIntent::Theme(_)
+        | SettingsIntent::PreviewStyle(_)
+        | SettingsIntent::ViewMode { .. }
+        | SettingsIntent::RemoteImage(_) => Ok(()),
         SettingsIntent::Appearance(prefs) => {
             if let Err(message) = appearance::family_name(&prefs.editor_family) {
                 return Err(ValidationError::InvalidFontFamily {
@@ -348,5 +456,84 @@ pub fn theme_command_result(ev: &theme::ThemeEvent) -> Option<CommandResult> {
         domain: PreferenceDomain::Theme,
         outcome,
         domain_version: ev.generation,
+    })
+}
+
+fn view_modes_version(available: view_modes::Available) -> u64 {
+    view_modes::ALL.iter().fold(0u64, |mask, mode| {
+        mask | (u64::from(available.enabled(*mode)) << mode.index())
+    })
+}
+
+/// Result of an Available View Modes intent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewModeApply {
+    /// Validation refused the intent; nothing changed and nothing was written.
+    Rejected(ValidationError),
+    Applied(ApplyReport),
+}
+
+/// Intent, Validate, ApplyEffect, PersistOutcome for one Available View Modes
+/// row, through the existing view-modes-v1 store. The store applies the choice
+/// in memory even when the write fails; the caller still runs the existing
+/// document mode fallback afterwards, exactly as before.
+pub fn apply_view_mode(
+    store: &mut view_modes::Store,
+    mode: view_modes::ViewMode,
+    on: bool,
+) -> ViewModeApply {
+    let before = store.current();
+    let Some(next) = before.with(mode, on) else {
+        return ViewModeApply::Rejected(ValidationError::LastViewMode { mode });
+    };
+    let unchanged = before == next;
+    let has_storage = store.has_storage();
+    // Always delegate to the store so re-selecting the current value retries a prior failed write.
+    match store.set(next) {
+        Ok(()) => ViewModeApply::Applied(ApplyReport {
+            result: CommandResult {
+                domain: PreferenceDomain::ViewModes,
+                outcome: if unchanged {
+                    PersistOutcome::Unchanged
+                } else if has_storage {
+                    PersistOutcome::Saved
+                } else {
+                    PersistOutcome::NoStorage
+                },
+                domain_version: view_modes_version(store.current()),
+            },
+            persist_error: None,
+        }),
+        Err(message) => ViewModeApply::Applied(ApplyReport {
+            result: CommandResult {
+                domain: PreferenceDomain::ViewModes,
+                outcome: PersistOutcome::Failed,
+                domain_version: view_modes_version(store.current()),
+            },
+            persist_error: Some(message),
+        }),
+    }
+}
+
+/// Classify a remote image settings toggle. The remote image service flips the
+/// value immediately and persists image-cache-settings-v1 on its background
+/// writer, so an accepted change is Queued, not Saved. generation is the
+/// service settings generation observed after the toggle (0 without a service).
+pub fn remote_image_toggle_result(
+    index: u8,
+    has_service: bool,
+    generation: u64,
+) -> Result<CommandResult, ValidationError> {
+    let Some(_setting) = RemoteImageSetting::from_index(index) else {
+        return Err(ValidationError::UnknownRemoteImageSetting { index });
+    };
+    Ok(CommandResult {
+        domain: PreferenceDomain::RemoteImages,
+        outcome: if has_service {
+            PersistOutcome::Queued
+        } else {
+            PersistOutcome::NoStorage
+        },
+        domain_version: generation,
     })
 }

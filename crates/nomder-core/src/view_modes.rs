@@ -159,6 +159,9 @@ impl Store {
     pub fn current(&self) -> Available {
         self.current
     }
+    pub fn has_storage(&self) -> bool {
+        self.path.is_some()
+    }
     /// Apply immediately. If storage fails, the choice still applies for this run.
     pub fn set(&mut self, next: Available) -> Result<(), String> {
         if next.count() == 0 {
