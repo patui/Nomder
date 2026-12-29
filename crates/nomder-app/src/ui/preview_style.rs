@@ -15,6 +15,13 @@ pub(super) struct GitHub {
 }
 
 impl GitHub {
+    pub(super) fn text_color(self) -> Color { self.text }
+    pub(super) fn muted_color(self) -> Color { self.muted }
+    pub(super) fn line_color(self) -> Color { self.line }
+    pub(super) fn surface_color(self) -> Color { self.surface }
+}
+
+impl GitHub {
     pub(super) fn new(dark: bool) -> Self {
         if dark {
             Self {

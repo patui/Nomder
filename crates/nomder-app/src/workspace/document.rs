@@ -835,7 +835,7 @@ impl Document {
     pub(crate) fn preview_identity(&self) -> u64 { self.preview_identity }
 
     pub(crate) fn preview_key(&self) -> Option<StreamSourceKey> {
-        let len = self.preview_source().len();
+        let len = nomder_core::frontmatter::split(self.preview_source()).body.len();
         (self.large.is_none() && len >= WINDOWED_PREVIEW_BYTES && self.blocks.len() > 32)
             .then(|| StreamSourceKey::new(self.preview_identity, self.preview_revision, len))
     }

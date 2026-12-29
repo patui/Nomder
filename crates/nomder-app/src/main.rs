@@ -63,6 +63,9 @@ mod find_replace_tests;
 mod diagnostics_tests;
 
 #[cfg(test)]
+mod frontmatter_tests;
+
+#[cfg(test)]
 mod live_edit_tests;
 #[cfg(test)]
 mod live_all_widgets_delete_tests;

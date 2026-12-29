@@ -1,14 +1,22 @@
 use super::{preview_style, scroll_sync};
 use crate::workspace::{Document, Hits, Mode, State};
-use nomder_core::{files::linked_image_in, preview_style::Style};
+use nomder_core::{
+    files::linked_image_in,
+    frontmatter::{self, FrontmatterBlock, FrontmatterProperty, FrontmatterState},
+    preview_style::Style,
+};
 use rune::{
-    Color, El, ScrollSpec, Tx, col, text, tok,
+    Color, El, ScrollSpec, Tx, col, icon, row, text, tok,
 };
 use rune_kit::{
     Kit, Markdown, ScrollBar,
     markdown::{Dialect, MarkdownStyle},
 };
-use std::path::Path;
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::Path,
+};
 
 // Keep the lean existing path for short notes; Rune also requires enough
 // top-level blocks to create a window. Use the same parsed document and styling,
@@ -146,6 +154,185 @@ pub(crate) fn dialect() -> Dialect {
     Dialect::new().html_as_text(true).autolink_code(true)
 }
 
+thread_local! {
+    /// Collapse state for quiet frontmatter property cards, keyed by preview identity.
+    static FRONTMATTER_COLLAPSED: RefCell<HashMap<u64, bool>> = RefCell::new(HashMap::new());
+    /// Dedup privacy-safe frontmatter diagnostics by (identity, revision).
+    static FRONTMATTER_LOGGED: RefCell<Option<(u64, u64)>> = const { RefCell::new(None) };
+}
+
+fn frontmatter_collapsed(identity: u64) -> bool {
+    FRONTMATTER_COLLAPSED.with(|m| m.borrow().get(&identity).copied().unwrap_or(false))
+}
+
+fn toggle_frontmatter(identity: u64) {
+    FRONTMATTER_COLLAPSED.with(|m| {
+        let mut map = m.borrow_mut();
+        let next = !map.get(&identity).copied().unwrap_or(false);
+        map.insert(identity, next);
+    });
+}
+
+fn note_frontmatter(identity: u64, revision: u64, fm: &frontmatter::FrontmatterSplit<'_>) {
+    if fm.state == FrontmatterState::None {
+        return;
+    }
+    let skip = FRONTMATTER_LOGGED.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if *slot == Some((identity, revision)) {
+            true
+        } else {
+            *slot = Some((identity, revision));
+            false
+        }
+    });
+    if skip {
+        return;
+    }
+    crate::app_log::app_log!(
+        crate::app_log::Level::Info,
+        "preview",
+        "frontmatter_parse",
+        "frontmatter_state" => crate::app_log::Value::Code(fm.state.as_str()),
+        "property_count" => crate::app_log::Value::Count(fm.property_count() as u64),
+        "rest_offset" => crate::app_log::Value::Count(fm.rest_offset as u64),
+    );
+}
+
+fn frontmatter_header(
+    s: &State,
+    k: &Kit,
+    identity: u64,
+    fm: &frontmatter::FrontmatterSplit<'_>,
+    github: Option<preview_style::GitHub>,
+) -> Option<El> {
+    note_frontmatter(identity, s.active_doc()?.preview_revision, fm);
+    match &fm.block {
+        Some(FrontmatterBlock::Properties(props)) if !props.is_empty() => {
+            Some(properties_card(s, k, identity, props, github))
+        }
+        Some(FrontmatterBlock::YamlFallback(raw)) => Some(yaml_fallback_card(s, k, raw, github)),
+        Some(FrontmatterBlock::Empty) | Some(FrontmatterBlock::Properties(_)) | None => None,
+    }
+}
+
+fn properties_card(
+    s: &State,
+    k: &Kit,
+    identity: u64,
+    props: &[FrontmatterProperty],
+    github: Option<preview_style::GitHub>,
+) -> El {
+    let tokens = s.theme_tokens();
+    let (muted, border, surface, text_color) = if let Some(g) = github {
+        (g.muted_color(), g.line_color(), g.surface_color(), g.text_color())
+    } else {
+        (
+            super::theme::color(tokens.text_muted),
+            super::theme::color(tokens.divider),
+            super::theme::color(tokens.surface_secondary),
+            super::theme::color(tokens.text_primary),
+        )
+    };
+    let collapsed = frontmatter_collapsed(identity);
+    let glyph = if collapsed { k.glyph.caret_right } else { k.glyph.chevron_down };
+    let count = props.len();
+    let title = if count == 1 { "1 property".into() } else { format!("{count} properties") };
+    let trigger = row()
+        .key(format!("frontmatter-toggle-{identity}"))
+        .w_full()
+        .min_w(0.)
+        .h(28.)
+        .center_y()
+        .gap(6.)
+        .px(8.)
+        .radius(6.)
+        .hover_fill(surface)
+        .help(if collapsed { "Show frontmatter properties" } else { "Hide frontmatter properties" })
+        .child(icon(glyph, 12.).color(muted).a11y_hidden())
+        .child(
+            text(title)
+                .font(tok::type_::LABEL)
+                .color(muted)
+                .selectable(false)
+        )
+        .on_press(move |_: &mut State, tx: &mut Tx| { toggle_frontmatter(identity); tx.live_only(); });
+    let mut card = col()
+        .key(format!("frontmatter-{identity}"))
+        .w_full()
+        .min_w(0.)
+        .mb(12.)
+        .radius(8.)
+        .border(1., border)
+        .fill(surface)
+        .child(trigger);
+    if !collapsed {
+        for prop in props {
+            card = card.child(
+                row()
+                    .w_full()
+                    .min_w(0.)
+                    .px(10.)
+                    .py(4.)
+                    .gap(12.)
+                    .child(
+                        text(prop.key.clone())
+                            .font(tok::type_::LABEL)
+                            .color(muted)
+                            .selectable(true)
+                            .w(120.)
+                    )
+                    .child(
+                        text(prop.value.clone())
+                            .color(text_color)
+                            .selectable(true)
+                            .w(0.)
+                            .grow(1.)
+                            .wrap_anywhere()
+                    ),
+            );
+        }
+    }
+    card
+}
+
+fn yaml_fallback_card(
+    s: &State,
+    k: &Kit,
+    raw: &str,
+    github: Option<preview_style::GitHub>,
+) -> El {
+    let tokens = s.theme_tokens();
+    let (muted, border, surface) = if let Some(g) = github {
+        (g.muted_color(), g.line_color(), g.surface_color())
+    } else {
+        (
+            super::theme::color(tokens.text_muted),
+            super::theme::color(tokens.divider),
+            super::theme::color(tokens.surface_secondary),
+        )
+    };
+    let fence = format!(
+        "```yaml\n{}\n```",
+        raw.trim_end_matches(['\r', '\n'])
+    );
+    let style = content_style(s, k, github);
+    let md = Markdown::borrowed().dialect(dialect()).render_str(&style, &fence);
+    col()
+        .key("frontmatter-yaml-fallback")
+        .w_full()
+        .min_w(0.)
+        .mb(12.)
+        .radius(8.)
+        .border(1., border)
+        .fill(surface)
+        .px(8.)
+        .pt(6.)
+        .pb(4.)
+        .child(text("YAML").font(tok::type_::LABEL).color(muted).selectable(false))
+        .child(md)
+}
+
 fn http_link(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
@@ -220,8 +407,10 @@ fn content_style(s: &State, k: &Kit, github: Option<preview_style::GitHub>) -> M
 
 pub(super) fn table_find_target(s: &State, d: &Document, byte: usize, outer: &str) -> Option<String> {
     let key = d.preview_key()?;
-    let start = block_start_at(d, byte)?;
-    let row = Markdown::cached_windowed_table_body_row(d.preview_source(), key, dialect(), start, byte)?;
+    let fm = frontmatter::split(d.preview_source());
+    let start = block_start_at(d, byte)?.checked_sub(fm.rest_offset)?;
+    let byte = byte.checked_sub(fm.rest_offset)?;
+    let row = Markdown::cached_windowed_table_body_row(fm.body, key, dialect(), start, byte)?;
     let kit = super::theme::kit_for(s);
     let github = (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.is_dark()));
     let style = content_style(s, &kit, github);
@@ -248,16 +437,19 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let network = s.remote_images_enabled;
     // Keep heading keys used by the outline, then key the remaining top-level blocks.
     let windowed = windowed(d);
+    let fm = frontmatter::split(d.preview_source());
+    let rest = fm.rest_offset;
+    let body = fm.body;
     let mut keys: Vec<_> = d
         .outline
         .iter()
         .enumerate()
-        .map(|(i, h)| (h.offset, format!("heading-{}-{i}", d.id)))
+        .filter_map(|(i, h)| h.offset.checked_sub(rest).map(|byte| (byte, format!("heading-{}-{i}", d.id))))
         .collect();
     keys.extend(
         d.blocks
             .iter()
-            .map(|&byte| (byte, scroll_sync::key(d, byte))),
+            .filter_map(|&byte| byte.checked_sub(rest).map(|b| (b, scroll_sync::key(d, byte)))),
     );
     let disk_hit = d.large.as_ref().and_then(|r| {
         let (q, at) = r.hit.as_ref()?;
@@ -270,6 +462,11 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         && disk_hit.is_none()
         && !d.literal_page())
         .then(|| preview_style::GitHub::new(s.is_dark()));
+    let header = if disk_hit.is_none() && !d.literal_page() {
+        frontmatter_header(s, k, d.preview_identity(), &fm, github)
+    } else {
+        None
+    };
     let prefs = s.appearance.current();
     let style = content_style(s, k, github);
     let split = d.mode == Mode::Split;
@@ -366,7 +563,20 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
             .key(d.key())
             .block_keys(keys)
             .windowed(windowed)
-            .highlights(hits.into_iter().flat_map(|hits| hits.iter().cloned()))
+            .highlights(hits.into_iter().flat_map(|hits| {
+                hits.iter().cloned().map(|fragments| {
+                    if rest == 0 {
+                        fragments
+                    } else {
+                        fragments
+                            .into_iter()
+                            .filter_map(|r| {
+                                Some(r.start.checked_sub(rest)?..r.end.checked_sub(rest)?)
+                            })
+                            .collect()
+                    }
+                })
+            }))
             .selectable(true)
             .scroll_wide(true)
             .wrap_anywhere(true)
@@ -444,7 +654,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
                 let Some(d) = s.docs.iter_mut().find(|d| d.id == doc_id) else {
                     return;
                 };
-                if !d.toggle_task(offset, checked) {
+                if !d.toggle_task(offset.saturating_add(rest), checked) {
                     return;
                 }
                 d.refresh_markdown();
@@ -454,17 +664,22 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
         } else {
             builder = builder.tasks_read_only();
         }
-        builder.render_str_with_table_width(&style, d.preview_source(), body_width.map(|w| w as f32))
+        builder.render_str_with_table_width(&style, body, body_width.map(|w| w as f32))
     };
     if !windowed && disk_hit.is_none() && !d.literal_page() {
         scroll_sync::observe_blocks(&mut md, d);
     }
-    let content = col()
-        .w_full()
-        .px(content_padding(split))
-        .pt(16.)
-        .pb(24.)
-        .child(md);
+    let content = {
+        let mut col = col()
+            .w_full()
+            .px(content_padding(split))
+            .pt(16.)
+            .pb(24.);
+        if let Some(header) = header {
+            col = col.child(header);
+        }
+        col.child(md)
+    };
     let content = if !windowed && disk_hit.is_none() && !d.literal_page() {
         scroll_sync::observe_content(content, d)
     } else {

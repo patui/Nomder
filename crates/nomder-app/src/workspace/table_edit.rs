@@ -218,7 +218,10 @@ impl State {
         };
         let d = self.active_doc().expect("verified source");
         let edit = d.editor();
-        let key = if d.mode.preview() && d.preview_source() == edit.text.as_str() {
+        let key = if d.mode.preview()
+            && d.preview_source() == edit.text.as_str()
+            && nomder_core::frontmatter::split(d.preview_source()).rest_offset == 0
+        {
             d.preview_key()
         } else {
             None

@@ -81,6 +81,23 @@ impl CopyIndex {
         }
     }
 
+    /// Shift all recorded byte spans by `offset` (used after indexing a frontmatter body).
+    pub fn shift(&mut self, offset: usize) {
+        if offset == 0 {
+            return;
+        }
+        for span in &mut self.spans {
+            span.start += offset;
+            span.end += offset;
+        }
+        for entry in self.code.iter_mut().chain(self.diffs.iter_mut()) {
+            if let Some(fence) = &mut entry.fence {
+                fence.start += offset;
+                fence.end += offset;
+            }
+        }
+    }
+
     fn entries(&self, diff: bool) -> &[Entry] {
         if diff { &self.diffs } else { &self.code }
     }
