@@ -57,6 +57,7 @@ pub(crate) enum Bind {
     OutlineFocus,
     Open,
     Recent,
+    QuickOpen,
     Find,
     Replace,
     CloseTab,
@@ -122,6 +123,7 @@ static BINDS: LazyLock<Vec<Binding>> = LazyLock::new(|| {
         row(OutlineFocus, "outline.focus", "outline.focus", Application, Exact, "mod+shift+o"),
         row(Open, "file.open", "file.open", Application, Exact, "mod+o"),
         row(Recent, "recent.show", "recent.show", Application, Command('e'), "mod+e"),
+        row(QuickOpen, "file.quickOpen", "file.quickOpen", Application, Exact, "mod+p"),
         row(Find, "find.show", "find.show", Application, Command('f'), "mod+f"),
         row(Replace, "replace.show", "replace.show", Application, Command('h'), "mod+h"),
         row(CloseTab, "tab.close", "tab.close", Application, Command('w'), "mod+w"),
@@ -289,6 +291,7 @@ pub(crate) static COMMANDS: &[CommandEntry] = &[
     cmd("file.save", "Save", Some(Bind::Save), Section::File, 20),
     cmd("file.saveAs", "Save As…", Some(Bind::SaveAs), Section::File, 30),
     cmd("file.reload", "Reload from Disk", Some(Bind::Reload), Section::File, 40),
+    cmd("file.quickOpen", "Go to File…", Some(Bind::QuickOpen), Section::File, 45),
     cmd("recent.show", "Recent Files", Some(Bind::Recent), Section::File, 50),
     cmd("tab.new", "New Tab", Some(Bind::NewTab), Section::Tab, 60),
     cmd("tab.close", "Close Tab", Some(Bind::CloseTab), Section::Tab, 70),
@@ -391,7 +394,7 @@ pub(crate) fn validation_errors() -> Vec<String> {
 // which mirrors BINDS one-for-one.
 const BIND_LIST: &[Bind] = &[
     Bind::LinkBack, Bind::TabCycle, Bind::Exit, Bind::OutlineFocus, Bind::Open, Bind::Recent,
-    Bind::Find, Bind::Replace, Bind::CloseTab, Bind::Save, Bind::SaveAs, Bind::NewTab,
+    Bind::QuickOpen, Bind::Find, Bind::Replace, Bind::CloseTab, Bind::Save, Bind::SaveAs, Bind::NewTab,
     Bind::Reload, Bind::Undo, Bind::Redo, Bind::FindNext, Bind::FindPrevious, Bind::Settings,
     Bind::ZoomIn, Bind::ZoomOut, Bind::ZoomReset, Bind::Bold, Bind::Italic,
 ];

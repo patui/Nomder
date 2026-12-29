@@ -139,6 +139,10 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
             action("show-recent", "Recent Files", State::show_recent)
                 .shortcut(crate::keymap::menu_label(crate::keymap::Bind::Recent)),
         )
+        .item(
+            action("quick-open", "Go to File…", |s, tx| s.open_quick_open(tx))
+                .shortcut(crate::keymap::menu_label(crate::keymap::Bind::QuickOpen)),
+        )
         .item(action("localize-images", "Localize Images", State::localize_images)
             .disabled(d.is_none_or(|doc| !doc.editable() || doc.path.is_none())
                 || s.remote_images.borrow().localizing.is_some()))

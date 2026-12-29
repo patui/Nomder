@@ -11,7 +11,7 @@ mod large_jobs;
 mod links;
 mod image_assets;
 mod file_watch;
-pub(crate) mod folder_tree;
+pub(crate) mod folder_tree; pub(crate) mod search_index;
 pub(crate) mod formatting;
 pub(crate) mod modal;
 #[cfg(feature = "table-structure-edit")]
