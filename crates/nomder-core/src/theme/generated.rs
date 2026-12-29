@@ -91,7 +91,7 @@ pub const NEUTRAL_DARK_HIGH: ThemeTokens = ThemeTokens {
 pub const WARM_LIGHT_STD: ThemeTokens = ThemeTokens {
     canvas: Rgb::new(255, 249, 241), surface: Rgb::new(248, 241, 232), surface_secondary: Rgb::new(243, 236, 225),
     surface_hover: Rgb::new(236, 228, 217), surface_pressed: Rgb::new(226, 218, 207), surface_selected: Rgb::new(255, 216, 194),
-    surface_overlay: Rgb::new(255, 251, 246), divider: Rgb::new(139, 133, 124), border: Rgb::new(170, 163, 154),
+    surface_overlay: Rgb::new(255, 251, 246), divider: Rgb::new(231, 224, 215), border: Rgb::new(170, 163, 154),
     border_strong: Rgb::new(104, 98, 90), focus_ring: Rgb::new(154, 73, 0), chrome_icon: Rgb::new(100, 92, 83),
     scrollbar_thumb: Rgb::new(164, 157, 148), scrollbar_thumb_hover: Rgb::new(119, 113, 104), text_primary: Rgb::new(24, 22, 18),
     text_secondary: Rgb::new(65, 60, 54), text_muted: Rgb::new(86, 82, 75), text_inverse: Rgb::new(255, 255, 255),
@@ -133,7 +133,7 @@ pub const WARM_LIGHT_HIGH: ThemeTokens = ThemeTokens {
 pub const WARM_DARK_STD: ThemeTokens = ThemeTokens {
     canvas: Rgb::new(34, 29, 23), surface: Rgb::new(46, 41, 34), surface_secondary: Rgb::new(52, 47, 41),
     surface_hover: Rgb::new(61, 55, 47), surface_pressed: Rgb::new(72, 65, 57), surface_selected: Rgb::new(89, 50, 25),
-    surface_overlay: Rgb::new(42, 38, 31), divider: Rgb::new(104, 98, 91), border: Rgb::new(90, 84, 77),
+    surface_overlay: Rgb::new(42, 38, 31), divider: Rgb::new(60, 55, 48), border: Rgb::new(90, 84, 77),
     border_strong: Rgb::new(139, 133, 125), focus_ring: Rgb::new(230, 128, 58), chrome_icon: Rgb::new(177, 170, 159),
     scrollbar_thumb: Rgb::new(98, 93, 85), scrollbar_thumb_hover: Rgb::new(133, 127, 119), text_primary: Rgb::new(242, 238, 232),
     text_secondary: Rgb::new(194, 189, 182), text_muted: Rgb::new(169, 164, 157), text_inverse: Rgb::new(12, 13, 15),
@@ -175,7 +175,7 @@ pub const WARM_DARK_HIGH: ThemeTokens = ThemeTokens {
 pub const MATCHA_LIGHT_STD: ThemeTokens = ThemeTokens {
     canvas: Rgb::new(245, 253, 245), surface: Rgb::new(237, 245, 237), surface_secondary: Rgb::new(231, 240, 231),
     surface_hover: Rgb::new(223, 232, 224), surface_pressed: Rgb::new(213, 222, 213), surface_selected: Rgb::new(202, 235, 210),
-    surface_overlay: Rgb::new(249, 253, 249), divider: Rgb::new(129, 136, 130), border: Rgb::new(160, 167, 160),
+    surface_overlay: Rgb::new(249, 253, 249), divider: Rgb::new(220, 228, 220), border: Rgb::new(160, 167, 160),
     border_strong: Rgb::new(95, 101, 95), focus_ring: Rgb::new(0, 119, 59), chrome_icon: Rgb::new(88, 96, 88),
     scrollbar_thumb: Rgb::new(153, 161, 154), scrollbar_thumb_hover: Rgb::new(109, 116, 109), text_primary: Rgb::new(20, 23, 20),
     text_secondary: Rgb::new(58, 63, 58), text_muted: Rgb::new(79, 84, 79), text_inverse: Rgb::new(255, 255, 255),
@@ -217,7 +217,7 @@ pub const MATCHA_LIGHT_HIGH: ThemeTokens = ThemeTokens {
 pub const MATCHA_DARK_STD: ThemeTokens = ThemeTokens {
     canvas: Rgb::new(26, 32, 26), surface: Rgb::new(38, 44, 38), surface_secondary: Rgb::new(44, 50, 44),
     surface_hover: Rgb::new(51, 58, 52), surface_pressed: Rgb::new(61, 69, 61), surface_selected: Rgb::new(33, 71, 44),
-    surface_overlay: Rgb::new(34, 40, 35), divider: Rgb::new(95, 101, 95), border: Rgb::new(81, 87, 81),
+    surface_overlay: Rgb::new(34, 40, 35), divider: Rgb::new(52, 58, 52), border: Rgb::new(81, 87, 81),
     border_strong: Rgb::new(129, 136, 130), focus_ring: Rgb::new(79, 183, 114), chrome_icon: Rgb::new(165, 174, 165),
     scrollbar_thumb: Rgb::new(89, 96, 89), scrollbar_thumb_hover: Rgb::new(123, 130, 124), text_primary: Rgb::new(235, 240, 235),
     text_secondary: Rgb::new(186, 192, 186), text_muted: Rgb::new(161, 166, 161), text_inverse: Rgb::new(12, 13, 15),
@@ -259,7 +259,7 @@ pub const MATCHA_DARK_HIGH: ThemeTokens = ThemeTokens {
 pub const TIDE_LIGHT_STD: ThemeTokens = ThemeTokens {
     canvas: Rgb::new(244, 252, 255), surface: Rgb::new(234, 244, 249), surface_secondary: Rgb::new(227, 239, 244),
     surface_hover: Rgb::new(220, 231, 237), surface_pressed: Rgb::new(209, 222, 227), surface_selected: Rgb::new(191, 233, 254),
-    surface_overlay: Rgb::new(248, 253, 255), divider: Rgb::new(126, 136, 140), border: Rgb::new(156, 166, 171),
+    surface_overlay: Rgb::new(248, 253, 255), divider: Rgb::new(217, 227, 232), border: Rgb::new(156, 166, 171),
     border_strong: Rgb::new(92, 101, 105), focus_ring: Rgb::new(0, 109, 145), chrome_icon: Rgb::new(85, 96, 100),
     scrollbar_thumb: Rgb::new(150, 160, 165), scrollbar_thumb_hover: Rgb::new(106, 115, 119), text_primary: Rgb::new(18, 23, 25),
     text_secondary: Rgb::new(56, 62, 65), text_muted: Rgb::new(77, 84, 87), text_inverse: Rgb::new(255, 255, 255),
@@ -301,7 +301,7 @@ pub const TIDE_LIGHT_HIGH: ThemeTokens = ThemeTokens {
 pub const TIDE_DARK_STD: ThemeTokens = ThemeTokens {
     canvas: Rgb::new(23, 32, 36), surface: Rgb::new(34, 44, 48), surface_secondary: Rgb::new(40, 50, 54),
     surface_hover: Rgb::new(47, 58, 63), surface_pressed: Rgb::new(57, 69, 74), surface_selected: Rgb::new(8, 67, 90),
-    surface_overlay: Rgb::new(31, 40, 44), divider: Rgb::new(91, 101, 106), border: Rgb::new(77, 87, 92),
+    surface_overlay: Rgb::new(31, 40, 44), divider: Rgb::new(48, 58, 62), border: Rgb::new(77, 87, 92),
     border_strong: Rgb::new(125, 136, 141), focus_ring: Rgb::new(0, 173, 228), chrome_icon: Rgb::new(159, 173, 180),
     scrollbar_thumb: Rgb::new(85, 96, 100), scrollbar_thumb_hover: Rgb::new(119, 130, 135), text_primary: Rgb::new(232, 240, 243),
     text_secondary: Rgb::new(182, 191, 196), text_muted: Rgb::new(157, 166, 170), text_inverse: Rgb::new(12, 13, 15),

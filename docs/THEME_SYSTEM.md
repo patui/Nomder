@@ -26,6 +26,7 @@ UI surfaces (`rune_kit::Kit`, `rune::tok::Theme`, workspace `Palette`, History `
   - Normal text, secondary/muted text, gutter, links, diff/status labels, and syntax tokens: >= 4.5:1
   - High-contrast principal text, links, selection, accent foreground, diff/status, and syntax tokens: >= 7.0:1
   - Focus ring, caret, and strong control borders: >= 3.0:1
+  - Chrome `divider` (Standard variants): about 1.25:1 on the light canvas and about 1.4:1 on the dark canvas, and always subtler than `border`. Neutral Standard pins `#E6E6E6` / `#38393B`; Warm, Matcha, and Tide generate a hue-tinted divider at the same subtlety (#265). High-contrast dividers stay strong (>= 3.0:1). The app maps `divider` to the kit roles `border_muted`, `border_weak`, `border_disabled`, and `separator`, so hairlines, pane dividers, and subdued rules share this subtlety; focus rings and control outlines use `focus_ring`, `border`, or `border_strong` and are unaffected.
 
 ## Persistence & Diagnostics
 
