@@ -166,7 +166,7 @@ fn host_traits_are_object_safe_and_coarse_reads_do_not_invalidate() {
 #[test]
 fn code_copy_pilot_moves_confirmation_out_of_direct_state_fields() {
     let mut s = crate::workspace::State::default();
-    assert_eq!(s.slots.len(), 9, "registers the code-copy, overlay toast, narrow layout, motion tracker, search index, residency scheduler, incremental markdown, staged startup, and multi-caret slots");
+    assert_eq!(s.slots.len(), 10, "registers the code-copy, overlay toast, narrow layout, motion tracker, search index, residency scheduler, incremental markdown, staged startup, multi-caret, and poll cadence slots");
     assert!(!s.poll_code_copy(0.0));
     let _ = s.code_copy_mut();
     let _ = s.code_copy();
@@ -180,5 +180,5 @@ fn code_copy_pilot_moves_confirmation_out_of_direct_state_fields() {
         state_slot_bytes: s.slots.estimated_heap_bytes(),
     };
     let report = crate::app_log::report(None, &input);
-    assert!(report.contains("\"state_slots\": {\"count\": 9"), "{report}");
+    assert!(report.contains("\"state_slots\": {\"count\": 10"), "{report}");
 }

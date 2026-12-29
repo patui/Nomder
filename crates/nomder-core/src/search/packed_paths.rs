@@ -94,6 +94,9 @@ pub struct PackedEntry {
     pub depth: u16,
 }
 
+/// Compact path index entry must stay within one cache line half (#203).
+const _: () = assert!(std::mem::size_of::<PackedEntry>() <= 32);
+
 /// Borrowed view of one packed path entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PackedEntryRef<'a> {

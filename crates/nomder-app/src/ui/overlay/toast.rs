@@ -76,6 +76,11 @@ impl ToastQueue {
         &self.items
     }
 
+    /// No visible toasts and nothing waiting to expire.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub(crate) fn counters(&self) -> ToastCounters {
         self.counters
     }
