@@ -7,7 +7,7 @@ pub(crate) mod continuous;
 pub(crate) mod continuous_viewport;
 pub(crate) mod default_folder;
 mod document;
-mod large_jobs;
+mod large_jobs; mod large_diag;
 mod links;
 mod image_assets;
 mod file_watch;
