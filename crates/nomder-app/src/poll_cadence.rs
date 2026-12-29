@@ -9,7 +9,9 @@
 //!   accepted input are never delayed by the gate.
 //!
 //! ## Heap reclaim (explicitly unverified)
-//! Pinned Rune exposes [`rune_motion::AnimRate`] but **not** `.trim_c_heap_at_rest`.
+//! Pinned Rune exposes AnimRate, App::on_placement, and the Linux glibc
+//! App::trim_c_heap_at_rest opt-in. This change keeps Rune's existing defaults;
+//! no additional opt-in is enabled without per-platform measurements.
 //! Windows `HeapCompact` / `HeapOptimizeResources`, Linux mimalloc tuning, and
 //! macOS drawable caps are **not** implemented here and must not be claimed from
 //! Linux-only evidence. Optional Linux `RssAnon` is read only for privacy-safe
@@ -215,7 +217,7 @@ impl PollCadence {
 /// Decision for one `app::poll` invocation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PollPlan {
-    /// Run non-urgent docs scans, remote trim, idle MD fill, reveal helpers, etc.
+    /// Run non-urgent docs scans, empty overlay polls, and remote image trim.
     pub run_maintenance: bool,
     pub wake: WakeReason,
     pub stamp: QuietStamp,
@@ -291,7 +293,8 @@ impl State {
                     "full" => Value::Count(fulls),
                     "wake" => Value::Code(WakeReason::Quiet.code()),
                     "rss_anon_kb" => Value::Count(rss.unwrap_or(0)),
-                    "rss_available" => Value::Flag(rss.is_some())
+                    "rss_available" => Value::Flag(rss.is_some()),
+                    "reclaim" => Value::Code("rune_default_unverified")
                 );
             }
         }

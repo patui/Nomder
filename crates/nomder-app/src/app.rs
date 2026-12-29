@@ -53,11 +53,10 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     // Recovery / live-reload must not wait for the quiet interval.
     changed |= s.poll_reload_restore(tx);
-    if plan.run_maintenance || plan.stamp.session_reveal {
-        changed |= s.restore_session_reading(tx);
-        if s.continuous_preview {
-            s.restore_continuous_position(tx);
-        }
+    // Reading restoration and interactive navigation retain their original cadence.
+    changed |= s.restore_session_reading(tx);
+    if s.continuous_preview {
+        s.restore_continuous_position(tx);
     }
     let mut match_ready = None;
     let mut cancelled_find = false;
@@ -117,18 +116,15 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         changed |= s.poll_toasts(tx.clock());
         changed |= crate::ui::typography::poll(s, tx);
     }
-    if plan.run_maintenance {
-        changed |= crate::workspace::incremental_md::poll_idle(s, tx);
-    }
+    // Incremental Markdown already skips clean indexes and schedules its own wakes.
+    changed |= crate::workspace::incremental_md::poll_idle(s, tx);
     if s.viewing_image.is_some() {
         changed |= s.image_zoom.poll(tx.clock(), tx);
         changed |= crate::ui::preview_media::poll(s, tx);
     }
-    if plan.run_maintenance || plan.stamp.preview_pending {
-        if s.active_doc_mut().is_some_and(|d| d.poll_preview(Instant::now(), tx)) {
-            s.search_index = None;
-            changed = true;
-        }
+    if s.active_doc_mut().is_some_and(|d| d.poll_preview(Instant::now(), tx)) {
+        s.search_index = None;
+        changed = true;
     }
     // Image/remote readiness stays on every tick so Preview clicks are not delayed
     // by the quiet cadence; only the idle trim is maintenance-gated.
@@ -195,12 +191,11 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         };
     }
     tx.wake_after((s.last_check + poll_interval).saturating_duration_since(Instant::now()));
-    if plan.run_maintenance || plan.stamp.session_reveal {
-        s.reveal_session_caret(tx);
-        crate::ui::outline::poll_split_source_reveals(s, tx);
-        crate::ui::preview::poll_heading_top_align(tx);
-        crate::ui::scroll_sync::poll_view_anchor_restores(s, tx);
-    }
+    // Interactive reveal/scroll paths retain their original cadence and wakes.
+    s.reveal_session_caret(tx);
+    crate::ui::outline::poll_split_source_reveals(s, tx);
+    crate::ui::preview::poll_heading_top_align(tx);
+    crate::ui::scroll_sync::poll_view_anchor_restores(s, tx);
     // Autosave deadlines and history worker completions are never delayed.
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
