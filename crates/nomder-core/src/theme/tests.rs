@@ -42,6 +42,56 @@ fn neutral_standard_preserves_exact_existing_workspace_palette_pixels() {
 }
 
 #[test]
+fn standard_chrome_dividers_stay_as_subtle_as_neutral_in_every_theme() {
+    // Neutral Standard pins the reviewed default divider pixels.
+    assert_eq!(
+        generated::lookup(ThemeId::Neutral, false, false).divider,
+        Rgb::new(230, 230, 230)
+    );
+    assert_eq!(
+        generated::lookup(ThemeId::Neutral, true, false).divider,
+        Rgb::new(56, 57, 59)
+    );
+
+    for id in ThemeId::ALL {
+        for dark in [false, true] {
+            let t = generated::lookup(id, dark, false);
+            let label = format!("{id:?} dark={dark}");
+            for (bg_name, bg) in [("canvas", t.canvas), ("surface", t.surface)] {
+                let cr = contrast_ratio(t.divider, bg);
+                // Light dividers sit near 1.25:1 on the canvas; dark Neutral is
+                // 1.43:1 on its canvas and 1.23:1 on its surface.
+                assert!(
+                    (1.10..=1.45).contains(&cr),
+                    "{label}: divider on {bg_name} = {cr:.2}, expected 1.10..=1.45"
+                );
+            }
+            // A chrome divider must stay subtler than the document border.
+            assert!(
+                contrast_ratio(t.divider, t.canvas) < contrast_ratio(t.border, t.canvas),
+                "{label}: divider should be subtler than border"
+            );
+            if id != ThemeId::Neutral {
+                // Generated dividers keep the theme hue instead of turning gray.
+                let d = t.divider;
+                assert!(
+                    d.r != d.g || d.g != d.b,
+                    "{label}: divider lost its theme tint"
+                );
+            }
+
+            // High-contrast variants keep their strong divider.
+            let hc = generated::lookup(id, dark, true);
+            let hc_cr = contrast_ratio(hc.divider, hc.canvas);
+            assert!(
+                hc_cr >= 3.0,
+                "{id:?} dark={dark} high contrast: divider on canvas = {hc_cr:.2}"
+            );
+        }
+    }
+}
+
+#[test]
 fn all_16_variants_meet_wcag_contrast_invariants() {
     for id in ThemeId::ALL {
         for dark in [false, true] {

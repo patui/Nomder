@@ -336,8 +336,17 @@ def build_variant(spec: dict, dark: bool, high_contrast: bool) -> tuple[dict[str
     ui_floor = 4.6 if high_contrast else 3.1
 
     # Borders & chrome
+    # Standard chrome dividers stay as subtle as the pinned Neutral default
+    # (~1.25:1 light and ~1.4:1 dark against the canvas) while keeping the theme
+    # hue. The old 0.62/0.50 starting lightness already exceeded the 1.25 floor,
+    # so Warm, Matcha, and Tide drew ~3.5:1 (light) and ~2.8:1 (dark) lines (#265).
+    # High-contrast variants keep the stronger generated divider.
+    if high_contrast:
+        divider_lightness, divider_floor = (0.50 if dark else 0.62), 3.1
+    else:
+        divider_lightness, divider_floor = (0.34 if dark else 0.91), 1.10
     divider = pins.get("divider") or (
-        ensure_contrast(0.50 if dark else 0.62, c, h, [canvas, surface], 3.1 if high_contrast else 1.25, dark)
+        ensure_contrast(divider_lightness, c, h, [canvas, surface], divider_floor, dark)
     )
     border = ensure_contrast(0.45 if dark else 0.72, c, h, [canvas, surface], 3.1 if high_contrast else 1.5, dark)
     border_strong = ensure_contrast(0.62 if dark else 0.50, c, h, [canvas, surface], ui_floor, dark)
