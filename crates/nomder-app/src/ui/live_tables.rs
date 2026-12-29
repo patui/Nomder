@@ -159,6 +159,17 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                 base
             };
             let align = alignment(t.raw.alignment[column]);
+            // #253: a cell is a text-editing surface whether or not it currently
+            // mounts the inline editor, so inactive cells show the same I-beam as
+            // the active cell instead of flipping to a pointing hand. While Live
+            // Edit is guarded or the disk copy changed, editing is blocked and the
+            // cell shows the plain arrow rather than implying editability.
+            let cell_editable = !l.guarded_for_ui() && !d.disk_changed;
+            let cell_cursor = if cell_editable {
+                Cursor::Text
+            } else {
+                Cursor::Default
+            };
             let mut box_ = col()
                 .key(cell_key(a))
                 .role(if header { "columnheader" } else { "cell" })
@@ -225,10 +236,17 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                 } else {
                     editor
                 };
+                // The mounted editor defaults to the I-beam; blocked states
+                // (guarded / disk conflict make it read-only) use the arrow.
                 box_ = box_
                     .label(label)
+                    .cursor(cell_cursor)
                     .border(1., k.c.border_strong)
-                    .child(editor);
+                    .child(if cell_editable {
+                        editor
+                    } else {
+                        editor.cursor(Cursor::Default)
+                    });
             } else {
                 let Some(hit) = CellHitTarget::bind(d, target, a) else {
                     return source_fallback(s, k, t, t.source_snapshot(), base, true);
@@ -236,8 +254,8 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
                 let (spans,decorations)=super::live_edit::inline_paint(k,mark.size,runs);
                 box_ = box_
                     .label(label)
-                    .cursor(Cursor::Pointer)
-                    .focusable(!l.guarded_for_ui() && !d.disk_changed)
+                    .cursor(cell_cursor)
+                    .focusable(cell_editable)
                     .hover(k.c.layer_01)
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         s.activate_live_cell_press(hit, tx)

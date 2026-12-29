@@ -93,3 +93,4 @@ mod live_reload_tests;
 
 #[cfg(test)] mod live_inline_last_char_tests;
 #[cfg(test)] mod live_source_fallback_delete_tests;
+#[cfg(test)] mod live_table_cursor_tests;
