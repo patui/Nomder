@@ -9,6 +9,9 @@ pub struct Page {
     pub literal: bool,
 }
 
+/// Hot paging record: keep the layout compact (#203).
+const _: () = assert!(std::mem::size_of::<Page>() <= 24);
+
 #[derive(Debug)]
 pub struct Source {
     path: PathBuf,
