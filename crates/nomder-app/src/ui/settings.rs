@@ -206,23 +206,10 @@ pub(super) fn open_app_log(s: &mut State, tx: &mut Tx) {
     }
 }
 
-pub(super) fn export_diagnostics(s: &mut State, _tx: &mut Tx) {
+pub(super) fn export_diagnostics(s: &mut State, tx: &mut Tx) {
     crate::app_log::app_log!(crate::app_log::Level::Info, "diagnostics", "export_requested");
     let input = report_input(s);
-    s.status = match crate::app_log::dir() {
-        Some(dir) => match crate::app_log::export(&dir, &input) {
-            Ok(name) => {
-                crate::app_log::app_log!(crate::app_log::Level::Info, "diagnostics", "export_ok");
-                format!("Diagnostics report saved to the diagnostics folder: {name}")
-            }
-            Err(error) => {
-                crate::app_log::app_log!(crate::app_log::Level::Error, "diagnostics", "export_failed",
-                    "reason" => crate::app_log::Value::Code(crate::app_log::classify(&error.to_string())));
-                "Could not save the diagnostics report.".into()
-            }
-        },
-        None => "Diagnostics folder unavailable.".into(),
-    };
+    s.start_diagnostics_export(input, tx);
 }
 
 pub(super) fn clear_logs(s: &mut State, _tx: &mut Tx) {

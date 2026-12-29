@@ -269,6 +269,9 @@ impl Rotating {
                 }
             }
         }
+        if fs::remove_file(self.dir.join(crate::diag_bundle::crash::FILE)).is_ok() {
+            removed += 1;
+        }
         self.reopen()?;
         Ok(removed)
     }
@@ -363,6 +366,7 @@ pub(crate) fn init() {
             Value::Count(info.location().map_or(0, |l| l.line() as u64)),
         )];
         if let Some(s) = SINK.get() {
+            crate::diag_bundle::crash::record(&s.dir, info.location());
             let _ = s
                 .tx
                 .try_send(Msg::Line(format_record(Level::Error, "app", "panic", &fields)));
@@ -588,12 +592,21 @@ pub(crate) fn report(dir: Option<&Path>, input: &ReportInput) -> String {
     s
 }
 
+/// Current and rotated log file names, newest first.
+pub(crate) fn file_names() -> Vec<String> {
+    std::iter::once(FILE.to_owned())
+        .chain((1..=KEEP).map(|n| format!("{ROTATED_PREFIX}{n}.log")))
+        .collect()
+}
+
 pub(crate) fn report_name() -> String {
     let stamp = format_time(SystemTime::now()).replace([':', '.'], "-");
     format!("nomder-diagnostics-{stamp}.json")
 }
 
 /// Write a report atomically into the log directory. Returns the written file name.
+/// The Settings action exports a `diag_bundle` archive instead (#204).
+#[cfg(test)]
 pub(crate) fn export(dir: &Path, input: &ReportInput) -> io::Result<String> {
     flush();
     let mut builder = fs::DirBuilder::new();

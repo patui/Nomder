@@ -90,9 +90,13 @@ def main():
             tap_until("settings-system", "settings-export-diagnostics")
             ui.tap("settings-export-diagnostics"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             time.sleep(0.5)
-            reports = sorted(logs.glob("nomder-diagnostics-*.json"))
-            check("diagnostics report exported from Settings", len(reports) == 1, [r.name for r in reports])
-            status = [n.get("text") for n in ui.tree() if n.get("text") and "Diagnostics report" in n.get("text")]
+            for _ in range(40):
+                reports = sorted(logs.glob("nomder-diagnostics-*.zip"))
+                if reports: break
+                time.sleep(0.25)
+            ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
+            check("diagnostics bundle exported from Settings (#204)", len(reports) == 1, [r.name for r in reports])
+            status = [n.get("text") for n in ui.tree() if n.get("text") and "Diagnostics bundle" in n.get("text")]
             check("export confirmation notice shown", bool(status), status)
             shot = t / "host" / "settings-diagnostics.png"
             ui.rpc("snap", {"path": str(shot)}, timeout=25)
@@ -100,8 +104,14 @@ def main():
             time.sleep(0.3)
         raw = log.read_text()
         (a.out / "nomder-app.log").write_text(raw)
-        reps = sorted(logs.glob("nomder-diagnostics-*.json"))
-        if reps: (a.out / "report.json").write_text(reps[0].read_text())
+        reps = sorted(logs.glob("nomder-diagnostics-*.zip"))
+        bundle = {}
+        if reps:
+            import zipfile
+            with zipfile.ZipFile(reps[0]) as z:
+                check("bundle archive passes zipfile CRC checks", z.testzip() is None)
+                bundle = {n: z.read(n).decode() for n in z.namelist()}
+            (a.out / "report.json").write_text(bundle.get("report.json", ""))
         lines = [json.loads(l) for l in raw.splitlines() if l.strip()]
         check("every log line is a JSON object with ts/level/target/event",
               all({"ts", "level", "target", "event"} <= set(x) for x in lines), len(lines))
@@ -130,13 +140,16 @@ def main():
         check("undo recorded", "undo" in ops)
         check("find recorded", "find_step" in ops)
         check("no SENTINEL document text, names or paths in log", SENT not in raw)
-        if reports:
-            rep = reports[0].read_text(); r = json.loads(rep)
-            check("report is valid JSON with schema/app/platform/settings/recent_log",
-                  r.get("schema") == "nomder-diagnostics/1" and all(k in r for k in ("app", "platform", "settings", "session", "recent_log")))
-            check("report recent_log includes detailed format operation records",
-                  any(e.get("target") == "format" and "outcome" in e.get("fields", {}) for e in r["recent_log"]), len(r["recent_log"]))
-            check("report has no SENTINEL text, names or paths", SENT not in rep)
+        if bundle:
+            r = json.loads(bundle["report.json"]); m = json.loads(bundle["manifest.json"])
+            check("bundle report is valid JSON with schema/app/platform/settings/session",
+                  r.get("schema") == "nomder-diagnostics/1" and all(k in r for k in ("app", "platform", "settings", "session")))
+            check("bundle manifest lists every entry", m.get("schema") == "nomder-diagnostic-bundle/1"
+                  and {e["name"] for e in m["entries"]} | {"manifest.json"} == set(bundle), sorted(bundle))
+            recs = [json.loads(l) for l in bundle.get("logs/nomder-app.log", "").splitlines() if l.strip()]
+            check("bundle log includes detailed format operation records",
+                  any(e.get("target") == "format" and "outcome" in e.get("fields", {}) for e in recs), len(recs))
+            check("bundle has no SENTINEL text, names or paths", all(SENT not in v and str(t) not in v for v in bundle.values()))
         # clear logs via UI in a second run
         with Inspector(a.binary.resolve(), t / "host2", [doc], watching=False, autosave=False, state=state, size=(1440, 900), scale=1, duration=300) as ui:
             ui.rpc("hello", timeout=45); ui.rpc("wait", {"idle": True, "timeout": 20}, timeout=30)
@@ -150,7 +163,7 @@ def main():
             ui.tap("settings-clear-logs"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20); time.sleep(0.5)
             after = log.read_text()
             check("clear logs truncates the application log", len(after) < len(before) and "startup" not in after, (len(before), len(after)))
-            check("clear logs keeps exported reports", len(list(logs.glob("nomder-diagnostics-*.json"))) == 1)
+            check("clear logs keeps exported bundles", len(list(logs.glob("nomder-diagnostics-*.zip"))) == 1)
         # unwritable log dir must not crash the app
         bad = t / "bad-state"; bad.mkdir(); (bad / "logs").write_text("not a dir")
         with Inspector(a.binary.resolve(), t / "host3", [doc], watching=False, autosave=False, state=bad, size=(900, 600), scale=1, duration=60) as ui:
