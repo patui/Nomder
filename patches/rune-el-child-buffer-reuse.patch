@@ -1,0 +1,115 @@
+diff --git a/crates/rune-el/src/el/pool.rs b/crates/rune-el/src/el/pool.rs
+index 2af42d53..742973f7 100644
+--- a/crates/rune-el/src/el/pool.rs
++++ b/crates/rune-el/src/el/pool.rs
+@@ -266,6 +266,27 @@ impl ElPool {
+     }
+ 
+     #[inline]
++    /// Takes a parked child buffer whose capacity is strictly greater than `cap`.
++    ///
++    /// `push_child` asks for `min_cap == 1`, so `pop_children` only reuses the `<= 4` bucket
++    /// while that bucket is stocked. Buffers that later grew into the `<= 8` bucket are parked
++    /// there and never requested again, which retains one capacity-8 buffer per rebuild of a
++    /// 5..=8 child row. Reusing such a buffer when the current buffer is full avoids that growth.
++    fn pop_children_above(&mut self, cap: usize) -> Option<Vec<El>> {
++        let start = bucket_for_cap(cap.saturating_add(1))?;
++        for bucket in &mut self.children[start..] {
++            let Some(index) = bucket.iter().rposition(|v| v.capacity() > cap) else {
++                continue;
++            };
++            let v = bucket.swap_remove(index);
++            let buf_bytes = v.capacity().saturating_mul(std::mem::size_of::<El>());
++            self.children_buf_bytes = self.children_buf_bytes.saturating_sub(buf_bytes);
++            self.sync_gauge();
++            return Some(v);
++        }
++        None
++    }
++
+     fn park_children_no_sync(&mut self, children: Vec<El>) -> Option<Vec<El>> {
+         debug_assert!(children.is_empty());
+         let cap = children.capacity();
+@@ -493,12 +514,39 @@ fn take_children(min_cap: usize) -> Vec<El> {
+     popped.unwrap_or_default()
+ }
+ 
++fn take_children_above(cap: usize) -> Option<Vec<El>> {
++    EL_POOL
++        .try_with(|cell| cell.try_borrow_mut().ok()?.pop_children_above(cap))
++        .ok()
++        .flatten()
++}
++
++/// Replaces a full child buffer with a parked buffer of larger capacity, moving the existing
++/// children and returning the emptied buffer to `EL_POOL`.
++fn reuse_larger_children(children: &mut Vec<El>) {
++    if children.capacity() == 0 || children.len() < children.capacity() {
++        return;
++    }
++    let Some(mut bigger) = take_children_above(children.capacity()) else {
++        return;
++    };
++    if bigger.capacity() <= children.len() {
++        recycle::recycle_children(bigger);
++        return;
++    }
++    bigger.append(children);
++    let old = std::mem::replace(children, bigger);
++    recycle::recycle_children(old);
++}
++
+ /// Pushes `child` into `children`, popping a recycled child buffer from `EL_POOL` when
+ /// transitioning from an empty unallocated `Vec::new()`.
+ #[inline]
+ #[doc(hidden)] pub fn push_child(children: &mut Vec<El>, child: El) {
+     if children.capacity() == 0 {
+         *children = take_children(1);
++    } else {
++        reuse_larger_children(children);
+     }
+     children.push(child);
+ }
+@@ -956,3 +1004,42 @@ impl Drop for El {
+         .try_with(|cell| cell.try_borrow().map_or(0, |p| p.lease.bytes()))
+         .unwrap_or(0)
+ }
++
++#[cfg(test)]
++mod reuse_larger_children_tests {
++    use super::*;
++    use crate::el::{el, row};
++
++    fn bucket_len(index: usize) -> usize {
++        EL_POOL
++            .try_with(|cell| cell.borrow().children[index].len())
++            .unwrap_or(0)
++    }
++
++    fn build_row(children: usize) {
++        let mut node = row();
++        for _ in 0..children {
++            node = node.child(el());
++        }
++        drop(node);
++    }
++
++    #[test]
++    fn grown_child_buffers_are_reused_while_smaller_bucket_stays_stocked() {
++        clear_pool();
++        // Stock the <= 4 bucket so push_child(min_cap = 1) keeps taking those buffers.
++        for _ in 0..8 {
++            build_row(2);
++        }
++        assert!(bucket_len(0) > 0, "smaller bucket should stay stocked");
++        for _ in 0..32 {
++            build_row(6);
++        }
++        let parked = bucket_len(1);
++        assert!(
++            parked <= 2,
++            "capacity-8 child buffers should be reused, parked {parked}"
++        );
++        clear_pool();
++    }
++}

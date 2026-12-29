@@ -245,7 +245,7 @@ done
 # carrying the table overlay still receives them.
 late_patches=()
 if [[ "$table_present" -eq "$table_count" && -n "$pending" ]] &&
-   [[ -z "$(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u | grep -Fxv -e rune-win32-titlebar-dblclick-guard.patch -e rune-handover-staged-reveal.patch)" ]]; then
+   [[ -z "$(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u | grep -Fxv -e rune-win32-titlebar-dblclick-guard.patch -e rune-handover-staged-reveal.patch -e rune-el-child-buffer-reuse.patch)" ]]; then
   while IFS= read -r piece; do
     if printf '%s\n' "$ready" | grep -Fxq -- "$piece"; then
       refuse "only part of $piece is applied"
