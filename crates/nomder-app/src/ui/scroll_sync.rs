@@ -63,6 +63,9 @@ pub(super) fn viewport(el: El, id: u64, side: usize) -> El {
                 observe_scroll(d, side, pos, tx);
             }
         }
+        if side == 0 {
+            crate::workspace::incremental_md::observe_source_scroll(s, id, pos);
+        }
     })
 }
 

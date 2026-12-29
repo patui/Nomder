@@ -251,6 +251,7 @@ impl State {
             } else {
                 self.search_index = None;
             }
+            crate::workspace::incremental_md::observe_source_edit(self, id);
             self.note_edit(id, tx);
         }
     }

@@ -133,43 +133,58 @@ pub(super) fn pane(
     let size = 15. * f32::from(prefs.preview_percent) / 100.;
     let base = TextStyle::new(size, 400.)
         .family(super::typography::font(&prefs.preview_family, Family::Sans));
-    let (mut spans,mut decorations)=inline_paint(k,size,&l.view.runs);
-    // Reuse the existing Rune lexer as presentation only. The body certificate
-    // and native layout own every position; token colors never grant edits or
-    // alter text/shaping. Upstream caches a bounded 128 KiB colored prefix.
-    let lexer = rune_kit::syntax::Highlighter::builtin();
-    let theme = rune_kit::syntax::SyntaxTheme::from_kit(k);
-    for code in &l.view.code_blocks {
-        let Some(body) = l.view.visible.get(code.visible.clone()) else {
-            continue;
-        };
-        if body.is_empty() {
-            continue;
+    let t = s.theme_tokens();
+    let span_key = crate::workspace::incremental_md::LiveSpanKey {
+        doc_id: id,
+        source_model: d.editor().model_id(),
+        source_revision: d.editor().content_revision(),
+        dark: s.is_dark(),
+        theme_sig: [t.canvas, t.accent],
+        font_size_bits: size.to_bits(),
+        runs_len: l.view.runs.len(),
+        code_blocks_len: l.view.code_blocks.len(),
+        raw_blocks_len: l.view.raw_blocks.len(),
+    };
+    let (spans, decorations) = crate::workspace::incremental_md::cached_live_spans(s, span_key, || {
+        let (mut spans, decorations) = inline_paint(k, size, &l.view.runs);
+        // Reuse the existing Rune lexer as presentation only. The body certificate
+        // and native layout own every position; token colors never grant edits or
+        // alter text/shaping. Upstream caches a bounded 128 KiB colored prefix.
+        let lexer = rune_kit::syntax::Highlighter::builtin();
+        let theme = rune_kit::syntax::SyntaxTheme::from_kit(k);
+        for code in &l.view.code_blocks {
+            let Some(body) = l.view.visible.get(code.visible.clone()) else {
+                continue;
+            };
+            if body.is_empty() {
+                continue;
+            }
+            spans.push(Span::new(code.visible.start, code.visible.end).mono());
+            if let Some(language) = code_lexer(&code.language)
+                && let Some(colors) = lexer.shared_color_spans(Some(language), body, &theme, 0)
+                && colors.windows(2).all(|w| w[0].end <= w[1].start)
+                && colors.iter().all(|c| {
+                    c.start < c.end
+                        && body.is_char_boundary(c.start as usize)
+                        && body.is_char_boundary(c.end as usize)
+                })
+            {
+                spans.extend(colors.iter().map(|c| {
+                    Span::new(
+                        code.visible.start + c.start as usize,
+                        code.visible.start + c.end as usize,
+                    )
+                    .mono()
+                    .color(c.color)
+                }));
+            }
         }
-        spans.push(Span::new(code.visible.start, code.visible.end).mono());
-        if let Some(language) = code_lexer(&code.language)
-            && let Some(colors) = lexer.shared_color_spans(Some(language), body, &theme, 0)
-            && colors.windows(2).all(|w| w[0].end <= w[1].start)
-            && colors.iter().all(|c| {
-                c.start < c.end
-                    && body.is_char_boundary(c.start as usize)
-                    && body.is_char_boundary(c.end as usize)
-            })
-        {
-            spans.extend(colors.iter().map(|c| {
-                Span::new(
-                    code.visible.start + c.start as usize,
-                    code.visible.start + c.end as usize,
-                )
-                .mono()
-                .color(c.color)
-            }));
+        // Raw fallback is an explicit source block, not an imitation rendered object.
+        for raw in &l.view.raw_blocks {
+            spans.push(Span::new(raw.range.start, raw.range.end).mono());
         }
-    }
-    // Raw fallback is an explicit source block, not an imitation rendered object.
-    for raw in &l.view.raw_blocks {
-        spans.push(Span::new(raw.range.start, raw.range.end).mono());
-    }
+        (spans, decorations)
+    });
     // A single native Rune input still owns IME, glyph hit testing, caret and
     // selection. Paint/hit metadata belongs to its native layout, not a second
     // code-editor gutter whose separately measured rows drift on wrapped headings.
