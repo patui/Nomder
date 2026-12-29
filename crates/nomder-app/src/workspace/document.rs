@@ -81,9 +81,11 @@ impl LargeReader {
         let token = Arc::clone(&stop);
         let source = Arc::clone(&self.source);
         let input = query.to_owned();
+        // A complete index of this snapshot lets Find skip page planning (#222).
+        let index = (self.worker.is_none() && self.index_error.is_none()).then(|| self.pages.clone());
         super::large_jobs::enqueue_find(move || {
             if !token.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = sender.send(source.find_with_options(&input, anchor, forward, &token, options));
+                let _ = sender.send(super::large_diag::timed_find(&source, index.as_deref(), &input, anchor, forward, &token, options));
             }
         })?;
         self.find = Some(DiskFind { query: query.to_owned(), inbox, stop, waiting_for_page: None });
@@ -576,23 +578,23 @@ impl Document {
             } else {
                 (None, None)
             };
+            let (size, semantic_on) = (source.len(), semantic.is_some());
             let (send, worker) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let stop = Arc::clone(&cancel);
             let queued = super::large_jobs::enqueue_index(move || {
                 if stop.load(Ordering::Relaxed) { return; }
+                let (started, mut count) = (std::time::Instant::now(), 1);
                 let result = (|| {
                     let mut scan = background.scan()?;
                     // The first page is already available on the UI thread.
-                    let Some((first, text)) = scan.next_page()? else { return Ok(()) };
+                    let Some((first, text)) = scan.next_page_ref()? else { return Ok(()) };
                     if let Some(plan) = &mut semantic {
-                        plan.feed(first, &text);
+                        plan.feed(first, text);
                     }
-                    drop(text);
-                    let mut count = 1;
                     let mut pages = Vec::with_capacity(INDEX_BATCH);
                     while !stop.load(Ordering::Relaxed) {
-                        let Some((page, text)) = scan.next_page()? else {
+                        let Some((page, text)) = scan.next_page_ref()? else {
                             if !pages.is_empty() { let _ = send.send(IndexUpdate::Pages(pages)); }
                             return Ok(());
                         };
@@ -601,7 +603,7 @@ impl Document {
                             return Err("Large-file page index exceeded its limit.".into());
                         }
                         if let Some(plan) = &mut semantic {
-                            plan.feed(page, &text);
+                            plan.feed(page, text);
                         }
                         pages.push(page);
                         if pages.len() == INDEX_BATCH {
@@ -611,6 +613,7 @@ impl Document {
                     }
                     Ok(())
                 })();
+                super::large_diag::index_finished(size, started, count, &result, stop.load(Ordering::Relaxed), semantic_on);
                 if !stop.load(Ordering::Relaxed) {
                     let complete = result.is_ok();
                     let update = match result {

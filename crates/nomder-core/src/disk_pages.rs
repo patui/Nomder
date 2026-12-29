@@ -1,6 +1,6 @@
 //! Disk-backed page ranges. Only a page and the buffered read window are resident.
 use crate::paging::PAGE_BYTES;
-use std::{fs::{File, Metadata}, io::{BufRead, BufReader, Read, Seek, SeekFrom}, path::{Path, PathBuf}, time::SystemTime};
+use std::{fs::{File, Metadata}, io::{BufReader, Read, Seek, SeekFrom}, path::{Path, PathBuf}, time::SystemTime};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Page {
@@ -69,6 +69,7 @@ impl Source {
     pub fn modified(&self) -> Option<SystemTime> { self.baseline.modified().ok() }
     pub fn bom(&self) -> bool { self.start == 3 }
     pub fn content_start(&self) -> u64 { self.start }
+    pub(crate) fn path(&self) -> &Path { &self.path }
 
     /// Read up to `max_len` bytes starting at `offset` (capped at 256 bytes)
     /// for in-memory fingerprint verification during live reload.
@@ -111,7 +112,7 @@ impl Source {
     }
 
 
-    fn validate(&self, file: &File) -> Result<()> {
+    pub(crate) fn validate(&self, file: &File) -> Result<()> {
         let observed = file_metadata(file)?;
         let named = self.path.metadata().map_err(|_| CHANGED.to_owned())?;
         if same(&self.baseline, &observed) && same(&observed, &named) { Ok(()) }
@@ -128,12 +129,15 @@ impl Source {
     pub fn first(&self) -> Result<(Page, String)> {
         let mut scan = self.scan()?;
         let first = scan.next_page()?.ok_or("Empty file")?;
-        self.validate(scan.reader.get_ref())?;
+        scan.validate_open()?;
         Ok(first)
     }
 
     pub fn scan(&self) -> Result<Scan<'_>> {
-        Ok(Scan { source: self, reader: self.reader(self.start)?, offset: self.start,
+        let mut file = File::open(&self.path).map_err(|e| e.to_string())?;
+        self.validate(&file)?;
+        file.seek(SeekFrom::Start(self.start)).map_err(|e| e.to_string())?;
+        Ok(Scan { source: self, file, window: Vec::new(), head: 0, tail: 0, offset: self.start,
             fence: None, line_boundary: true, after_paragraph: true })
     }
 
@@ -156,6 +160,14 @@ impl Source {
         self.read_text(range.start, range.end)
     }
 
+    /// Raw bytes of [start, end), with the open handle checked first.
+    pub(crate) fn read_raw(&self, start: u64, end: u64) -> Result<Vec<u8>> {
+        let mut reader = self.reader(start)?;
+        let mut bytes = vec![0; (end - start) as usize];
+        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        Ok(bytes)
+    }
+
     fn read_text(&self, start: u64, end: u64) -> Result<String> {
         let mut reader = self.reader(start)?;
         let mut bytes = vec![0; (end - start) as usize];
@@ -166,9 +178,33 @@ impl Source {
     }
 }
 
+/// One sequential read feeds many pages (#222). Only this bounded window is
+/// resident; the opening length is never read past, so a grown file stays
+/// detectable by validation instead of being silently scanned.
+const READ_BYTES: usize = 512 * 1024;
+
+/// Same state as calling paging::next_fence on every line of text (skipping
+/// the first line when it continues a previous page), visiting only lines that
+/// contain a fence character: no other line can change the state.
+pub(crate) fn advance_fences(mut fence: Option<(u8, usize)>, text: &str, skip_first: bool) -> Option<(u8, usize)> {
+    let bytes = text.as_bytes();
+    let mut at = if skip_first { memchr::memchr(b'\n', bytes).map_or(bytes.len(), |i| i + 1) } else { 0 };
+    while let Some(i) = memchr::memchr2(b'\x60', b'~', &bytes[at..]) {
+        let hit = at + i;
+        let line_start = memchr::memrchr(b'\n', &bytes[at..hit]).map_or(at, |j| at + j + 1);
+        let line_end = memchr::memchr(b'\n', &bytes[hit..]).map_or(bytes.len(), |j| hit + j + 1);
+        fence = crate::paging::next_fence(fence, &text[line_start..line_end]);
+        at = line_end;
+    }
+    fence
+}
+
 pub struct Scan<'a> {
     source: &'a Source,
-    reader: BufReader<File>,
+    file: File,
+    window: Vec<u8>,
+    head: usize,
+    tail: usize,
     offset: u64,
     fence: Option<(u8, usize)>,
     line_boundary: bool,
@@ -176,20 +212,45 @@ pub struct Scan<'a> {
 }
 
 impl Scan<'_> {
+    /// Recheck the open handle and the named path against the opening snapshot.
+    pub fn validate_open(&self) -> Result<()> { self.source.validate(&self.file) }
+
+    /// Make at least desired unconsumed bytes resident, or report a change.
+    fn fill(&mut self, desired: usize) -> Result<()> {
+        if self.tail - self.head >= desired { return Ok(()); }
+        if self.head > 0 {
+            self.window.copy_within(self.head..self.tail, 0);
+            self.tail -= self.head;
+            self.head = 0;
+        }
+        let size = READ_BYTES.max(desired);
+        if self.window.len() < size { self.window.resize(size, 0); }
+        let remaining = (self.source.len() - self.offset) as usize;
+        let want = remaining.min(self.window.len());
+        while self.tail < want {
+            match self.file.read(&mut self.window[self.tail..want]) {
+                Ok(0) => break,
+                Ok(n) => self.tail += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        if self.tail - self.head < desired { Err(CHANGED.into()) } else { Ok(()) }
+    }
+
     pub fn next_page(&mut self) -> Result<Option<(Page, String)>> {
+        Ok(self.next_page_ref()?.map(|(page, text)| (page, text.to_owned())))
+    }
+
+    /// Like next_page, but borrows the page text from the read window.
+    pub fn next_page_ref(&mut self) -> Result<Option<(Page, &str)>> {
         if self.offset == self.source.len() {
-            self.source.validate(self.reader.get_ref())?;
+            self.source.validate(&self.file)?;
             return Ok(None);
         }
         let desired = (self.source.len() - self.offset).min(PAGE_BYTES as u64 + 1) as usize;
-        // BufReader does not refill until drained. Use positioned seek only
-        // when the existing window does not cover the next full page.
-        if self.reader.buffer().len() < desired {
-            self.reader.seek(SeekFrom::Start(self.offset)).map_err(|e| e.to_string())?;
-        }
-        let data = self.reader.fill_buf().map_err(|e| e.to_string())?;
-        if data.len() < desired { return Err(CHANGED.into()); }
-        let data = &data[..desired];
+        self.fill(desired)?;
+        let data = &self.window[self.head..self.head + desired];
         let slice = &data[..desired.min(PAGE_BYTES)];
         let valid = match std::str::from_utf8(slice) {
             Ok(s) => s,
@@ -202,29 +263,26 @@ impl Scan<'_> {
             valid.len() - 1
         } else { valid.len() };
         let tail = &valid.as_bytes()[hard / 2..hard];
-        let paragraph_end = tail.windows(2).rposition(|p| p == b"\n\n")
-            .map(|i| hard / 2 + i + 2)
-            .max(tail.windows(3).rposition(|p| p == b"\n\r\n").map(|i| hard / 2 + i + 3));
+        // The last "\n\n" or "\n\r\n" in tail, by its end (both end on '\n').
+        let paragraph_end = memchr::memrchr_iter(b'\n', tail)
+            .find(|&j| j >= 1 && (tail[j - 1] == b'\n' || (j >= 2 && tail[j - 1] == b'\r' && tail[j - 2] == b'\n')))
+            .map(|j| hard / 2 + j + 1);
         let end = if at_eof { hard } else {
-            paragraph_end.or_else(|| tail.iter().rposition(|&c| c == b'\n').map(|i| hard / 2 + i + 1)).unwrap_or(hard)
+            paragraph_end.or_else(|| memchr::memrchr(b'\n', tail).map(|i| hard / 2 + i + 1)).unwrap_or(hard)
         };
         let text = &valid[..end];
-        if text.as_bytes().contains(&0) { return Err(INVALID_TEXT.into()); }
+        if memchr::memchr(0, text.as_bytes()).is_some() { return Err(INVALID_TEXT.into()); }
         let line_end = at_eof || text.ends_with('\n');
         let was_in_fence = self.fence.is_some();
-        for (i,line) in text.split_inclusive('\n').enumerate() {
-            if i == 0 && !self.line_boundary { continue; }
-            self.fence = crate::paging::next_fence(self.fence, line);
-        }
+        self.fence = advance_fences(self.fence, text, !self.line_boundary);
         let paragraph = at_eof || paragraph_end == Some(end);
         let page = Page { start: self.offset, end: self.offset + end as u64,
             literal: !self.after_paragraph || !paragraph || was_in_fence || self.fence.is_some() };
         self.line_boundary = line_end;
         self.after_paragraph = paragraph;
-        let text = text.to_owned();
         self.offset = page.end;
-        self.reader.consume(end);
-        Ok(Some((page,text)))
+        self.head += end;
+        Ok(Some((page, text)))
     }
 }
 
@@ -301,111 +359,5 @@ mod tests {
         std::fs::write(&path, b"replacement").unwrap();
         assert!(source.read_page(page).is_err());
         std::fs::remove_file(path).unwrap();
-    }
-}
-
-/// Match original UTF-8 bytes, ASCII-case-insensitively. KMP carries state
-/// across page boundaries, with no all-file string or all-hit allocation.
-impl Source {
-    pub fn find(&self, query: &str, anchor: Option<u64>, forward: bool,
-        cancelled: &std::sync::atomic::AtomicBool) -> Result<Option<(usize,u64)>> {
-        self.find_with_options(query, anchor, forward, cancelled, crate::find_options::FindOptions::default())
-    }
-
-    /// Decode the character that ends just before absolute byte at, if any.
-    fn char_before(&self, at: u64) -> Result<Option<char>> {
-        if at <= self.start { return Ok(None); }
-        let from = at.saturating_sub(4).max(self.start);
-        let mut reader = self.reader(from)?;
-        let mut bytes = vec![0; (at - from) as usize];
-        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-        // Walk back over UTF-8 continuation bytes.
-        let mut i = bytes.len();
-        while i > 0 && bytes[i - 1] & 0b1100_0000 == 0b1000_0000 { i -= 1; }
-        if i == 0 { return Ok(None); }
-        Ok(std::str::from_utf8(&bytes[i - 1..]).ok().and_then(|s| s.chars().next()))
-    }
-
-    /// Decode the character that starts at absolute byte at, if any.
-    fn char_at(&self, at: u64) -> Result<Option<char>> {
-        if at >= self.len() { return Ok(None); }
-        let end = (at + 4).min(self.len());
-        let mut reader = self.reader(at)?;
-        let mut bytes = vec![0; (end - at) as usize];
-        reader.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-        for n in 1..=bytes.len() {
-            if let Ok(s) = std::str::from_utf8(&bytes[..n]) {
-                return Ok(s.chars().next());
-            }
-        }
-        Ok(None)
-    }
-
-    /// Source Find with Match Case and Whole Word options.
-    ///
-    /// Without Match Case, matching stays ASCII-case-insensitive as before. With
-    /// Whole Word, a hit must be bounded by non-word characters (checked on the
-    /// original bytes, including across page boundaries).
-    pub fn find_with_options(&self, query: &str, anchor: Option<u64>, forward: bool,
-        cancelled: &std::sync::atomic::AtomicBool,
-        options: crate::find_options::FindOptions) -> Result<Option<(usize,u64)>> {
-        use std::sync::atomic::Ordering;
-        if query.is_empty() { return Ok(None); }
-        if query.len() > PAGE_BYTES { return Err("Search query is longer than one page".into()); }
-        let needle = if options.match_case { query.as_bytes().to_vec() } else { query.as_bytes().to_ascii_lowercase() };
-        let mut prefix = vec![0; needle.len()];
-        let mut k = 0;
-        for i in 1..needle.len() {
-            while k > 0 && needle[k] != needle[i] { k = prefix[k - 1]; }
-            if needle[k] == needle[i] { k += 1; }
-            prefix[i] = k;
-        }
-        let mut scan = self.scan()?;
-        let mut n = 0;
-        let mut matched = 0;
-        let mut first = None;
-        let mut last = None;
-        let mut suitable = None;
-        // Query input is capped at one page. With normal pages, a match
-        // cannot start before this tiny moving range list.
-        let mut ranges = std::collections::VecDeque::new();
-        while !cancelled.load(Ordering::Relaxed) {
-            let Some((page, text)) = scan.next_page()? else {
-                return Ok(if forward { first } else { suitable.or(last) });
-            };
-            ranges.push_back((n, page));
-            while ranges.front().is_some_and(|(_, p)| p.end.saturating_add(needle.len() as u64) <= page.start) {
-                ranges.pop_front();
-            }
-            for (i,raw) in text.bytes().enumerate() {
-                let b = if options.match_case { raw } else { raw.to_ascii_lowercase() };
-                while matched > 0 && b != needle[matched] { matched = prefix[matched-1]; }
-                if b == needle[matched] { matched += 1; }
-                if matched == needle.len() {
-                    let pos = page.start + i as u64 + 1 - needle.len() as u64;
-                    let owner = ranges.iter().find(|(_, p)| p.start <= pos && pos < p.end).map(|&(idx, _)| idx);
-                    let mut accepted = owner.is_some();
-                    if accepted && options.whole_word {
-                        let before = self.char_before(pos)?;
-                        let after = self.char_at(pos + needle.len() as u64)?;
-                        accepted = crate::find_options::whole_word_bounded(query, before, after);
-                    }
-                    if accepted {
-                        let idx = owner.unwrap_or(0);
-                        let hit = (idx,pos);
-                        if forward && anchor.is_none_or(|a| pos > a) {
-                            self.validate(scan.reader.get_ref())?;
-                            return Ok(Some(hit));
-                        }
-                        first.get_or_insert(hit);
-                        last = Some(hit);
-                        if !forward && anchor.is_none_or(|a| pos < a) { suitable = Some(hit); }
-                    }
-                    matched = prefix[matched-1];
-                }
-            }
-            n += 1;
-        }
-        Ok(None)
     }
 }

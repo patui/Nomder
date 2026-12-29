@@ -561,6 +561,7 @@ dependencies = [
 name = "nomder-core"
 version = "0.2.24"
 dependencies = [
+ "memchr",
  "pulldown-cmark",
  "url",
 ]

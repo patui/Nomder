@@ -199,6 +199,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // Autosave deadlines and history worker completions are never delayed.
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
+    changed |= s.poll_diagnostics_export(tx);
     let folder_changed = s.folders.poll(tx);
     changed |= folder_changed;
     // Root addition becomes durable in the same poll that publishes its UI,

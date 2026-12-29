@@ -77,7 +77,7 @@ impl Ranges {
             let mut scan = source.scan().map_err(Error::Source)?;
             loop {
                 check_cancel(cancel)?;
-                let Some((page, _)) = scan.next_page().map_err(Error::Source)? else {
+                let Some((page, _)) = scan.next_page_ref().map_err(Error::Source)? else {
                     break;
                 };
                 if page.start != next || page.end <= page.start || page.end > source.len() {

@@ -169,6 +169,8 @@ pub(super) fn nomder_content(k: &Kit, _dark: bool, family: Family) -> MarkdownSt
 
 /// Use the same table metrics as Live Edit while retaining each Preview style's colors.
 /// This affects table cells only; Editor and Preview font preferences remain independent.
+/// Tables keep their content width (capped at the reading width, scrolling when wider)
+/// instead of stretching to fill the pane (#264).
 pub(super) fn consistent_tables(
     style: MarkdownStyle,
     k: &Kit,
@@ -183,7 +185,7 @@ pub(super) fn consistent_tables(
         .table_font(font)
         .table_cell_padding(8., 5.)
         .table_header_pad(8., 5.)
-        .table_full_width(true)
+        .table_full_width(false)
         .table_header_weight(600.)
         .table_wrap_long_text(true)
         .table_min_column(26.)
@@ -271,7 +273,7 @@ pub(super) mod preview_table_diag {
                         V::Count(u64::from(layout.width.unwrap_or(0))),
                     ),
                     ("font_percent", V::Count(layout.font_percent)),
-                    ("full_width", V::Flag(true)),
+                    ("full_width", V::Flag(false)),
                     ("outline_after_rows", V::Flag(true)),
                 ],
             );

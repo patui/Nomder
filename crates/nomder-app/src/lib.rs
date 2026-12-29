@@ -2,6 +2,7 @@ mod app;
 mod cjk_font;
 mod continuous_harness;
 mod app_log;
+mod diag_bundle;
 mod op_log;
 mod diagnostics;
 mod animated_images;
@@ -93,6 +94,8 @@ mod find_replace_tests;
 
 #[cfg(test)]
 mod diagnostics_tests;
+#[cfg(test)]
+mod diag_bundle_tests;
 
 #[cfg(test)]
 mod frontmatter_tests;
