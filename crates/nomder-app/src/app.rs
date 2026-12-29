@@ -197,7 +197,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let (created, path) = s.folders.poll_create(tx);
     changed |= created;
     if let Some(path) = path { crate::ui::settings::open_files(s, &[path], tx); s.request_mode(crate::workspace::Mode::Editor,tx); s.set_workspace_visible(true); }
-    if let Some(watch) = &s.file_watch { watch.set_dirs(s.folders.watched_dirs()); }
+    if let Some(watch) = &s.file_watch { if let Some(dirs) = s.folders.take_watched_dirs_if_changed() { watch.set_dirs(dirs); } }
     changed |= s.poll_residency();
     #[cfg(feature = "table-structure-edit")]
     { changed |= s.poll_live_table_actions(); }
