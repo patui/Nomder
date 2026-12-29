@@ -62,10 +62,14 @@ def main():
             after_enter = text()
             ui.tap("format-bold"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             after_list_bold = text(); list_notice = (node(ui, "format-notice") or {}).get("text")
-            # 5) undo/redo in preview? mode switches + tabs
+            # 5) undo in the editable Source editor (Preview is strictly read-only since #252)
+            ui.tap("input"); key(ui, "z", cmd=True); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
+            after_source_undo = text()
+            # 5a) mode switches; Cmd/Ctrl+Z in Preview must be refused without touching the source
             ui.tap("mode-split"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             ui.tap("mode-preview"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             key(ui, "z", cmd=True); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
+            preview_undo_text = (node(ui, "input") or {}).get("text")
             key(ui, "f", cmd=True); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             key(ui, "F3"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
             key(ui, "Escape"); ui.rpc("wait", {"idle": True, "timeout": 12}, timeout=20)
@@ -137,7 +141,12 @@ def main():
         ops = {x["event"] for x in lines if x["target"] == "operation"}
         check("mode switch recorded", "mode_switch" in ops, sorted(ops))
         check("Enter recorded (list continuation applied or native)", ("operation", "enter") in events)
-        check("undo recorded", "undo" in ops)
+        undo_recs = [x for x in lines if x["target"] == "operation" and x["event"] == "undo"]
+        check("undo recorded in the editable Source editor", any(x.get("fields", {}).get("mode") == "source" for x in undo_recs),
+              [x.get("fields") for x in undo_recs])
+        check("Source undo reverted the last edit", after_source_undo != after_list_bold, None)
+        check("Preview undo refused as read-only (#252)", ("preview", "mutation_blocked") in events
+              and preview_undo_text in (None, after_source_undo), [e for e in events if e[0] == "preview"])
         check("find recorded", "find_step" in ops)
         check("no SENTINEL document text, names or paths in log", SENT not in raw)
         if bundle:
