@@ -164,7 +164,7 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 .\scripts\package_windows.ps1
 ```
 
-产物在 `dist\Nomder-<版本>-Windows-<x64|arm64>.7z`（没有 7-Zip 时改为 `.zip`），旁边有对应的 `.sha256`。
+产物在 `dist\Nomder-<版本>-Windows-<x64|arm64>.7z`（没有 7-Zip 时改为 `.zip`），旁边有对应的 `.sha256`。Windows 便携包内是薄宿主 `nomder.exe` 与同目录的 `nomder.dll`；`cargo run` 和开发构建仍使用单文件 `target\release\nomder.exe`。缺少、损坏或版本不匹配的 `nomder.dll` 时，宿主会拒绝启动。
 
 已有本地仓库时，先运行 `git pull --ff-only`，再重新构建。
 
@@ -187,7 +187,7 @@ bash scripts/package.sh
 
 产物在 `dist/Nomder-<版本>-<Linux|macOS>-<x64|arm64>.tar.gz`，旁边有对应的 `.sha256`。
 
-Windows MSVC 构建会把图标直接嵌入 `nomder.exe`，不依赖旁边的 ICO。可用 `python tests/verify-windows-icon.py target/release/nomder.exe` 检查打包后的 GUI 子系统和图标资源（可选，需 Python）。
+Windows MSVC 构建会把图标直接嵌入可执行文件，不依赖旁边的 ICO。可用 `python tests/verify-windows-icon.py target/release/nomder.exe` 检查开发用单文件产物的 GUI 子系统和图标资源；便携包中的薄宿主同样嵌入图标。Windows 发行打包边界与本机测量见 [docs/WINDOWS_THIN_HOST.md](docs/WINDOWS_THIN_HOST.md)（可选，需 Python）。
 
 ## Windows 文件关联
 

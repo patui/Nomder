@@ -407,11 +407,19 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         false
     }
 }
+fn host_kind() -> &'static str {
+    match std::env::var("NOMDER_HOST_KIND").ok().as_deref() {
+        Some("thin") => "thin",
+        _ => "one_file",
+    }
+}
+
 pub(crate) fn run() {
     crate::app_log::init();
     crate::app_log::app_log!(crate::app_log::Level::Info, "app", "startup",
         "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")),
-        "build_version" => crate::app_log::Value::Code(crate::app_log::BUILD_VERSION));
+        "build_version" => crate::app_log::Value::Code(crate::app_log::BUILD_VERSION),
+        "host_kind" => crate::app_log::Value::Code(host_kind()));
     if let Err(e) = rune::set_app_icon(include_bytes!("../../../assets/nomder.png").as_slice()) {
         crate::diag_eprintln!("{e}");
         crate::app_log::app_log!(crate::app_log::Level::Warn, "app", "app_icon_failed");

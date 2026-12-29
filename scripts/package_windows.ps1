@@ -5,8 +5,9 @@ Build and package a Windows portable Nomder release.
 .EXAMPLE
 .\scripts\package_windows.ps1
 
-Builds the native Release executable, verifies the GUI subsystem and embedded
-icon, then writes a named archive and SHA-256 sidecar under dist/.
+Builds the native Release single-file executable used by development, plus the
+Windows packaged thin host and companion library. Verifies the GUI subsystem
+and embedded icon, then writes a named archive and SHA-256 sidecar under dist/.
 #>
 [CmdletBinding()]
 param(
@@ -80,31 +81,45 @@ $stage = Join-Path $dist $packageName
 
 Write-Host "Packaging $packageName" -ForegroundColor Cyan
 
+$targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 if (-not $SkipBuild) {
     & (Join-Path $root 'bootstrap.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'bootstrap.ps1 failed' }
+    & cargo build --locked --release -p nomder-win-host
+    if ($LASTEXITCODE -ne 0) { throw 'Windows thin host build failed' }
 }
 
-$exe = Join-Path $root 'target\release\nomder.exe'
-$ico = Join-Path $root 'target\release\nomder.ico'
-if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-    throw "Release executable was not found: $exe"
+$oneFile = Join-Path $targetRoot 'release\nomder.exe'
+$hostExe = Join-Path $targetRoot 'release\nomder-host.exe'
+$library = Join-Path $targetRoot 'release\nomder.dll'
+$ico = Join-Path $root 'assets\nomder.ico'
+if (-not (Test-Path -LiteralPath $oneFile -PathType Leaf)) {
+    throw "Release executable was not found: $oneFile"
+}
+if (-not (Test-Path -LiteralPath $hostExe -PathType Leaf)) {
+    throw "Windows thin host was not found: $hostExe"
+}
+if (-not (Test-Path -LiteralPath $library -PathType Leaf)) {
+    throw "Windows companion library was not found: $library"
 }
 if (-not (Test-Path -LiteralPath $ico -PathType Leaf)) {
-    Copy-Item -LiteralPath (Join-Path $root 'assets\nomder.ico') -Destination $ico -Force
+    throw "Nomder icon was not found: $ico"
 }
 
 $python = Get-Command python -ErrorAction SilentlyContinue
 if ($python) {
-    & $python.Source (Join-Path $root 'tests\verify-windows-icon.py') $exe --arch $arch
+    & $python.Source (Join-Path $root 'tests\verify-windows-icon.py') $oneFile --arch $arch
     if ($LASTEXITCODE -ne 0) { throw 'Windows executable icon or architecture check failed' }
+    & $python.Source (Join-Path $root 'tests\verify-windows-icon.py') $hostExe --arch $arch
+    if ($LASTEXITCODE -ne 0) { throw 'Windows thin host icon or architecture check failed' }
 } else {
     Write-Warning 'python was not found; skipped tests/verify-windows-icon.py'
 }
 
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
-Copy-Item -LiteralPath $exe, $ico, (Join-Path $root 'README.md') -Destination $stage
+Copy-Item -LiteralPath $hostExe -Destination (Join-Path $stage 'nomder.exe')
+Copy-Item -LiteralPath $library, $ico, (Join-Path $root 'README.md') -Destination $stage
 if (Test-Path -LiteralPath (Join-Path $root 'LICENSE') -PathType Leaf) {
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
 }
