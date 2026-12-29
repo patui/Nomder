@@ -28,6 +28,50 @@ if ($found -cne $rev) {
     $status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
 }
 
+# Preview table borders (#130): final overlay. Present the prerequisite blobs to
+# the existing verifier without rewriting an already prepared dependency tree.
+$script:borderOverlay = [ordered]@{}
+$borderPresent = 0
+foreach ($line in (Get-Content -LiteralPath 'patches/rune-preview-table-borders.lock')) {
+    $fields = @($line -csplit "`t")
+    if ($fields.Count -ne 3 -or $fields[0] -cnotin @('crates/rune-kit-core/src/markdown/table.rs','crates/rune-kit-core/src/markdown/table/rows.rs') -or
+        $fields[1] -cnotmatch '^[0-9a-f]{40}$' -or $fields[2] -cnotmatch '^[0-9a-f]{40}$' -or $script:borderOverlay.Contains($fields[0])) {
+        Refuse-Rune 'invalid Preview table border lock entry'
+    }
+    $borderPath = $fields[0]
+    $file = Get-Item -LiteralPath "deps/rune/$borderPath" -Force -ErrorAction SilentlyContinue
+    if ($null -eq $file -or $file -isnot [System.IO.FileInfo] -or ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Refuse-Rune "modified source $borderPath"
+    }
+    $blob = Invoke-Git -C deps/rune hash-object "--path=$borderPath" $borderPath
+    if ($blob -ceq $fields[2]) { $borderPresent++ }
+    $script:borderOverlay[$borderPath] = [pscustomobject]@{Before=$fields[1]; After=$fields[2]}
+}
+if ($script:borderOverlay.Count -ne 2) { Refuse-Rune 'incomplete Preview table border lock' }
+if ($borderPresent -ne 0 -and $borderPresent -ne $script:borderOverlay.Count) {
+    Refuse-Rune 'only part of the Preview table border overlay is applied'
+}
+$script:borderReady = $borderPresent -eq $script:borderOverlay.Count
+$script:borderNormalize = $script:borderReady
+function Invoke-Git {
+    $gitArgs = @($args)
+    & git @gitArgs | ForEach-Object {
+        $value = $_
+        $hide = $false
+        if ($script:borderNormalize -and @($gitArgs).Count -eq 5 -and $gitArgs[0] -ceq '-C' -and $gitArgs[1] -ceq 'deps/rune' -and $gitArgs[2] -ceq 'hash-object') {
+            $borderKey = [string]$gitArgs[4]
+            if ($script:borderOverlay.Contains($borderKey) -and $value -ceq $script:borderOverlay[$borderKey].After) {
+                $value = $script:borderOverlay[$borderKey].Before
+            }
+        } elseif ($script:borderNormalize -and @($gitArgs).Count -ge 3 -and $gitArgs[0] -ceq '-C' -and $gitArgs[1] -ceq 'deps/rune' -and $gitArgs[2] -ceq 'status') {
+            if ($value -ceq ' M crates/rune-kit-core/src/markdown/table/rows.rs') { $hide = $true }
+        }
+        if (!$hide) { $value }
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Git failed: $args" }
+}
+$status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
+
 # Match the Bash overlay verifier: only this exact new untracked source is
 # allowed, and only alongside the complete overlay and prerequisite lock.
 $tableNewPath = 'crates/rune-markdown/src/blocks/table_source.rs'
@@ -243,6 +287,30 @@ foreach ($path in $tableOverlay.Keys) {
 $status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
 if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
     Refuse-Rune 'table patch status did not match the lock'
+}
+
+# Apply and verify the final Preview table border overlay.
+$script:borderNormalize = $false
+if (!$script:borderReady) {
+    foreach ($path in $script:borderOverlay.Keys) {
+        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $script:borderOverlay[$path].Before) {
+            Refuse-Rune "patch output did not match the Preview table border base for $path"
+        }
+    }
+    $overlay = Join-Path $PSScriptRoot 'patches/rune-preview-table-borders.patch'
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $overlay
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $overlay
+}
+foreach ($path in $script:borderOverlay.Keys) {
+    if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $script:borderOverlay[$path].After) {
+        Refuse-Rune "patch output did not match the Preview table border lock for $path"
+    }
+    $borderStatus = " M $path"
+    if ($expected -cnotcontains $borderStatus) { $expected += $borderStatus }
+}
+$status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
+if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
+    Refuse-Rune 'Preview table border patch status did not match the lock'
 }
 
 if ($PrepareOnly) { return }

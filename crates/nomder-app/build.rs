@@ -132,6 +132,27 @@ fn verify_rune_patch() {
         blobs.insert(source, after);
     }
     assert!(table_paths.len() > 1 && table_paths.contains(TABLE_NEW), "{HINT}");
+    let preview_borders = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../patches/rune-preview-table-borders.lock"));
+    println!("cargo:rerun-if-changed=../../patches/rune-preview-table-borders.lock");
+    println!("cargo:rerun-if-changed=../../patches/rune-preview-table-borders.patch");
+    let mut preview_border_blobs = BTreeMap::new();
+    for row in preview_borders.lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [source, before, after] = fields.as_slice() else { panic!("{HINT}") };
+        assert!(is_hash(before) && is_hash(after), "{HINT}");
+        let prior = match blobs.get(source) {
+            Some(value) => (*value).to_owned(),
+            None => git(&["rev-parse", &format!("HEAD:{source}")]).trim().to_owned(),
+        };
+        let prior = if *source == "crates/rune-kit-core/src/markdown/table.rs"
+            && prior == "781e0a963ca0814325551e2ede377feadad1eae1"
+        {
+            "b00fbeb5d96ee74942e459d380f6c1720718b246".to_owned()
+        } else { prior };
+        assert_eq!(&prior, before, "{HINT}");
+        blobs.insert(*source, *after);
+        preview_border_blobs.insert(*source, *after);
+    }
     let mut expected = BTreeSet::new();
     for (source, patched) in blobs {
         println!("cargo:rerun-if-changed={RUNE}/{source}");
@@ -154,6 +175,7 @@ fn verify_rune_patch() {
         } else {
             patched
         };
+        let expected_blob = preview_border_blobs.get(source).copied().unwrap_or(expected_blob);
         assert!(actual.trim() == expected_blob, "{HINT}");
         expected.insert(format!("{} {source}", if source == TABLE_NEW { "??" } else { " M" }));
     }

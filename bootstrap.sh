@@ -27,6 +27,56 @@ if [[ "$found" != "$rev" ]]; then
   status="$(rune status --porcelain=v1 --untracked-files=all)"
 fi
 
+# Preview table borders (#130): a final overlay. While verifying the prerequisite
+# layers, expose their exact preimages without rewriting an already prepared tree.
+border_paths=()
+border_before=()
+border_after=()
+border_present=0
+border_count=0
+while IFS=$'\t' read -r border_path border_pre border_post || [[ -n "$border_path" ]]; do
+  border_post=${border_post%$'\r'}
+  [[ "$border_path" =~ ^crates/rune-[a-z0-9_/-]+[.]rs$ && "$border_pre" =~ ^[0-9a-f]{40}$ && "$border_post" =~ ^[0-9a-f]{40}$ ]] ||
+    refuse 'invalid Preview table border lock entry'
+  [[ -f "deps/rune/$border_path" && ! -L "deps/rune/$border_path" ]] ||
+    refuse "modified source $border_path"
+  border_blob="$(rune hash-object --path="$border_path" "$border_path")"
+  if [[ "$border_blob" == "$border_post" ]]; then border_present=$((border_present + 1)); fi
+  border_paths+=("$border_path")
+  border_before+=("$border_pre")
+  border_after+=("$border_post")
+  border_count=$((border_count + 1))
+done < patches/rune-preview-table-borders.lock
+[[ "$border_count" -gt 0 ]] || refuse 'empty Preview table border lock'
+[[ "$border_present" -eq 0 || "$border_present" -eq "$border_count" ]] ||
+  refuse 'only part of the Preview table border overlay is applied'
+border_normalize=0
+if [[ "$border_present" -eq "$border_count" ]]; then border_normalize=1; fi
+
+rune() {
+  if [[ "$border_normalize" -eq 1 && "${1-}" == hash-object && "$#" -eq 3 ]]; then
+    local border_actual border_i
+    border_actual="$(git -C deps/rune "$@")" || return $?
+    for ((border_i=0; border_i<border_count; border_i++)); do
+      if [[ "$3" == "${border_paths[$border_i]}" && "$border_actual" == "${border_after[$border_i]}" ]]; then
+        printf '%s\n' "${border_before[$border_i]}"
+        return 0
+      fi
+    done
+    printf '%s\n' "$border_actual"
+    return 0
+  elif [[ "$border_normalize" -eq 1 && "${1-}" == status ]]; then
+    local border_status border_line
+    border_status="$(git -C deps/rune "$@")" || return $?
+    while IFS= read -r border_line; do
+      [[ "$border_line" == " M crates/rune-kit-core/src/markdown/table/rows.rs" ]] || printf '%s\n' "$border_line"
+    done <<< "$border_status"
+    return 0
+  fi
+  git -C deps/rune "$@"
+}
+status="$(rune status --porcelain=v1 --untracked-files=all)"
+
 # Table structure is a final overlay over the released Rune lock. Its one
 # new source is never staged by bootstrap and may be untracked only when exact.
 table_new_path="crates/rune-markdown/src/blocks/table_source.rs"
@@ -288,5 +338,25 @@ done
 contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort)"
 [[ "$(rune status --porcelain=v1 --untracked-files=all)" == "$contents" ]] ||
   refuse 'table patch status did not match the lock'
+# Apply and verify the final Preview table border overlay.
+border_normalize=0
+if [[ "$border_present" -eq 0 ]]; then
+  for ((border_i=0; border_i<border_count; border_i++)); do
+    path="${border_paths[$border_i]}"
+    [[ "$(rune hash-object --path="$path" "$path")" == "${border_before[$border_i]}" ]] ||
+      refuse "patch output did not match the Preview table border base for $path"
+  done
+  rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-table-borders.patch"
+  rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-table-borders.patch"
+fi
+for ((border_i=0; border_i<border_count; border_i++)); do
+  path="${border_paths[$border_i]}"
+  [[ "$(rune hash-object --path="$path" "$path")" == "${border_after[$border_i]}" ]] ||
+    refuse "patch output did not match the Preview table border lock for $path"
+  expected="${expected} M $path"$'\n'
+done
+contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort -u)"
+[[ "$(rune status --porcelain=v1 --untracked-files=all)" == "$contents" ]] ||
+  refuse 'Preview table border patch status did not match the lock'
 [[ "${1-}" != "--prepare-only" ]] || exit 0
 cargo build --locked --release

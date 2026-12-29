@@ -166,3 +166,154 @@ pub(super) fn nomder_content(k: &Kit, _dark: bool, family: Family) -> MarkdownSt
         .link_icons(13., 4.)
         .code_block(k.c.layer_02, Color::TRANSPARENT)
 }
+
+/// Use the same table metrics as Live Edit while retaining each Preview style's colors.
+/// This affects table cells only; Editor and Preview font preferences remain independent.
+pub(super) fn consistent_tables(
+    style: MarkdownStyle,
+    k: &Kit,
+    s: &State,
+    github: Option<GitHub>,
+) -> MarkdownStyle {
+    let prefs = s.appearance.current();
+    let family = super::typography::font(&prefs.preview_family, Family::Sans);
+    let font = TextStyle::new(15. * f32::from(prefs.preview_percent) / 100., 400.).family(family);
+    let line = github.map_or(k.c.border_muted, |g| g.line);
+    style
+        .table_font(font)
+        .table_cell_padding(8., 5.)
+        .table_header_pad(8., 5.)
+        .table_full_width(true)
+        .table_header_weight(600.)
+        .table_wrap_long_text(true)
+        .table_min_column(26.)
+        .table_column_rules(Some(line))
+}
+
+pub(super) mod preview_table_diag {
+    // Bounded, deduplicated diagnostics for measured Preview table containers.
+    use crate::app_log::{self, Level, Value as V};
+    use std::{
+        cell::RefCell,
+        collections::VecDeque,
+        time::{Duration, Instant},
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct Layout {
+        pub model: u64,
+        pub revision: u64,
+        pub split: bool,
+        pub github: bool,
+        pub width: Option<u32>,
+        pub font_percent: u64,
+    }
+
+    thread_local! {
+        static RECENT: RefCell<VecDeque<(Layout, Instant)>> = const { RefCell::new(VecDeque::new()) };
+    }
+
+    pub(crate) fn record(layout: Layout) {
+        RECENT.with(|recent| {
+            let mut recent = recent.borrow_mut();
+            let now = Instant::now();
+            if let Some(i) = recent
+                .iter()
+                .position(|(old, _)| old.model == layout.model && old.split == layout.split)
+            {
+                let (old, at) = recent[i];
+                if old == layout {
+                    return;
+                }
+                // Sample rapid resizing, but always retain changes of presentation
+                // and transitions into or out of an invalid measurement.
+                let resize_only = Layout {
+                    width: old.width,
+                    ..layout
+                } == old
+                    && old.width.is_some()
+                    && layout.width.is_some();
+                if resize_only && now.saturating_duration_since(at) < Duration::from_millis(500) {
+                    return;
+                }
+                recent.remove(i);
+            }
+            if recent.len() >= 32 {
+                recent.pop_front();
+            }
+            recent.push_back((layout, now));
+            let valid = layout.width.is_some();
+            app_log::log(
+                if valid { Level::Info } else { Level::Warn },
+                "preview_table",
+                "container_layout",
+                &[
+                    ("model", V::Count(layout.model)),
+                    ("source_rev", V::Count(layout.revision)),
+                    (
+                        "mode",
+                        V::Code(if layout.split {
+                            "split_preview"
+                        } else {
+                            "preview"
+                        }),
+                    ),
+                    (
+                        "style",
+                        V::Code(if layout.github { "github" } else { "nomder" }),
+                    ),
+                    (
+                        "outcome",
+                        V::Code(if valid { "measured" } else { "invalid_width" }),
+                    ),
+                    (
+                        "available_width_pt",
+                        V::Count(u64::from(layout.width.unwrap_or(0))),
+                    ),
+                    ("font_percent", V::Count(layout.font_percent)),
+                    ("full_width", V::Flag(true)),
+                    ("outline_after_rows", V::Flag(true)),
+                ],
+            );
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn preview_table_diagnostics_deduplicate_and_report_invalid_width() {
+            let before = app_log::captured().len();
+            let normal = Layout {
+                model: 999_999,
+                revision: 1,
+                split: false,
+                github: true,
+                width: Some(500),
+                font_percent: 100,
+            };
+            record(normal);
+            record(normal);
+            let invalid = Layout {
+                split: true,
+                width: None,
+                ..normal
+            };
+            record(invalid);
+            record(invalid);
+            let records: Vec<_> = app_log::captured()[before..]
+                .iter()
+                .filter(|r| r.contains("container_layout") && r.contains("999999"))
+                .cloned()
+                .collect();
+            assert_eq!(records.len(), 2, "{records:?}");
+            assert!(records[0].contains("measured"));
+            assert!(records[1].contains("invalid_width"));
+            for model in 1_000_000..1_000_040 {
+                record(Layout { model, ..normal });
+            }
+            RECENT.with(|r| assert!(r.borrow().len() <= 32));
+        }
+    }
+}

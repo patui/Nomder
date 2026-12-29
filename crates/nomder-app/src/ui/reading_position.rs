@@ -17,9 +17,10 @@ pub(super) fn viewport(
     generation: (u64, u64),
 ) -> El {
     view.on_layout_tx(move |s: &mut State, [_, _, width, _], tx| {
-        let PreviewLayout::Markdown { split, .. } = layout else {
+        let PreviewLayout::Markdown { split, github } = layout else {
             return tx.live_only();
         };
+        let font_percent = u64::from(s.appearance.current().preview_percent);
         let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.mode.preview()
             && (d.mode == crate::workspace::Mode::Split) == split
             && (d.preview_identity(), d.preview_revision) == generation) else {
@@ -28,6 +29,16 @@ pub(super) fn viewport(
         // Use the pane's actual inner measurement; no OS size guess, DPI or font multiplier.
         // Flooring to whole points avoids fractional layout feedback during animated resizing.
         let inner = (width - 2. * preview::content_padding(split)).floor();
+        if has_table {
+            super::preview_style::preview_table_diag::record(super::preview_style::preview_table_diag::Layout {
+                model: id,
+                revision: generation.1,
+                split,
+                github,
+                width: (inner.is_finite() && inner >= 1.).then_some(inner as u32),
+                font_percent,
+            });
+        }
         if !inner.is_finite() || inner < 1. {
             return tx.live_only();
         }
