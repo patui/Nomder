@@ -2,11 +2,14 @@
 //!
 //! Coordinates with #86 (Windows ARM64 Adreno X2-85 white-frame flash on CPU-first
 //! handover):
-//! - Windows ARM64 keeps `CpuFirst::Off` + `ResizeSync::On` as the explicit safe
-//!   fallback until real Surface ARM64 hardware confirms a handover replacement.
-//! - Windows x64 retains `CpuFirst::Off` + `ResizeSync::On` by default so we do
-//!   not blindly flip unverified hardware; `RUNE_CPU_FIRST=auto` overrides this
-//!   for controlled A/B measurements on real Windows hardware.
+//! - Windows (x64 and ARM64) opens on a CPU first frame again (`CpuFirst::Auto`, as
+//!   OpenCode does on the same stack) with `ResizeSync::On`, and hands over to the GPU in
+//!   the background. The flash came from DirectComposition showing the opaque GPU visual
+//!   before DWM had latched its first frame; the vendored Rune patch
+//!   `patches/rune-handover-staged-reveal.patch` stages that first reveal.
+//! - Kill-switch: `RUNE_CPU_FIRST=0` (or `off`) returns to the pure GPU first frame
+//!   of PR #88; `RUNE_HANDOVER_STAGED_REVEAL=0` keeps CPU-first but commits the hand-over
+//!   directly (the pre-fix behaviour), for A/B captures on real hardware.
 //! - Linux and macOS use Rune's native GPU-first presentation (`CpuFirst::Off`,
 //!   `ResizeSync::Off`).
 //! - Never adds arbitrary sleeps or disables GPU rendering.
@@ -14,10 +17,9 @@
 use crate::workspace::State;
 use rune::App;
 
-/// Windows first-frame strategy on every architecture: pure GPU, no CPU first frame.
-/// Preserves the #86 safe fallback on Windows ARM64 and matches the current baseline
-/// on Windows x64 until real-hardware benchmarks validate an alternative.
-pub(crate) const WINDOWS_CPU_FIRST: rune::CpuFirst = rune::CpuFirst::Off;
+/// Windows first-frame strategy on every architecture: a CPU first frame, then a staged
+/// hand-over to the GPU (#86). `RUNE_CPU_FIRST=0` restores the pure GPU first frame.
+pub(crate) const WINDOWS_CPU_FIRST: rune::CpuFirst = rune::CpuFirst::Auto;
 
 /// Logical platform target for GPU presentation policy selection.
 #[allow(dead_code)]
@@ -108,15 +110,19 @@ impl GpuPolicy {
     }
 
     pub(crate) fn for_target(target: PlatformTarget, env_cpu_first: Option<&str>) -> Self {
-        let (default_cpu_first, resize_sync, arm64_safe_fallback) = match target {
-            PlatformTarget::WindowsArm64 => (WINDOWS_CPU_FIRST, rune::ResizeSync::On, true),
-            PlatformTarget::WindowsX64 => (WINDOWS_CPU_FIRST, rune::ResizeSync::On, false),
+        let (default_cpu_first, resize_sync) = match target {
+            PlatformTarget::WindowsArm64 | PlatformTarget::WindowsX64 => {
+                (WINDOWS_CPU_FIRST, rune::ResizeSync::On)
+            }
             PlatformTarget::Linux | PlatformTarget::MacOs | PlatformTarget::Other => {
-                (rune::CpuFirst::Off, rune::ResizeSync::Off, false)
+                (rune::CpuFirst::Off, rune::ResizeSync::Off)
             }
         };
         let env_override = env_cpu_first.and_then(parse_cpu_first_env);
         let effective_cpu_first = env_override.unwrap_or(default_cpu_first);
+        // The PR #88 pure-GPU fallback is now only the `RUNE_CPU_FIRST=0` kill-switch.
+        let arm64_safe_fallback = target == PlatformTarget::WindowsArm64
+            && effective_cpu_first == rune::CpuFirst::Off;
         Self {
             target,
             default_cpu_first,
@@ -147,8 +153,8 @@ impl GpuPolicy {
             };
         }
         match self.target {
-            PlatformTarget::WindowsArm64 => "win_arm64_gpu_safe_fallback",
-            PlatformTarget::WindowsX64 => "win_x64_gpu_first_safe",
+            PlatformTarget::WindowsArm64 => "win_arm64_cpu_first_staged",
+            PlatformTarget::WindowsX64 => "win_x64_cpu_first_staged",
             PlatformTarget::Linux => "linux_gpu_first",
             PlatformTarget::MacOs => "macos_gpu_first",
             PlatformTarget::Other => "other_gpu_first",
@@ -186,16 +192,54 @@ pub(crate) fn parse_cpu_first_env(raw: &str) -> Option<rune::CpuFirst> {
     }
 }
 
+/// Native window chrome scheme for a saved Nomder appearance, applied before the window
+/// exists so the first frame and DWM's window chrome already match the saved theme (#86).
+pub(crate) fn launch_color_scheme(
+    appearance: nomder_core::theme::AppearancePreference,
+) -> rune::ColorScheme {
+    use nomder_core::theme::AppearancePreference;
+    match appearance {
+        AppearancePreference::System => rune::ColorScheme::System,
+        AppearancePreference::Light => rune::ColorScheme::Light,
+        AppearancePreference::Dark => rune::ColorScheme::Dark,
+    }
+}
+
+#[cfg(target_os = "windows")]
+thread_local! {
+    static NATIVE_SCHEME: std::cell::Cell<Option<rune::ColorScheme>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keeps the native window chrome scheme in step with the effective Nomder appearance
+/// (including a live theme preview) after launch. Windows only; a no-op elsewhere.
+pub(crate) fn sync_native_color_scheme(s: &State, tx: &mut rune::Tx) {
+    #[cfg(target_os = "windows")]
+    {
+        let want = launch_color_scheme(s.theme.effective_preference().appearance);
+        if NATIVE_SCHEME.with(|c| c.replace(Some(want))) != Some(want) {
+            tx.set_color_scheme(want);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (s, tx);
+}
+
 /// Apply platform presentation settings to the Rune `App`.
 ///
-/// On Windows (both x64 and ARM64), applies `default_cpu_first` (`CpuFirst::Off`)
-/// and `resize_sync(ResizeSync::On)`. Rune itself honors `RUNE_CPU_FIRST` on top
-/// of this builder default.
+/// On Windows (both x64 and ARM64), applies `default_cpu_first` (`CpuFirst::Auto`),
+/// `resize_sync(ResizeSync::On)` and the saved appearance as the launch color scheme.
+/// Rune itself honors `RUNE_CPU_FIRST` on top of this builder default.
 pub(crate) fn desktop_presentation(app: App<State>, policy: &GpuPolicy) -> App<State> {
     #[cfg(target_os = "windows")]
-    let app = app
-        .cpu_first(policy.default_cpu_first)
-        .resize_sync(policy.resize_sync);
+    let app = {
+        let scheme = launch_color_scheme(
+            nomder_core::theme::ThemeState::load_user().committed().appearance,
+        );
+        NATIVE_SCHEME.with(|c| c.set(Some(scheme)));
+        app.cpu_first(policy.default_cpu_first)
+            .resize_sync(policy.resize_sync)
+            .color_scheme(scheme)
+    };
     #[cfg(not(target_os = "windows"))]
     let _ = policy;
     app

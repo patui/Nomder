@@ -200,15 +200,17 @@ foreach ($path in $tableOverlay.Keys) {
         Refuse-Rune "modified table source $path"
     }
 }
-# Windows titlebar double-click guard: a follow-up patch over files the released lock
-# never touched. An existing checkout already carrying the table overlay still receives it.
-$titlebarGuardPending = $false
+# Late follow-up patches over files the released lock never touched: the Windows titlebar
+# double-click guard and the staged hand-over reveal (#86). An existing checkout already
+# carrying the table overlay still receives them.
+$latePieces = @('rune-win32-titlebar-dblclick-guard.patch', 'rune-handover-staged-reveal.patch')
+$latePatches = @()
 $pendingPieces = @($pending | Sort-Object -Unique)
-if ($tableReady -and $pendingPieces.Count -eq 1 -and $pendingPieces[0] -ceq 'rune-win32-titlebar-dblclick-guard.patch') {
-    if ($ready -ccontains 'rune-win32-titlebar-dblclick-guard.patch') {
-        Refuse-Rune 'only part of rune-win32-titlebar-dblclick-guard.patch is applied'
+if ($tableReady -and $pendingPieces.Count -gt 0 -and -not ($pendingPieces | Where-Object { $latePieces -cnotcontains $_ })) {
+    foreach ($piece in $pendingPieces) {
+        if ($ready -ccontains $piece) { Refuse-Rune "only part of $piece is applied" }
+        $latePatches += Join-Path $PSScriptRoot "patches/$piece"
     }
-    $titlebarGuardPending = $true
     $pending = @()
 }
 if ($tableReady -and ($pending.Count -ne 0 -or $null -ne $upgrade -or
@@ -243,10 +245,9 @@ if ((Invoke-Git -C deps/rune hash-object --path=crates/rune-kit-core/src/markdow
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $emptyCellsPatch
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $emptyCellsPatch
 }
-if ($titlebarGuardPending) {
-    $titlebarGuardPatch = Join-Path $PSScriptRoot 'patches/rune-win32-titlebar-dblclick-guard.patch'
-    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $titlebarGuardPatch
-    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $titlebarGuardPatch
+if ($latePatches.Count -gt 0) {
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @latePatches
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @latePatches
 }
 # Preview image placement identity (#162): applied last, over the patched window rows.
 if ((Invoke-Git -C deps/rune hash-object --path=crates/rune-kit-core/src/markdown/image.rs crates/rune-kit-core/src/markdown/image.rs) -ceq 'b47c946f0ac8234709cfa98ecdc935c8a2be8018') {

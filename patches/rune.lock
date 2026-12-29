@@ -35,3 +35,4 @@ rune-win32-titlebar-dblclick-guard.patch	crates/rune/src/platform/win32/frame_te
 rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/image.rs	b47c946f0ac8234709cfa98ecdc935c8a2be8018	53b9aeb83d157a55b3f4afd8ae18da1c96de1f8a
 rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/render/blocks/stack.rs	71a4c155c2eb75876852b9dcc30954baa932e558	e233378d23005e3a3beb5e5b1ed14c6c08a3f2a1
 rune-preview-image-placement.patch	crates/rune-kit-core/src/markdown/render/blocks/list_chunks.rs	cae7045bfc2b62dcf0a12b86adc9914d0ef7c1eb	f99d672a90881c1bc0e6c2afac9474d0e272a213
+rune-handover-staged-reveal.patch	crates/rune-host/src/platform/win32/dcomp_handover.rs	2c6853268fe6d643c66a5f055f3fdb714e32536e	21f8e4a33259e93e344e63bea31c277f2acca49d
