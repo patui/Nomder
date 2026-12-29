@@ -240,15 +240,18 @@ for ((i=0; i<table_count; i++)); do
     [[ "$blob" == "$before" ]] || refuse "modified table source $path"
   fi
 done
-# Windows titlebar double-click guard: a follow-up patch over files the released lock
-# never touched. An existing checkout already carrying the table overlay still receives it.
-titlebar_guard_pending=""
+# Late follow-up patches over files the released lock never touched: the Windows titlebar
+# double-click guard and the staged hand-over reveal (#86). An existing checkout already
+# carrying the table overlay still receives them.
+late_patches=()
 if [[ "$table_present" -eq "$table_count" && -n "$pending" ]] &&
-   [[ -z "$(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u | grep -Fxv -- rune-win32-titlebar-dblclick-guard.patch)" ]]; then
-  if printf '%s\n' "$ready" | grep -Fxq -- rune-win32-titlebar-dblclick-guard.patch; then
-    refuse 'only part of rune-win32-titlebar-dblclick-guard.patch is applied'
-  fi
-  titlebar_guard_pending=1
+   [[ -z "$(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u | grep -Fxv -e rune-win32-titlebar-dblclick-guard.patch -e rune-handover-staged-reveal.patch)" ]]; then
+  while IFS= read -r piece; do
+    if printf '%s\n' "$ready" | grep -Fxq -- "$piece"; then
+      refuse "only part of $piece is applied"
+    fi
+    late_patches+=("$PWD/patches/$piece")
+  done < <(printf '%s\n' "$pending" | sed '/^$/d' | LC_ALL=C sort -u)
   pending=""
 fi
 if [[ "$table_present" -eq "$table_count" && -n "$pending$upgrade$table_upgrade$static_window_upgrade" ]]; then
@@ -289,9 +292,9 @@ if [[ "$(rune hash-object --path=crates/rune-kit-core/src/markdown/table.rs crat
   rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-empty-table-cells.patch"
   rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-preview-empty-table-cells.patch"
 fi
-if [[ -n "$titlebar_guard_pending" ]]; then
-  rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-win32-titlebar-dblclick-guard.patch"
-  rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-win32-titlebar-dblclick-guard.patch"
+if [[ "${#late_patches[@]}" -gt 0 ]]; then
+  rune apply --check --ignore-space-change --whitespace=error "${late_patches[@]}"
+  rune apply --ignore-space-change --whitespace=error "${late_patches[@]}"
 fi
 # Preview image placement identity (#162): applied last, over the patched window rows.
 if [[ "$(rune hash-object --path=crates/rune-kit-core/src/markdown/image.rs crates/rune-kit-core/src/markdown/image.rs)" == b47c946f0ac8234709cfa98ecdc935c8a2be8018 ]]; then

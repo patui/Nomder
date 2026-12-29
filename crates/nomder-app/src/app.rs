@@ -33,6 +33,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // Never delays autosave, recovery, file watching, #176 deferred startup, or input.
     let plan = s.begin_poll_cadence(now);
     let mut changed = s.poll_startup(tx);
+    crate::startup::gpu_policy::sync_native_color_scheme(s, tx);
     changed |= crate::ui::narrow::flush_noted_width(s);
     changed |= crate::cjk_font::register(tx);
     let math_changed = s.math.changed();
@@ -416,6 +417,12 @@ fn host_kind() -> &'static str {
 }
 
 pub(crate) fn run() {
+    // #86: start the GPU device and pipelines first thing, so the CPU first frame hands
+    // over sooner. Rune would otherwise start this only once its event loop runs.
+    #[cfg(target_os = "windows")]
+    if crate::startup::gpu_policy::GpuPolicy::current().effective_cpu_first != rune::CpuFirst::Only {
+        rune::prewarm_gpu();
+    }
     crate::app_log::init();
     crate::app_log::app_log!(crate::app_log::Level::Info, "app", "startup",
         "autosave_env_disabled" => crate::app_log::Value::Flag(std::env::var("NOMDER_AUTO_SAVE").is_ok_and(|v| v == "0")),
@@ -492,15 +499,14 @@ pub(crate) fn build() -> App<State> {
         })
 }
 
-/// Every Windows target (x64 and ARM64) opens directly on the GPU with a pure GPU
-/// first frame (`CpuFirst::Off`); Linux and macOS already use Rune's GPU first frame.
+/// Every Windows target (x64 and ARM64) opens on a CPU first frame (`CpuFirst::Auto`) and
+/// hands over to the GPU in the background; Linux and macOS keep Rune's GPU first frame.
 ///
-/// This extends the Windows ARM64 workaround for #86 to all Windows targets: on
-/// Adreno X2-85 the CPU-first-frame to GPU / DirectComposition handover flashes the
-/// whole window blank white for one frame after content is already on screen, while
-/// `RUNE_CPU_FIRST=off` did not flash. The trade-off is a slower first appearance of
-/// the window. #86 stays open for the underlying handover fix. `RUNE_CPU_FIRST` still
-/// overrides this default for comparison (for example `RUNE_CPU_FIRST=auto`).
+/// #86: on Adreno X2-85 the CPU-to-GPU / DirectComposition hand-over used to flash the whole
+/// window blank for one frame after content was on screen, so PR #88 opened every Windows
+/// window directly on the GPU, at the cost of a much slower start. The vendored Rune patch
+/// `rune-handover-staged-reveal.patch` now stages the first reveal of the GPU visual.
+/// Kill-switch: `RUNE_CPU_FIRST=0` restores the PR #88 pure GPU first frame.
 ///
 /// `resize_sync(On)` applies to every Windows target, including ARM64. Rune keeps the
 /// normal GPU swap chain outside a drag, and gates its synchronous drag path on the
@@ -510,7 +516,7 @@ fn desktop_presentation(app: App<State>) -> App<State> {
     crate::startup::gpu_policy::desktop_presentation(app, &policy)
 }
 
-/// Windows first-frame strategy on every architecture: pure GPU, no CPU first frame.
+/// Windows first-frame strategy on every architecture: CPU first frame, staged GPU hand-over.
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 const WINDOWS_CPU_FIRST: rune::CpuFirst = crate::startup::gpu_policy::WINDOWS_CPU_FIRST;
 
@@ -519,8 +525,8 @@ mod desktop_presentation_tests {
     use super::WINDOWS_CPU_FIRST;
 
     #[test]
-    fn windows_uses_pure_gpu_first_frame_on_every_architecture() {
-        assert_eq!(WINDOWS_CPU_FIRST, rune::CpuFirst::Off);
+    fn windows_uses_cpu_first_frame_on_every_architecture() {
+        assert_eq!(WINDOWS_CPU_FIRST, rune::CpuFirst::Auto);
     }
 }
 

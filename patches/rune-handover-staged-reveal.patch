@@ -1,0 +1,115 @@
+diff --git a/crates/rune-host/src/platform/win32/dcomp_handover.rs b/crates/rune-host/src/platform/win32/dcomp_handover.rs
+index 2c685326..21f8e4a3 100644
+--- a/crates/rune-host/src/platform/win32/dcomp_handover.rs
++++ b/crates/rune-host/src/platform/win32/dcomp_handover.rs
+@@ -15,8 +15,8 @@ use std::sync::OnceLock;
+ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ 
+ use rune_gpu::win_com::{
+-    ComInterface, ComUnknown, DxWrapper, Guid, HResult, IDCompositionDevice, IDCompositionTarget,
+-    IDCompositionVisual,
++    ComInterface, ComUnknown, DxWrapper, Guid, HResult, IDCompositionDevice,
++    IDCompositionRectangleClip, IDCompositionTarget, IDCompositionVisual,
+ };
+ 
+ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+@@ -25,6 +25,20 @@ fn next_generation() -> u64 {
+     NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+ }
+ 
++/// DWM compositions the staged first reveal waits for while only one pixel of the swap chain shows.
++const STAGE_COMPOSITIONS: u32 = 2;
++
++/// Nomder #86: the staged first reveal, on unless `RUNE_HANDOVER_STAGED_REVEAL=0` (or `off`), which
++/// restores the direct single commit for A/B comparison.
++fn staged_reveal_enabled() -> bool {
++    static ENABLED: OnceLock<bool> = OnceLock::new();
++    *ENABLED.get_or_init(|| staged_reveal_from_env(std::env::var("RUNE_HANDOVER_STAGED_REVEAL").ok().as_deref()))
++}
++
++#[doc(hidden)] pub fn staged_reveal_from_env(value: Option<&str>) -> bool {
++    !matches!(value.map(str::trim), Some("0" | "off" | "OFF" | "Off" | "false"))
++}
++
+ #[doc(hidden)] pub struct Handover {
+     /// The UI's visual, which the wgpu surface goes on.
+     visual: IDCompositionVisual,
+@@ -40,6 +54,8 @@ fn next_generation() -> u64 {
+     /// Latched once `CheckDeviceState` reports invalid or a commit fails, so an old-generation
+     /// device/visual is never reused on recovery.
+     invalidated: AtomicBool,
++    /// Whether this tree has been committed visibly once (`commit`'s staged first reveal).
++    revealed: AtomicBool,
+ }
+ 
+ // SAFETY: DirectComposition objects can be used from any thread one at a time; a `Handover` is
+@@ -74,6 +90,7 @@ impl Handover {
+                 topmost,
+                 generation: next_generation(),
+                 invalidated: AtomicBool::new(false),
++                revealed: AtomicBool::new(false),
+             })
+         }
+     }
+@@ -153,7 +170,22 @@ impl Handover {
+ 
+     /// The visual's swap chain, with the frame it presented, replaces the window's own content
+     /// at DWM's next composition.
++    ///
++    /// Nomder #86: the first commit of a tree is staged (`stage_first_reveal`). Otherwise a commit
++    /// can reach DWM before the swap chain's first queued `Present` has been latched (the
++    /// hand-over waits for the GPU's work, not for DWM), and DWM shows the opaque visual with no
++    /// frame for a composition: a blank window after the CPU's content was already on screen.
+     #[doc(hidden)] pub fn commit(&self) -> Result<(), String> {
++        if !self.revealed.swap(true, Ordering::AcqRel) && staged_reveal_enabled() {
++            match self.stage_first_reveal() {
++                Ok(()) => return Ok(()),
++                Err(error) => {
++                    eprintln!("rune: staged hand-over reveal failed, committing directly: {error}");
++                    // SAFETY: a COM call on our root visual; `None` removes any staging clip.
++                    unsafe { self.root.SetClip(None::<&IDCompositionRectangleClip>) }.ok();
++                }
++            }
++        }
+         // SAFETY: a COM call on our device.
+         unsafe { self.device.Commit() }.map_err(|e| {
+             self.invalidate();
+@@ -161,6 +193,38 @@ impl Handover {
+         })
+     }
+ 
++    /// Commits the tree clipped to one pixel (the window's top-left, where the GPU frame draws the
++    /// same pixel as the CPU's), waits until DWM has taken it and composed `STAGE_COMPOSITIONS`
++    /// frames, so the swap chain's presented frame is latched while the CPU's frame stays visible,
++    /// then removes the clip and commits: the whole visual appears with a frame already on it.
++    fn stage_first_reveal(&self) -> Result<(), String> {
++        crate::marks::mark("gpu.window.reveal.staged");
++        // SAFETY: COM calls on objects of our device; `DwmFlush` takes no arguments.
++        unsafe {
++            let clip = self.device.CreateRectangleClip().map_err(|e| com_err("CreateRectangleClip", e))?;
++            clip.SetLeft2(0.0).map_err(|e| com_err("SetLeft", e))?;
++            clip.SetTop2(0.0).map_err(|e| com_err("SetTop", e))?;
++            clip.SetRight2(1.0).map_err(|e| com_err("SetRight", e))?;
++            clip.SetBottom2(1.0).map_err(|e| com_err("SetBottom", e))?;
++            self.root.SetClip(&clip).map_err(|e| com_err("SetClip", e))?;
++            self.device.Commit().map_err(|e| com_err("IDCompositionDevice::Commit (staged)", e))?;
++            self.device
++                .WaitForCommitCompletion()
++                .map_err(|e| com_err("IDCompositionDevice::WaitForCommitCompletion (staged)", e))?;
++            for _ in 0..STAGE_COMPOSITIONS {
++                let _ = rune_win32::Win32::Graphics::Dwm::DwmFlush();
++            }
++            self.root.SetClip(None::<&IDCompositionRectangleClip>).map_err(|e| com_err("SetClip(None)", e))?;
++        }
++        // SAFETY: a COM call on our device.
++        unsafe { self.device.Commit() }.map_err(|e| {
++            self.invalidate();
++            com_err("IDCompositionDevice::Commit (reveal)", e)
++        })?;
++        crate::marks::mark("gpu.window.reveal.done");
++        Ok(())
++    }
++
+     /// A visual under the UI's that shows the DirectComposition surface `handle` (a playing clip's
+     /// own layer, `video::windows::layer`), uncommitted.
+     #[doc(hidden)] pub fn add_under(&self, handle: usize) -> Result<IDCompositionVisual, String> {

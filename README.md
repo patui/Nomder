@@ -168,7 +168,7 @@ Nomder 使用 Rust 和 Rune 构建，不嵌入浏览器或 WebView。阅读、�
 
 已有本地仓库时，先运行 `git pull --ff-only`，再重新构建。
 
-Windows（含 ARM64 与 x64）目前默认直接由 GPU 呈现首帧（`CpuFirst::Off`）。这是避免部分 ARM64 设备在 CPU 首帧切换到 GPU／DirectComposition 时出现白屏的现有策略，可能延后窗口首次出现；进一步兼顾启动速度与画面连续性仍在 [#86](https://github.com/patui/Nomder/issues/86) 和 [#176](https://github.com/patui/Nomder/issues/176) 跟踪，不能视为所有硬件均已验收。符合条件的 Windows 窗口拖动边缘时启用同步呈现，取决于实际适配器和交换链能力。可运行 `.\tests\verify-win-gpu-resize.ps1` 做 GPU 对照和帧日志采集；`$env:RUNE_CPU_FIRST = 'auto'` 可用于首帧策略对照，`$env:RUNE_RESIZE_SYNC = '0'` 可只关闭同步呈现。
+Windows（含 ARM64 与 x64）默认先由 CPU 画出首帧（`CpuFirst::Auto`），GPU 在后台就绪后再接管；接管时 Rune 补丁 `rune-handover-staged-reveal.patch` 先把 GPU 画面裁成 1 像素提交给 DWM，等 DWM 合成两帧后再整窗显示，避免切换瞬间出现空白帧（[#86](https://github.com/patui/Nomder/issues/86)，仍待 Surface ARM64 实机验收，详见 `docs/WINDOWS_HANDOVER_86.md`）。`$env:RUNE_CPU_FIRST = '0'` 可退回 GPU 直接呈现首帧（PR #88 的旧策略）；`$env:RUNE_HANDOVER_STAGED_REVEAL = '0'` 保留 CPU 首帧但关闭分步显示，仅用于对照。符合条件的 Windows 窗口拖动边缘时启用同步呈现，取决于实际适配器和交换链能力。可运行 `.\tests\verify-win-gpu-resize.ps1` 做 GPU 对照和帧日志采集；`$env:RUNE_RESIZE_SYNC = '0'` 可只关闭同步呈现。
 
 ### Linux / macOS
 
