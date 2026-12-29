@@ -6,6 +6,7 @@ pub mod drafts;
 pub mod editor_contract;
 pub mod continuous_bookmark;
 pub mod disk_pages;
+pub mod file_tree;
 pub mod files;
 pub mod find_options;
 pub mod frontmatter;
