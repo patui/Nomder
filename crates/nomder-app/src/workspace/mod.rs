@@ -14,6 +14,7 @@ mod file_watch;
 pub(crate) mod folder_tree; pub(crate) mod search_index; pub(crate) mod incremental_md;
 pub(crate) mod formatting;
 pub(crate) mod modal;
+pub(crate) mod multi_caret;
 #[cfg(feature = "table-structure-edit")]
 pub(crate) mod table_edit;
 mod pinned;
@@ -622,7 +623,7 @@ impl State {
                         if conflicted && !d.disk_changed && self.autosave && dirty {
                             d.autosave_due = Some(Instant::now());
                         }
-                        if conflicted && !d.disk_changed { d.pin_live_composition_before_disk_change(); }
+                        if conflicted && !d.disk_changed { d.pin_live_composition_before_disk_change(); if let Some(ed) = d.loaded_editor_mut() { ed.clear_extra_carets(); } }
                         d.disk_changed = conflicted;
                         if conflicted {
                             let outcome = if preedit {
