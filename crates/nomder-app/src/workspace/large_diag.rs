@@ -3,7 +3,7 @@
 //! Records only a coarse size tier, page counts, elapsed milliseconds, flags and a
 //! classified failure reason. Never document text, queries, names or paths.
 use crate::app_log::{Level, Value as V, classify, log};
-use nomder_core::{disk_pages::Source, find_options::FindOptions};
+use nomder_core::{disk_pages::{Page, Source}, find_options::FindOptions};
 use std::{sync::atomic::AtomicBool, time::Instant};
 
 const MIB: u64 = 1024 * 1024;
@@ -46,11 +46,15 @@ pub(super) fn index_finished(len: u64, started: Instant, pages: usize, result: &
     log(if reason.is_some() { Level::Warn } else { Level::Info }, "large_file", "index_finished", &fields);
 }
 
-/// Run one original-source Find on the find lane and record its latency.
-pub(super) fn timed_find(source: &Source, query: &str, anchor: Option<u64>, forward: bool,
+/// Run one original-source Find on the find lane and record its latency. With
+/// a complete page index the indexed scan is used (same answers, #222).
+pub(super) fn timed_find(source: &Source, index: Option<&[Page]>, query: &str, anchor: Option<u64>, forward: bool,
     cancelled: &AtomicBool, options: FindOptions) -> Result<Option<(usize, u64)>, String> {
     let started = Instant::now();
-    let result = source.find_with_options(query, anchor, forward, cancelled, options);
+    let result = match index {
+        Some(pages) => source.find_indexed(pages, query, anchor, forward, cancelled, options),
+        None => source.find_with_options(query, anchor, forward, cancelled, options),
+    };
     let stopped = cancelled.load(std::sync::atomic::Ordering::Relaxed);
     let (status, reason) = outcome(&result, stopped);
     let status = match &result { Ok(None) if status == "complete" => "miss", Ok(Some(_)) if status == "complete" => "hit", _ => status };
@@ -62,6 +66,7 @@ pub(super) fn timed_find(source: &Source, query: &str, anchor: Option<u64>, forw
         ("anchored", V::Flag(anchor.is_some())),
         ("match_case", V::Flag(options.match_case)),
         ("whole_word", V::Flag(options.whole_word)),
+        ("indexed", V::Flag(index.is_some())),
     ];
     if let Some(reason) = reason { fields.push(("reason", V::Code(reason))); }
     log(if reason.is_some() { Level::Warn } else { Level::Info }, "large_file", "find_finished", &fields);
@@ -109,9 +114,13 @@ mod tests {
         let source = Source::open(&path).unwrap();
         let stop = AtomicBool::new(false);
         let plain = source.find_with_options("needle", None, true, &stop, FindOptions::default()).unwrap();
-        let timed = timed_find(&source, "needle", None, true, &stop, FindOptions::default()).unwrap();
+        let timed = timed_find(&source, None, "needle", None, true, &stop, FindOptions::default()).unwrap();
         assert_eq!(plain, timed);
         assert!(plain.is_some());
-        assert_eq!(timed_find(&source, "absent", None, true, &stop, FindOptions::default()).unwrap(), None);
+        assert_eq!(timed_find(&source, None, "absent", None, true, &stop, FindOptions::default()).unwrap(), None);
+        let mut scan = source.scan().unwrap();
+        let mut pages = Vec::new();
+        while let Some((page, _)) = scan.next_page_ref().unwrap() { pages.push(page); }
+        assert_eq!(timed_find(&source, Some(&pages), "needle", None, true, &stop, FindOptions::default()).unwrap(), plain);
     }
 }
