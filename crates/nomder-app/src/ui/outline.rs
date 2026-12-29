@@ -272,12 +272,12 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
                     let Some(index) = index.filter(|&index| index < current.len()) else {
                         return el();
                     };
-                    col().w_full().child(heading(doc, current, index, s.is_dark()))
+                    col().w_full().child(heading(doc, current, index, s.theme.resolved()))
                 },
             )
             .virtual_rows_version((epoch, doc.preview_revision, doc.reading_position.outline_heading, generation))
     } else if shown_count > 0 {
-        group.children(visible.iter().map(|&i| heading(doc, source, i, s.is_dark())))
+        group.children(visible.iter().map(|&i| heading(doc, source, i, s.theme.resolved())))
     } else if count > 0 && filtered {
         group.child(row_without_headings(
             no_match_key(id),
@@ -313,7 +313,7 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
                 .child(text(title).font(tok::type_::LABEL).color(theme.text_secondary).grow(1.))
                 .child(toggle_button(s, p, true)),
         )
-        .child(filter_input(doc, s.is_dark()))
+        .child(filter_input(doc, s.theme.resolved()))
         .child(
             col()
                 .key(format!("outline-scroll-{id}"))
@@ -467,8 +467,8 @@ fn row_without_headings(key: String, label: &'static str, color: Color) -> El {
         .child(text(label).font(tok::type_::LABEL).color(color))
 }
 
-fn heading(doc: &Document, source: Rows<'_>, index: usize, dark: bool) -> El {
-    let theme = tok::theme(dark);
+fn heading(doc: &Document, source: Rows<'_>, index: usize, resolved: nomder_core::theme::ResolvedTheme) -> El {
+    let theme = super::theme::control_tok(resolved);
     let (title, level, seek) = match source {
         Rows::Page(headings) => (&*headings[index].title, headings[index].level, None),
         Rows::Whole { epoch, headings: Some(headings) } => {
@@ -480,8 +480,7 @@ fn heading(doc: &Document, source: Rows<'_>, index: usize, dark: bool) -> El {
     let id = doc.id;
     let revision = doc.preview_revision;
     let active=active_heading(doc,source)==Some(index);
-    let fg=if active { if dark { super::theme::rgb(174,198,246) } else { super::theme::rgb(43,83,155) } } else {theme.text};
-    let bg=if active { if dark { super::theme::rgb(46,56,72) } else { super::theme::rgb(230,236,248) } } else {Color::TRANSPARENT};
+    let (fg, bg) = if active { super::theme::outline_active_colors(resolved) } else { (theme.text, Color::TRANSPARENT) };
     col().w_full().min_w(0.)
         .pl(6. + (level.saturating_sub(1).min(4) as f32) * 10.).pr(5.)
         .h(26.).justify_center()
@@ -1021,8 +1020,8 @@ fn panel_scrolled(s: &mut State, id: u64, pos: rune::ScrollPos, tx: &mut Tx) {
     tx.live_only();
 }
 
-fn filter_input(doc: &Document, dark: bool) -> El {
-    let theme = tok::theme(dark);
+fn filter_input(doc: &Document, resolved: nomder_core::theme::ResolvedTheme) -> El {
+    let theme = super::theme::control_tok(resolved);
     let id = doc.id;
     text_input(&doc.reading_position.outline_ui.filter, tok::type_::LABEL)
         .key(filter_key(id))

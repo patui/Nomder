@@ -59,7 +59,7 @@ pub(super) fn preview(s: &State, k: &Kit) -> El {
             Palette::of(s).reading,
         ),
         Style::GitHub => {
-            let colors = preview_style::GitHub::new(s.is_dark());
+            let colors = preview_style::GitHub::for_state(s, k);
             (
                 colors.markdown_content(content_kit, family),
                 colors.background,

@@ -2,10 +2,11 @@ use super::{
     panels::reveal_find,
     path_label::display_path,
     recent, tab_drag, tab_picker, tab_window,
-    theme::{Palette, rgb},
+    theme::{Palette, control_tok, color, is_neutral_standard, rgb},
 };
 use crate::workspace::{Mode, State, commands::open_dialog};
-use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text, tok};
+use nomder_core::theme::ResolvedTheme;
+use rune::{Color, Cursor, El, Icon, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 static EDIT_ICON: Icon = Icon {
@@ -60,12 +61,12 @@ fn icon_button(
     key: &str,
     label: &str,
     symbol: &'static Icon,
-    color: Color,
+    icon_color: Color,
     active: bool,
-    dark: bool,
+    resolved: ResolvedTheme,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let t = tok::theme(dark);
+    let t = control_tok(resolved);
     let tab_control = key.starts_with("close-") || key.starts_with("pin-");
     row()
         .key(key)
@@ -80,17 +81,21 @@ fn icon_button(
         .justify_center()
         .radius(5.)
         .fill(if active {
-            if dark {
-                rgb(67, 69, 75)
+            if is_neutral_standard(resolved) {
+                if resolved.dark {
+                    rgb(67, 69, 75)
+                } else {
+                    rgb(224, 224, 224)
+                }
             } else {
-                rgb(224, 224, 224)
+                color(resolved.tokens.surface_pressed)
             }
         } else {
             Color::TRANSPARENT
         })
         .hover(t.hover)
         .press(t.press)
-        .child(icon(symbol, if tab_control { 13. } else { 15. }).color(color))
+        .child(icon(symbol, if tab_control { 13. } else { 15. }).color(icon_color))
         .on_press(f)
         .press_motion(super::motion::MotionPolicy::current().press.0, super::motion::MotionPolicy::current().press.1)
 }
@@ -113,7 +118,7 @@ fn more_menu(s: &State, k: &Kit, chrome: Color, overlays: &mut Vec<El>) -> El {
         &MORE_ICON,
         chrome,
         owner.is_more(),
-        s.is_dark(),
+        s.theme.resolved(),
         move |s, tx| {
             if s.menu.toggle_more(owner) {
                 s.tab_context = None;
@@ -308,10 +313,17 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
     let chrome = p.chrome;
     let top = p.top;
     let selected = d.selected;
-    let file_accent = if selected {
-        rgb(53, 112, 238)
+    let neutral_std = is_neutral_standard(p.resolved);
+    let file_accent = if neutral_std {
+        if selected {
+            rgb(53, 112, 238)
+        } else {
+            rgb(96, 144, 246)
+        }
+    } else if selected {
+        color(p.tokens().accent)
     } else {
-        rgb(96, 144, 246)
+        color(p.tokens().accent).alpha(0.78)
     };
     let title = d.title;
     let label = if virtualized {
@@ -394,7 +406,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             .child(
                                 text(label)
                                     .font(TextStyle::new(13.0, 400.))
-                                    .color(if selected && !s.is_dark() {
+                                    .color(if selected && !s.is_dark() && neutral_std {
                                         rgb(10, 10, 10)
                                     } else {
                                         t.text
@@ -417,7 +429,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             if d.pinned { &PINNED_ICON } else { &PIN_ICON },
                             if d.pinned { file_accent } else { chrome },
                             false,
-                            s.is_dark(),
+                            p.resolved,
                             move |s, tx| toggle_pin(s, id, tx),
                         )
                         .help("")
@@ -439,7 +451,7 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                             },
                             chrome,
                             false,
-                            s.is_dark(),
+                            p.resolved,
                             move |s, _| {
                                 if let Some(i) =
                                     s.docs.iter().position(|d| d.id == id)
@@ -455,10 +467,14 @@ fn tab_cell(s: &State, p: &Palette, i: usize, virtualized: bool) -> El {
                     }),
             )
             .child(el().key(format!("tab-indicator-{id}")).w_full().h(4.).radius(3.).token_motion(super::motion::MotionPolicy::current().control).fill(if selected {
-                if s.is_dark() {
-                    rgb(94, 110, 143)
+                if neutral_std {
+                    if s.is_dark() {
+                        rgb(94, 110, 143)
+                    } else {
+                        rgb(164, 170, 186)
+                    }
                 } else {
-                    rgb(164, 170, 186)
+                    color(p.tokens().accent)
                 }
             } else {
                 Color::TRANSPARENT
@@ -523,7 +539,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     &EDIT_ICON,
                     chrome,
                     d.is_some_and(|d| d.mode == Mode::Editor),
-                    s.is_dark(),
+                    p.resolved,
                     |s, tx| s.request_mode(Mode::Editor, tx),
                 )
                 .disabled(d.is_none_or(|d| d.large.is_some()))
@@ -531,7 +547,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
     }
     if s.mode_available(Mode::Live) || d.is_some_and(|d| d.mode == Mode::Live) {
         toolbar = toolbar.child(
-                icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), s.is_dark(), |s,tx| s.request_mode(Mode::Live,tx))
+                icon_button("mode-live", if d.is_some_and(|v| !v.supports_live()) { "Live Edit (documents up to 256 KiB)" } else { "Live Edit" }, &LIVE_ICON, chrome, d.is_some_and(|v|v.mode==Mode::Live), p.resolved, |s,tx| s.request_mode(Mode::Live,tx))
                     .disabled(d.is_none_or(|v|!v.supports_live()))
         );
     }
@@ -543,7 +559,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     &SPLIT_ICON,
                     chrome,
                     d.is_some_and(|d| d.mode == Mode::Split),
-                    s.is_dark(),
+                    p.resolved,
                     |s, tx| s.request_mode(Mode::Split, tx),
                 )
                 .disabled(d.is_none_or(|d| d.large.is_some()))
@@ -557,7 +573,7 @@ pub(super) fn top_bar(s: &State, k: &Kit, p: &Palette, overlays: &mut Vec<El>) -
                     &PREVIEW_ICON,
                     chrome,
                     d.is_some_and(|d| d.mode == Mode::Preview),
-                    s.is_dark(),
+                    p.resolved,
                     |s, tx| s.request_mode(Mode::Preview, tx),
                 )
                 .disabled(d.is_none())

@@ -208,7 +208,7 @@ fn control(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled:
 fn control_with_icon(k: &Kit, key: impl Into<String>, caption: &str, label: &str, enabled: bool,
     glyph:Option<&'static Icon>,press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let t = tok::theme(k.dark);
+
     let ink = if enabled { k.c.text_base } else { k.c.text_muted };
     let mut button = el().key(key.into()).min_w(29.).min_h(29.).px(if glyph.is_some(){5.}else{7.}).py(3.)
         .items_center().justify_center().radius(5.).role("button").label(label)
@@ -218,6 +218,7 @@ fn control_with_icon(k: &Kit, key: impl Into<String>, caption: &str, label: &str
             None => text(caption).font(k.ty.small).color(ink),
         });
     if enabled {
+        let t = super::theme::kit_control_tok(k);
         button = k.focus_ring(button.cursor(Cursor::Pointer).hover(t.hover).press(t.press)
             .press_on_return().on_press(press), 1., -1.);
     }

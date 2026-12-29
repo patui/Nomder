@@ -1,5 +1,7 @@
 //! Paint and measure only the rendered Markdown; the editor and shell keep their own palette.
-use super::theme::rgb;
+use super::theme::{color, is_neutral_standard, rgb};
+use crate::workspace::State;
+use nomder_core::theme::ResolvedTheme;
 use rune::{Color, TextStyle, tok::Family};
 use rune_kit::{Kit, markdown::MarkdownStyle};
 
@@ -19,10 +21,49 @@ impl GitHub {
     pub(super) fn muted_color(self) -> Color { self.muted }
     pub(super) fn line_color(self) -> Color { self.line }
     pub(super) fn surface_color(self) -> Color { self.surface }
+    #[cfg(test)]
+    pub(super) fn inline_color(self) -> Color { self.inline }
+    #[cfg(test)]
+    pub(super) fn link_color(self) -> Color { self.link }
 }
 
 impl GitHub {
-    pub(super) fn new(dark: bool) -> Self {
+    pub(super) fn for_state(s: &State, k: &Kit) -> Self {
+        if k.forced.is_some() {
+            return Self {
+                background: k.c.bg_base,
+                text: k.c.text_base,
+                muted: k.c.text_muted,
+                line: k.c.border_base,
+                surface: k.c.layer_02,
+                inline: k.c.layer_02,
+                link: k.c.text_accent,
+            };
+        }
+        Self::for_resolved(s.theme.resolved())
+    }
+
+    pub(super) fn for_resolved(resolved: ResolvedTheme) -> Self {
+        if is_neutral_standard(resolved) {
+            return Self::classic(resolved.dark);
+        }
+        let t = resolved.tokens;
+        Self {
+            background: color(t.canvas),
+            text: color(t.text_primary),
+            muted: color(t.text_muted),
+            line: color(if resolved.high_contrast {
+                t.border_strong
+            } else {
+                t.table_border
+            }),
+            surface: color(t.table_header_bg),
+            inline: color(t.inline_code_bg),
+            link: color(t.link),
+        }
+    }
+
+    fn classic(dark: bool) -> Self {
         if dark {
             Self {
                 background: rgb(13, 17, 23),
