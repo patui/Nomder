@@ -102,6 +102,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     changed |= s.poll_code_copy(tx.clock());
     changed |= s.poll_toasts(tx.clock());
     changed |= crate::ui::typography::poll(s, tx);
+    changed |= crate::workspace::incremental_md::poll_idle(s, tx);
     if s.viewing_image.is_some() {
         changed |= s.image_zoom.poll(tx.clock(), tx);
         changed |= crate::ui::preview_media::poll(s, tx);
