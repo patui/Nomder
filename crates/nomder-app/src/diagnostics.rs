@@ -39,6 +39,8 @@ pub(crate) enum Event {
     HttpRedirected,
     HttpTimeout,
     HttpFailed,
+    TlsInitElapsedBucket,
+    TlsInitError,
     BodyReady,
     NotModified,
     NewBody,
@@ -83,6 +85,8 @@ impl Event {
             Event::HttpRedirected => "HttpRedirected",
             Event::HttpTimeout => "HttpTimeout",
             Event::HttpFailed => "HttpFailed",
+            Event::TlsInitElapsedBucket => "TlsInitElapsedBucket",
+            Event::TlsInitError => "TlsInitError",
             Event::BodyReady => "BodyReady",
             Event::NotModified => "NotModified",
             Event::NewBody => "NewBody",
@@ -117,6 +121,7 @@ impl Event {
             Event::DiskStoreFailed
             | Event::HttpTimeout
             | Event::HttpFailed
+            | Event::TlsInitError
             | Event::DecodeFailed
             | Event::UpdateDecodeFailed
             | Event::WorkspaceReadFailed
