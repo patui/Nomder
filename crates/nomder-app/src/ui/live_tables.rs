@@ -86,7 +86,8 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
     let mut style = MarkdownStyle::neutral(s.is_dark())
         .table_font(base)
         .table_cell_padding(8., 5.)
-        .table_full_width(true)
+        // Content-sized columns, like Preview: a small table stays narrow (#264).
+        .table_full_width(false)
         .table_header_weight(600.)
         .table_wrap_long_text(true)
         .table_min_column(26.);
@@ -100,7 +101,50 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
     else {
         return source_fallback(s, k, t, source, base, false);
     };
-    let widths = plan.column_widths();
+    let mut widths = plan.column_widths().to_vec();
+    // #264: content-sized columns are planned from the committed source, which
+    // does not include an in-progress IME composition. Keep the column being
+    // edited wide enough for its draft (including preedit) so composing or
+    // typing in a narrow cell does not wrap into a very tall column.
+    if let Some(c) = l
+        .cell
+        .as_ref()
+        .filter(|c| c.lens.address.table_start == t.source.start)
+        && let Some(width) = widths.get_mut(c.lens.address.column)
+    {
+        let mut draft = c.field.text.clone();
+        if let Some((preedit, _)) = c.field.preedit()
+            && !preedit.is_empty()
+        {
+            let at = c
+                .field
+                .preedit_target()
+                .map_or(draft.len(), |(start, _)| start);
+            if let Some(at) = (at <= draft.len())
+                .then_some(at)
+                .filter(|at| draft.is_char_boundary(*at))
+            {
+                draft.insert_str(at, preedit);
+            } else {
+                draft.push_str(preedit);
+            }
+        }
+        let size = base.size;
+        let longest = draft
+            .lines()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| if ch.is_ascii() { 0.62 } else { 1.0 })
+                    .sum::<f32>()
+                    * size
+            })
+            .fold(0., f32::max);
+        let wanted = longest + 16. + 1.;
+        let cap = available.unwrap_or(wanted);
+        if wanted.is_finite() && wanted > *width {
+            *width = wanted.min(cap.max(*width));
+        }
+    }
     let total: f32 = widths.iter().sum();
     if widths.len() != t.raw.alignment.len()
         || widths.iter().any(|x| !x.is_finite() || *x <= 0.)
@@ -126,6 +170,10 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
     let overflow = available.is_some_and(|w| total > w + 1.);
     if overflow {
         table = table.w(total);
+    } else if known {
+        // #264: the grid hugs its content-sized columns; the rows and header
+        // fill stretch with it, so a small table no longer spans the pane.
+        table = table.w(total).self_start();
     }
     for (ordinal, (r, physical)) in t.rows().enumerate() {
         let header = r == Row::Header;
@@ -298,6 +346,10 @@ fn grid(s: &State, k: &Kit, target: InputTarget, t: &TableObject, base: TextStyl
     }
     if overflow {
         row().w_full().min_w(0.).scroll_x().child(table)
+    } else if known {
+        // A line widget stretches its child across the line, so keep the
+        // content-sized grid inside a full-width row (#264).
+        row().w_full().min_w(0.).child(table)
     } else {
         table
     }
