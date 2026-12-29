@@ -59,6 +59,9 @@ pub(crate) fn classify(message: &str) -> &'static str {
     let has = |needles: &[&str]| needles.iter().any(|n| m.contains(n));
     if has(&["changed on disk", "conflict", "points elsewhere"]) {
         "conflict"
+    } else if has(&["gib limit"]) {
+        // "Read-only file exceeds the 1 GiB limit." is a size refusal, not a permission error (#275).
+        "too_large"
     } else if has(&["permission", "denied", "read-only", "readonly"]) {
         "permission"
     } else if has(&["not found", "no such file", "os error 2"]) {

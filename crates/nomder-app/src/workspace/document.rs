@@ -83,7 +83,7 @@ impl LargeReader {
         let input = query.to_owned();
         super::large_jobs::enqueue_find(move || {
             if !token.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = sender.send(source.find_with_options(&input, anchor, forward, &token, options));
+                let _ = sender.send(super::large_diag::timed_find(&source, &input, anchor, forward, &token, options));
             }
         })?;
         self.find = Some(DiskFind { query: query.to_owned(), inbox, stop, waiting_for_page: None });
@@ -576,11 +576,13 @@ impl Document {
             } else {
                 (None, None)
             };
+            let (size, semantic_on) = (source.len(), semantic.is_some());
             let (send, worker) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
             let stop = Arc::clone(&cancel);
             let queued = super::large_jobs::enqueue_index(move || {
                 if stop.load(Ordering::Relaxed) { return; }
+                let (started, mut count) = (std::time::Instant::now(), 1);
                 let result = (|| {
                     let mut scan = background.scan()?;
                     // The first page is already available on the UI thread.
@@ -589,7 +591,6 @@ impl Document {
                         plan.feed(first, &text);
                     }
                     drop(text);
-                    let mut count = 1;
                     let mut pages = Vec::with_capacity(INDEX_BATCH);
                     while !stop.load(Ordering::Relaxed) {
                         let Some((page, text)) = scan.next_page()? else {
@@ -611,6 +612,7 @@ impl Document {
                     }
                     Ok(())
                 })();
+                super::large_diag::index_finished(size, started, count, &result, stop.load(Ordering::Relaxed), semantic_on);
                 if !stop.load(Ordering::Relaxed) {
                     let complete = result.is_ok();
                     let update = match result {
