@@ -279,11 +279,11 @@ pub(crate) struct Document {
     pub(crate) blocks: Vec<usize>,
     // Only long split documents need a separate snapshot. Autosave always
     // uses edit.text; all preview offsets refer to this snapshot's revision.
-    preview_text: Option<String>,
+    pub(super) preview_text: Option<String>,
     pub(crate) preview_revision: u64,
     preview_identity: u64,
-    preview_pending: Option<(Instant, Instant)>,
-    index_dirty: bool,
+    pub(super) preview_pending: Option<(Instant, Instant)>,
+    pub(super) index_dirty: bool,
     pub(crate) scroll_sync: ScrollSync,
     pub(crate) reading_position: ReadingPosition,
     pub(crate) view_anchor: super::view_anchor::ViewAnchorState,
@@ -428,22 +428,19 @@ impl Document {
             + std::mem::size_of::<TextEdit>()
     }
 
-    pub(super) fn sleep_preview(&mut self, reading: Option<nomder_core::session::Reading>) {
+    pub(super) fn sleep_preview(&mut self, reading: Option<nomder_core::session::Reading>) -> bool {
         debug_assert!(self.editable() && !self.dirty() && !self.editor().has_history());
         self.dormant_caret = self.saved_caret();
         self.edit = None;
-        self.saved = String::new();
-        self.preview_text = None;
+        let retired = (std::mem::take(&mut self.saved), self.preview_text.take(), std::mem::take(&mut self.outline), std::mem::take(&mut self.blocks), std::mem::take(&mut self.code_copy));
         self.preview_pending = None;
         self.index_dirty = false;
-        self.outline = Vec::new();
-        self.blocks = Vec::new();
-        self.code_copy = CopyIndex::default();
         self.code_blocks.clear();
         self.scroll_sync = ScrollSync::default();
         self.reading_position = ReadingPosition { session: reading, ..Default::default() };
         self.view_anchor.reset_for_reload();
         self.session_caret = None;
+        super::large_jobs::enqueue_dispose(move || drop(retired))
     }
 
     pub(crate) fn refresh_markdown(&mut self) {

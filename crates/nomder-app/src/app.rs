@@ -43,19 +43,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut match_ready = None;
     let mut cancelled_find = false;
     let active = s.active_id();
-    for d in &mut s.docs {
-        let Some(r) = &mut d.large else { continue };
-        match r.poll_index() {
-            Ok(update) => changed |= update,
-            Err(error) => {
-                s.status = error;
-                changed = true;
-            }
-        }
-        if r.worker.is_some() {
-            tx.wake_after(Duration::from_millis(30));
-        }
-    }
+    changed |= s.poll_large_indexes(tx);
     if s.continuous_preview {
         changed |= crate::workspace::continuous_viewport::poll(s, tx);
     }

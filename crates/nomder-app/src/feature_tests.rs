@@ -2505,7 +2505,7 @@ fn failed_untitled_backup_keeps_text_and_explicit_discard_does_not_archive_it() 
 }
 
 #[test]
-fn runtime_lru_frees_an_old_pinned_reader_but_protects_redo_and_media() {
+fn runtime_lru_frees_old_unpinned_reader_while_protecting_pinned_redo_and_media() {
     let f = Fixture::new();
     let source: String = (0..110)
         .map(|i| format!("## Section {i:03}\n\nA short visible paragraph.\n\n"))
@@ -2513,14 +2513,15 @@ fn runtime_lru_frees_an_old_pinned_reader_but_protects_redo_and_media() {
     let reader = f.file("sleepable.md", &source);
     let history = f.file("saved.md", "# Original saved text");
     let media = f.file("media.md", "# Keep media\n\n![image](https://fixtures.example.invalid/image.png)");
+    let pinned_path = f.file("pinned.md", "# Pinned reader");
     let fillers: Vec<_> = (0..7)
         .map(|i| f.file(&format!("recent-{i}.md"), &format!("# Recent {i}")))
         .collect();
     let mut rt = runtime(&[]);
     rt.update(|s, _| {
         s.remote_images_enabled = false;
-        s.open(&[reader.clone(), history.clone(), media.clone()]);
-        assert!(s.set_tab_pinned(1, true));
+        s.open(&[reader.clone(), history.clone(), media.clone(), pinned_path.clone()]);
+        assert!(s.set_tab_pinned(4, true));
         assert!(s.activate_tab(1));
     });
     settle(&mut rt);
@@ -2549,8 +2550,10 @@ fn runtime_lru_frees_an_old_pinned_reader_but_protects_redo_and_media() {
     }
 
     let old = rt.state.docs.iter().find(|d| d.id == 1).unwrap();
-    assert!(old.pinned);
-    assert!(!old.resident(), "old clean reader should release its body under pressure");
+    assert!(!old.pinned);
+    assert!(!old.resident(), "old clean unpinned reader should release its body under pressure");
+    let pinned = rt.state.docs.iter().find(|d| d.id == 4).unwrap();
+    assert!(pinned.pinned && pinned.resident(), "pinned tabs are protected from parking (#179)");
     let redo = rt.state.docs.iter().find(|d| d.id == 2).unwrap();
     assert!(redo.resident());
     assert_eq!(redo.editor().history_len(), (0, 1));
