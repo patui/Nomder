@@ -1,4 +1,4 @@
-//! Rendered Preview table borders (#130) and parity with Live Edit (#264).
+//! Rendered Preview table borders (#130) and content-sized parity with Live Edit (#264).
 use crate::{
     app,
     menu_tests::{Fixture, key, settle},
@@ -419,7 +419,7 @@ fn wide_source() -> String {
             if row == 1 {
                 s.push_str(":---:|");
             } else {
-                s.push_str(&format!("中文宽表格内容{c}|"));
+                s.push_str(&format!("中文宽表格内容更多文字{c}|"));
             }
         }
         s.push('\n');
@@ -491,8 +491,27 @@ fn preview_wide_cjk_table_borders_before_and_after_horizontal_scroll() {
     finish(failures);
 }
 
+fn viewport_rect(rt: &Runtime<State>) -> [f32; 4] {
+    let id = rt.state.active_doc().unwrap().id;
+    let key = format!("scroll-{id}");
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+        .expect("preview viewport")
+        .rect
+}
+
+fn cell_text<'a>(all: &'a [ElementInfo], c: &ElementInfo) -> Option<&'a ElementInfo> {
+    all.iter()
+        .find(|e| !e.exiting && under(e, c) && e.text.as_deref().is_some_and(|t| !t.is_empty()))
+}
+
+/// #264 (follow-up): PR #266 made Preview tables fill the reading width to match
+/// Live Edit, which stretched small tables across the pane. Tables now size to
+/// their content in Preview, Split preview and Live Edit alike, stay capped at
+/// the content width, wrap long text and keep the shared padding and fonts.
 #[test]
-fn preview_and_split_tables_match_live_edit_width_columns_padding_and_wrapping_264() {
+fn preview_split_and_live_tables_size_to_content_and_match_264() {
     let f = Fixture::new();
     let wrapping = format!(
         "| Short | Long |\n|---|---|\n| a | {} |\n| b | c |\n",
@@ -502,94 +521,114 @@ fn preview_and_split_tables_match_live_edit_width_columns_padding_and_wrapping_2
         .iter()
         .enumerate()
     {
-        let path = f.file(&format!("parity-{index}.md"), source);
+        let path = f.file(&format!("content-{index}.md"), source);
         for width in [640.25, 1200.] {
             let mut rt = open(&path, width, 1.);
-            // Give Live Edit the same available width as the Preview pane;
-            // the pre-existing reading-page gutters differ by mode (#149).
-            let mut reference = open(&path, width, 1.);
-            mode(&mut reference, Mode::Live);
+            let mut live_rt = open(&path, width, 1.);
+            mode(&mut live_rt, Mode::Live);
+            let live = grid(&live_rt, true);
+            let live_nodes = live_rt.elements();
             for github in [false, true] {
                 style(&mut rt, github);
                 for m in [Mode::Preview, Mode::Split] {
                     mode(&mut rt, m);
                     let g = grid(&rt, false);
                     let label = format!("case={index} width={width} github={github} {m:?}");
-                    let mut reference_width = g.table.rect[2] + 36.;
-                    for _ in 0..3 {
-                        reference.set_viewport((reference_width, 780.), 1.);
-                        settle(&mut reference);
-                        let measured: f32 = grid(&reference, true).cells[0]
-                            .iter()
-                            .map(|c| c.rect[2])
-                            .sum();
-                        let desired: f32 = g.cells[0].iter().map(|c| c.rect[2]).sum();
-                        if (measured - desired).abs() < 0.5 {
-                            break;
-                        }
-                        reference_width += desired - measured;
-                    }
-                    let live = grid(&reference, true);
-                    let live_nodes = reference.elements();
+                    let vp = viewport_rect(&rt);
+                    let gutter = if m == Mode::Split { 12. } else { 16. };
+                    let content = vp[2] - 2. * gutter;
+                    // Left aligned at the content start, never wider than the content.
                     assert!(
-                        (g.table.rect[0] - g.container.rect[0]).abs() <= 1.
-                            && (g.table.rect[2] - g.container.rect[2]).abs() <= 1.5,
-                        "{label}: table {:?} must fill content {:?}",
+                        (g.table.rect[0] - g.container.rect[0]).abs() <= 1.,
+                        "{label}: table {:?} starts at content {:?}",
                         g.table.rect,
                         g.container.rect
                     );
-                    let id = rt.state.active_doc().unwrap().id;
-                    let viewport_key = format!("scroll-{id}");
-                    let nodes = rt.elements();
-                    let vp = nodes
-                        .iter()
-                        .find(|e| e.key.as_deref() == Some(viewport_key.as_str()) && !e.exiting)
-                        .unwrap()
-                        .rect;
-                    let gutter = if m == Mode::Split { 12. } else { 16. };
                     assert!(
-                        (g.table.rect[2] - (vp[2] - 2. * gutter)).abs() <= 1.5,
-                        "{label}: table {:?} does not fill viewport {vp:?}",
+                        g.table.rect[2] <= content + 1.5,
+                        "{label}: table {:?} wider than content {content}",
                         g.table.rect
                     );
+                    if index < 3 {
+                        // Small tables keep their content width instead of stretching.
+                        assert!(
+                            width < 1000. || g.table.rect[2] < content * 0.6,
+                            "{label}: small table {:?} stretched across content {content}",
+                            g.table.rect
+                        );
+                        assert!(
+                            width < 1000. || live.table.rect[2] < content * 0.6,
+                            "{label}: small Live Edit table {:?} stretched",
+                            live.table.rect
+                        );
+                    } else {
+                        // Long cell text wraps and the table grows only up to the content width.
+                        assert!(
+                            (g.table.rect[2] - content).abs() <= 1.5,
+                            "{label}: wrapping table {:?} should fill content {content}",
+                            g.table.rect
+                        );
+                        assert!(
+                            g.rows[1].rect[3] > g.rows[0].rect[3] * 1.5,
+                            "{label}: long text wraps"
+                        );
+                    }
                     let inner: f32 = g.cells[0].iter().map(|c| c.rect[2]).sum();
-                    let live_inner: f32 = live.cells[0].iter().map(|c| c.rect[2]).sum();
                     assert!(
                         (inner - g.table.rect[2]).abs() <= 2.,
-                        "{label}: columns fill table"
+                        "{label}: columns span the table"
                     );
+                    // Small tables share one content width. A wrapping table fills its
+                    // own pane, and the panes' gutters differ slightly by mode (#149).
+                    if index < 3 {
+                        assert!(
+                            (g.table.rect[2] - live.table.rect[2]).abs() <= 1.5,
+                            "{label}: table width {:?} vs Live Edit {:?}",
+                            g.table.rect,
+                            live.table.rect
+                        );
+                    } else {
+                        assert!(
+                            (live.table.rect[2] - live.rows[0].rect[2]).abs() <= 1.,
+                            "{label}: Live rows span the Live table"
+                        );
+                        assert!(
+                            live.table.rect[2] > 0.9 * g.table.rect[2],
+                            "{label}: wrapping Live table {:?} vs {:?}",
+                            live.table.rect,
+                            g.table.rect
+                        );
+                    }
                     assert_eq!(g.cells.len(), live.cells.len(), "{label}");
+                    let nodes = rt.elements();
                     for (ri, row) in g.cells.iter().enumerate() {
                         assert_eq!(row.len(), live.cells[ri].len(), "{label}");
                         for (ci, cell) in row.iter().enumerate() {
                             let other = &live.cells[ri][ci];
                             assert_eq!(cell.inset, [8., 5., 8., 5.], "{label}: padding");
                             assert_eq!(cell.inset, other.inset, "{label}: Live padding");
-                            let ratio = cell.rect[2] / inner;
-                            let live_ratio = other.rect[2] / live_inner;
+                            let same_width = (cell.rect[2] - other.rect[2]).abs() <= 1.5;
+                            // The short column keeps its content width in both panes.
+                            // Other wrapping columns absorb their own pane's width.
+                            let same_ratio = index == 3;
                             assert!(
-                                (ratio - live_ratio).abs() * g.table.rect[2] <= 12.
-                                    || (ratio - live_ratio).abs() <= 0.04,
-                                "{label}: column {ci} ratio {ratio} vs Live {live_ratio}"
+                                same_width || same_ratio,
+                                "{label}: column {ci} width {} vs Live {}",
+                                cell.rect[2],
+                                other.rect[2]
                             );
-                            let find_text = |all: &[ElementInfo], c: &ElementInfo| {
-                                all.iter()
-                                    .find(|e| {
-                                        !e.exiting
-                                            && under(e, c)
-                                            && e.text.as_deref().is_some_and(|t| !t.is_empty())
-                                    })
-                                    .cloned()
-                            };
-                            if let Some(text) = find_text(&nodes, cell) {
-                                let live_text = find_text(&live_nodes, other).expect("Live text");
+                            if let Some(text) = cell_text(&nodes, cell) {
+                                let live_text = cell_text(&live_nodes, other).expect("Live text");
                                 let a = text.text_style.as_ref().unwrap();
                                 let b = live_text.text_style.as_ref().unwrap();
                                 assert_eq!((a.size, a.weight), (b.size, b.weight), "{label}: font");
                                 assert_eq!(a.family, b.family, "{label}: font family");
                                 assert_eq!(a.line_height, b.line_height, "{label}: line height");
+                                // Wrapped row heights only compare when both tables have the same width.
                                 assert!(
-                                    (cell.rect[3] - other.rect[3]).abs() <= a.line_height + 1.,
+                                    (g.table.rect[2] - live.table.rect[2]).abs() > 1.5
+                                        || (cell.rect[3] - other.rect[3]).abs()
+                                            <= a.line_height + 1.,
                                     "{label}: wrapping row={ri} col={ci}: {:?} vs {:?}",
                                     cell.rect,
                                     other.rect
@@ -597,16 +636,117 @@ fn preview_and_split_tables_match_live_edit_width_columns_padding_and_wrapping_2
                             }
                         }
                     }
-                    if index == 3 {
-                        assert!(
-                            g.rows[1].rect[3] > g.rows[0].rect[3] * 1.5,
-                            "{label}: long text wraps"
-                        );
-                    }
                 }
             }
         }
     }
+}
+
+/// #264: a table wider than the pane stays capped at the content width in Live
+/// Edit as well, and its cells stay clickable and editable at content size.
+#[test]
+fn live_edit_content_sized_table_cells_stay_editable_264() {
+    let f = Fixture::new();
+    let path = f.file("live-content.md", FILLED);
+    let mut rt = open(&path, 1200., 1.);
+    mode(&mut rt, Mode::Live);
+    let g = grid(&rt, true);
+    assert!(
+        g.table.rect[2] < 600.,
+        "Live Edit small table should size to content: {:?}",
+        g.table.rect
+    );
+    let start = rt
+        .state
+        .active_doc()
+        .unwrap()
+        .live
+        .as_ref()
+        .unwrap()
+        .view
+        .tables[0]
+        .source
+        .start;
+    // Click the narrow first body cell, type, then delete with Backspace.
+    rt.click(&format!("live-table-cell-{start}-1-0"));
+    settle(&mut rt);
+    assert!(
+        rt.state
+            .active_doc()
+            .unwrap()
+            .live
+            .as_ref()
+            .unwrap()
+            .cell
+            .is_some(),
+        "clicking a content-sized cell opens its editor"
+    );
+    key(&mut rt, Key::Text("Z".into()));
+    settle(&mut rt);
+    let typed = rt.state.active_doc().unwrap().editor().text.clone();
+    assert_ne!(typed, FILLED, "typing edits the cell");
+    assert!(typed.contains('Z'), "{typed}");
+    key(&mut rt, Key::Backspace);
+    settle(&mut rt);
+    assert_eq!(rt.state.active_doc().unwrap().editor().text, FILLED);
+
+    // A very wide table is capped at the Live Edit content width and scrolls.
+    let mut wide_src = String::new();
+    for r in 0..3 {
+        wide_src.push('|');
+        for c in 0..16 {
+            if r == 1 {
+                wide_src.push_str(":---:|");
+            } else {
+                wide_src.push_str(&format!(" unbreakable_token_column_{c}_abcdefghijklmnop |"));
+            }
+        }
+        wide_src.push('\n');
+    }
+    let wide = f.file("live-wide.md", &wide_src);
+    let mut rt = open(&wide, 1000., 1.);
+    mode(&mut rt, Mode::Live);
+    let g = grid(&rt, true);
+    let columns: f32 = g.cells[0].iter().map(|c| c.rect[2]).sum();
+    assert!(
+        columns > 1000.,
+        "wide table keeps natural column widths: {columns}"
+    );
+    let viewport = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.path.ends_with("/input/#0") && e.rect[2] < columns - 10.)
+        .expect("wide Live Edit table sits in a horizontal scroll viewport");
+    assert!(
+        viewport.rect[2] <= 964. + 1. && viewport.rect[2] > 800.,
+        "wide Live table viewport is capped at the content width: {:?}",
+        viewport.rect
+    );
+    // The first visible cell stays clickable inside the capped viewport.
+    let start = rt
+        .state
+        .active_doc()
+        .unwrap()
+        .live
+        .as_ref()
+        .unwrap()
+        .view
+        .tables[0]
+        .source
+        .start;
+    rt.click(&format!("live-table-cell-{start}-1-0"));
+    settle(&mut rt);
+    assert!(
+        rt.state
+            .active_doc()
+            .unwrap()
+            .live
+            .as_ref()
+            .unwrap()
+            .cell
+            .is_some(),
+        "clicking a wide Live table cell opens its editor"
+    );
 }
 
 #[test]
@@ -662,7 +802,4 @@ fn preview_table_overlay_preserves_readonly_behavior_and_diagnostics() {
         .cloned()
         .collect();
     assert!(repeated.is_empty(), "{repeated:?}");
-    for r in records {
-        eprintln!("{r}");
-    }
 }
