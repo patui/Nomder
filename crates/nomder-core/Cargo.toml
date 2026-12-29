@@ -6,5 +6,6 @@ rust-version.workspace = true
 description = "Markdown document and filesystem policies for Nomder"
 
 [dependencies]
+memchr = "2"
 pulldown-cmark = "0.13"
 url = "2"
