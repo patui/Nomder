@@ -45,6 +45,17 @@ pub(super) fn enqueue_viewport(job: impl FnOnce() + Send + 'static) -> Result<()
     submit(sender, Box::new(job))
 }
 
+/// Offload heavy buffer deallocation (retired strings, outlines, block indexes)
+/// off the UI thread. Non-blocking: if the bounded lane is full or unavailable,
+/// the payload is dropped on the caller thread instead of stalling or leaking.
+pub(super) fn enqueue_dispose(job: impl FnOnce() + Send + 'static) -> bool {
+    static SENDER: OnceLock<Result<Sender, String>> = OnceLock::new();
+    let Ok(sender) = SENDER.get_or_init(|| queue("nomder-residency-dispose", WAITING)).as_ref() else {
+        return false;
+    };
+    sender.try_send(Box::new(job)).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

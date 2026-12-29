@@ -26,7 +26,6 @@
       "crates/nomder-app/src/workspace/image_assets.rs": 1219,
       "crates/nomder-app/src/workspace/live_edit.rs": 1484,
       "crates/nomder-app/src/workspace/live_edit/tables.rs": 1076,
-      "crates/nomder-app/src/workspace/mod.rs": 928,
       "crates/nomder-core/src/session.rs": 943
     }
   },

@@ -75,13 +75,20 @@ impl State {
             self.dismiss_table_grid(crate::workspace::formatting::table_grid::DismissReason::ModeChange);
             #[cfg(feature = "table-structure-edit")]
             self.dismiss_table_edit();
-            if let Some(d) = self.active_doc_mut()
-                && let Some(reading) = d.large.as_mut().and_then(|r| r.continuous.as_mut())
-            {
-                if reading.engine.screen.is_some() {
-                    d.reading_position.resume_continuous = d.reading_position.continuous.is_some();
+            let prev_id = self.selection.id;
+            if let Some(d) = self.active_doc_mut() {
+                if let Some(r) = d.large.as_mut() {
+                    r.find = None;
+                    if let Some(reading) = r.continuous.as_mut() {
+                        if reading.engine.screen.is_some() {
+                            d.reading_position.resume_continuous = d.reading_position.continuous.is_some();
+                        }
+                        reading.leave_active();
+                    }
                 }
-                reading.leave_active();
+            }
+            if let Some(old_id) = prev_id {
+                self.cancel_foreground_work(old_id, "tab_switch");
             }
             self.conflict_actions.cancel_reload();
             self.selection = Selection {

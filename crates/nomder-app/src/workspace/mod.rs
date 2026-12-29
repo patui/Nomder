@@ -20,7 +20,7 @@ mod pinned;
 mod preview_search;
 pub(crate) mod reload_anchor;
 mod replace;
-mod residency; pub(crate) mod picker_receipt;
+pub(crate) mod residency; pub(crate) mod picker_receipt;
 pub(crate) use preview_search::Hits;
 
 impl State {
@@ -57,8 +57,8 @@ use rune::{PointerPress, TextEdit};
 pub(crate) use split_scroll::{BlockId, EditorReflow};
 use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
-const MAX_LARGE_TABS: usize = 8;
-const LARGE_TAB_LIMIT: &str = "Eight large files are already open. Close a large-file tab and retry.";
+pub(super) const MAX_LARGE_TABS: usize = 8;
+pub(super) const LARGE_TAB_LIMIT: &str = "Eight large files are already open. Close a large-file tab and retry.";
 const INTRO: &str = include_str!("../../../../Welcome.md");
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,46 +276,7 @@ impl State {
         self.open_batch(paths, true);
     }
 
-    // Hydrate only a tab explicitly selected/opened or needed by an explicit
-    // command such as Rename. An I/O failure leaves the metadata intact.
-    pub(super) fn hydrate_tab(&mut self, i: usize) -> Result<(), String> {
-        let d = self.docs.get(i).ok_or("Tab was closed.")?;
-        if d.resident() {
-            return Ok(());
-        }
-        let path = d.path.as_deref().ok_or("A sleeping tab requires a file.")?;
-        let resolved = if d.resolve_on_activate {
-            let resolved = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            if !markdown_path(&resolved) {
-                return Err(format!("{}: Choose a Markdown or text file", path.display()));
-            }
-            if resolved.as_path() != path && self.docs.iter().enumerate().any(|(j, doc)| {
-                j != i && doc.path.as_ref() == Some(&resolved)
-            }) {
-                return Err("This file is already open in another tab.".into());
-            }
-            Some(resolved)
-        } else {
-            None
-        };
-        let disk = read_document(resolved.as_deref().unwrap_or(path))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if disk.source.is_some()
-            && self.docs.iter().filter(|d| d.large.is_some()).count() >= MAX_LARGE_TABS
-        {
-            return Err(LARGE_TAB_LIMIT.to_owned());
-        }
-        let wants_continuous = self.continuous_preview && self.active_id() == Some(d.id);
-        let doc = &mut self.docs[i];
-        doc.continuous_requested = wants_continuous;
-        if let Some(resolved) = resolved {
-            doc.path = Some(resolved);
-            doc.resolve_on_activate = false;
-        }
-        doc.hydrate(disk);
-        self.sync_file_watch();
-        Ok(())
-    }
+    // hydrate_tab lives in workspace/residency.rs (#179).
 
     pub(crate) fn hydrate_active(&mut self) {
         if let Some(i) = self.active_index()
