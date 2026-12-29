@@ -87,6 +87,17 @@ fn control(
     dark: bool,
     perform: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    let t = super::theme::build_tok_theme(p.tokens(), dark);
+    let neutral_std = super::theme::is_neutral_standard(p.resolved);
+    let glyph_color = if dark {
+        if neutral_std {
+            Color::WHITE
+        } else {
+            super::theme::color(p.tokens().text_primary)
+        }
+    } else {
+        p.chrome
+    };
     row()
         .key(key)
         .role("button")
@@ -99,16 +110,20 @@ fn control(
         .items_center()
         .justify_center()
         .hover(if destructive {
-            if dark {
-                rgb(160, 42, 53)
+            if neutral_std {
+                if dark {
+                    rgb(160, 42, 53)
+                } else {
+                    rgb(255, 207, 210)
+                }
             } else {
-                rgb(255, 207, 210)
+                super::theme::color(p.tokens().error_bg)
             }
         } else {
-            rune::tok::theme(dark).hover
+            t.hover
         })
-        .press(rune::tok::theme(dark).press)
-        .child(icon(symbol, 15.).color(if dark { Color::WHITE } else { p.chrome }))
+        .press(t.press)
+        .child(icon(symbol, 15.).color(glyph_color))
         .on_press(perform)
         .press_motion(super::motion::MotionPolicy::current().press.0, super::motion::MotionPolicy::current().press.1)
 }

@@ -100,7 +100,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
     let scaled = k.with_text_scale(k.text_scale() * f32::from(percent) / 100.);
     let family = typography::font(&preferences.preview_family, tok::Family::Sans);
     let github =
-        (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.is_dark()));
+        (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::for_state(s, k));
     let style = github.map_or_else(
         || preview_style::nomder_content(&scaled, s.is_dark(), family),
         |colors| colors.markdown_content(&scaled, family),

@@ -1,7 +1,7 @@
 use crate::workspace::State;
 use rune::{
     Cursor, El, Tx, el, text,
-    tok::{self, type_},
+    tok::type_,
 };
 
 pub(super) fn button(
@@ -10,7 +10,7 @@ pub(super) fn button(
     dark: bool,
     click: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let t = tok::theme(dark);
+    let t = super::theme::current_tok(dark);
     super::motion::press_feedback(
         el().key(key.into())
             .role("button")

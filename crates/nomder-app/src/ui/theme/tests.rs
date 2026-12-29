@@ -177,3 +177,154 @@ fn system_dark_and_forced_contrast_resolve_atomically_in_window_theme() {
     assert_eq!(wt_forced.palette.reading, forced.window);
     assert_eq!(wt_forced.kit.c.text_base, forced.text);
 }
+
+#[test]
+fn github_preview_style_keeps_classic_neutral_and_follows_all_other_themes() {
+    use crate::ui::preview_style::GitHub;
+    use crate::ui::theme::color;
+
+    // Classic Neutral Light & Dark Standard keep exact pixel-identical GitHub RGBs
+    let mut store = ThemeState::default();
+    store.apply(ThemePreference {
+        theme: ThemeId::Neutral,
+        appearance: AppearancePreference::Light,
+        contrast: ContrastPreference::Standard,
+    }).unwrap();
+    let neutral_light = GitHub::for_resolved(store.resolved());
+    assert_eq!(neutral_light.background, Color::srgb_u8(255, 255, 255));
+    assert_eq!(neutral_light.text_color(), Color::srgb_u8(31, 35, 40));
+    assert_eq!(neutral_light.muted_color(), Color::srgb_u8(89, 99, 110));
+    assert_eq!(neutral_light.line_color(), Color::srgb_u8(209, 217, 224));
+    assert_eq!(neutral_light.surface_color(), Color::srgb_u8(246, 248, 250));
+    assert_eq!(neutral_light.inline_color(), Color::srgb_u8(239, 241, 243));
+    assert_eq!(neutral_light.link_color(), Color::srgb_u8(9, 105, 218));
+
+    store.apply(ThemePreference {
+        theme: ThemeId::Neutral,
+        appearance: AppearancePreference::Dark,
+        contrast: ContrastPreference::Standard,
+    }).unwrap();
+    let neutral_dark = GitHub::for_resolved(store.resolved());
+    assert_eq!(neutral_dark.background, Color::srgb_u8(13, 17, 23));
+    assert_eq!(neutral_dark.text_color(), Color::srgb_u8(240, 246, 252));
+    assert_eq!(neutral_dark.muted_color(), Color::srgb_u8(145, 152, 161));
+    assert_eq!(neutral_dark.line_color(), Color::srgb_u8(61, 68, 77));
+    assert_eq!(neutral_dark.surface_color(), Color::srgb_u8(21, 27, 35));
+    assert_eq!(neutral_dark.inline_color(), Color::srgb_u8(33, 40, 48));
+    assert_eq!(neutral_dark.link_color(), Color::srgb_u8(88, 166, 255));
+
+    // Every non-Neutral built-in theme (Light & Dark, Standard & High) and Neutral High-Contrast
+    // derive all GitHub preview colors from active semantic ThemeTokens.
+    for theme in ThemeId::ALL {
+        for appearance in [AppearancePreference::Light, AppearancePreference::Dark] {
+            for contrast in [ContrastPreference::Standard, ContrastPreference::High] {
+                if theme == ThemeId::Neutral && contrast == ContrastPreference::Standard {
+                    continue;
+                }
+                store.apply(ThemePreference { theme, appearance, contrast }).unwrap();
+                let resolved = store.resolved();
+                let t = resolved.tokens;
+                let gh = GitHub::for_resolved(resolved);
+                assert_eq!(gh.background, color(t.canvas), "{theme:?} {appearance:?} {contrast:?} bg");
+                assert_eq!(gh.text_color(), color(t.text_primary), "{theme:?} {appearance:?} {contrast:?} text");
+                assert_eq!(gh.muted_color(), color(t.text_muted), "{theme:?} {appearance:?} {contrast:?} muted");
+                let expected_line = if resolved.high_contrast { t.border_strong } else { t.table_border };
+                assert_eq!(gh.line_color(), color(expected_line), "{theme:?} {appearance:?} {contrast:?} line");
+                assert_eq!(gh.surface_color(), color(t.table_header_bg), "{theme:?} {appearance:?} {contrast:?} surface");
+                assert_eq!(gh.inline_color(), color(t.inline_code_bg), "{theme:?} {appearance:?} {contrast:?} inline");
+                assert_eq!(gh.link_color(), color(t.link), "{theme:?} {appearance:?} {contrast:?} link");
+                if theme != ThemeId::Neutral {
+                    assert_ne!(gh.background, Color::srgb_u8(255, 255, 255), "{theme:?} must not stay stark white");
+                    assert_ne!(gh.background, Color::srgb_u8(13, 17, 23), "{theme:?} must not stay classic dark");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn non_neutral_theme_propagates_to_split_github_preview_frontmatter_chrome_and_outline() {
+    use crate::ui::theme::color;
+
+    let fixture = Fixture::new();
+    let doc_text = "---\ntitle: Warm Check\ntags: theme\n---\n# Heading One\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+    let path = fixture.0.join("warm-check.md");
+    std::fs::write(&path, doc_text).unwrap();
+    let mut rt = runtime(&[path]);
+    rt.state.theme = ThemeState::load(fixture.0.join("theme-split"));
+    let doc_id = rt.state.active_doc().unwrap().id;
+    rt.update(|s, tx| {
+        s.preview_style.choose(Style::GitHub).unwrap();
+        s.request_mode(Mode::Split, tx);
+        s.apply_theme(ThemePreference {
+            theme: ThemeId::Warm,
+            appearance: AppearancePreference::Light,
+            contrast: ContrastPreference::Standard,
+        });
+    });
+    settle(&mut rt);
+
+    let warm_tokens = rt.state.theme.resolved().tokens;
+    let preview_scroll = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("scroll-{doc_id}")))
+        .expect("split preview scroll container");
+    assert_eq!(preview_scroll.fill, color(warm_tokens.canvas));
+    assert_ne!(preview_scroll.fill, Color::srgb_u8(255, 255, 255));
+
+    let fm_card = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("frontmatter-") && !k.starts_with("frontmatter-toggle-")))
+        .expect("frontmatter properties card");
+    assert_eq!(fm_card.fill, color(warm_tokens.table_header_bg));
+
+    let tab_ind = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("tab-indicator-{doc_id}")))
+        .expect("selected tab indicator");
+    assert_eq!(tab_ind.fill, color(warm_tokens.accent));
+
+    let active_mode = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("mode-split"))
+        .expect("active split mode button");
+    assert_eq!(active_mode.fill, color(warm_tokens.surface_pressed));
+
+    // Open Outline and confirm active heading row uses Warm semantic selected_bg rather than hardcoded blue.
+    rt.update(|s, _| s.outline = true);
+    settle(&mut rt);
+    let toc_row = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("toc-{doc_id}-0")))
+        .expect("active outline heading row");
+    assert_eq!(toc_row.fill, color(warm_tokens.selected_bg));
+    assert_ne!(toc_row.fill, Color::srgb_u8(230, 236, 248));
+
+    // Switching back to Neutral Light Standard restores exact classic GitHub/Neutral fills.
+    rt.update(|s, _| {
+        s.apply_theme(ThemePreference {
+            theme: ThemeId::Neutral,
+            appearance: AppearancePreference::Light,
+            contrast: ContrastPreference::Standard,
+        });
+    });
+    settle(&mut rt);
+
+    let preview_neutral = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("scroll-{doc_id}")))
+        .expect("neutral split preview scroll container");
+    assert_eq!(preview_neutral.fill, Color::srgb_u8(255, 255, 255));
+    let toc_neutral = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(&format!("toc-{doc_id}-0")))
+        .expect("neutral active outline heading row");
+    assert_eq!(toc_neutral.fill, Color::srgb_u8(230, 236, 248));
+}

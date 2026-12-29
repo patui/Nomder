@@ -412,7 +412,7 @@ pub(super) fn table_find_target(s: &State, d: &Document, byte: usize, outer: &st
     let byte = byte.checked_sub(fm.rest_offset)?;
     let row = Markdown::cached_windowed_table_body_row(fm.body, key, dialect(), start, byte)?;
     let kit = super::theme::kit_for(s);
-    let github = (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::new(s.is_dark()));
+    let github = (s.preview_style.selected() == Style::GitHub).then(|| preview_style::GitHub::for_state(s, &kit));
     let style = content_style(s, &kit, github);
     let known_width = d.reading_position.body_widths[usize::from(d.mode == Mode::Split)].is_some();
     Some(Markdown::windowed_table_body_row_selector(outer, row, &style, known_width))
@@ -461,7 +461,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -
     let github = (s.preview_style.selected() == Style::GitHub
         && disk_hit.is_none()
         && !d.literal_page())
-        .then(|| preview_style::GitHub::new(s.is_dark()));
+        .then(|| preview_style::GitHub::for_state(s, k));
     let header = if disk_hit.is_none() && !d.literal_page() {
         frontmatter_header(s, k, d.preview_identity(), &fm, github)
     } else {

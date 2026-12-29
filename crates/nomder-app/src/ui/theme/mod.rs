@@ -15,7 +15,28 @@ use nomder_core::theme::{
     ThemeEventKind, ThemeId, ThemePreference, ThemeTokens,
 };
 use rune::{Color, Cx, SystemContrast, tok};
+use std::cell::Cell;
 use rune_kit::{Kit, StateColors};
+
+thread_local! {
+    static FRAME_THEME: Cell<Option<ResolvedTheme>> = const { Cell::new(None) };
+}
+
+pub(super) fn is_neutral_standard(resolved: ResolvedTheme) -> bool {
+    resolved.id == ThemeId::Neutral && !resolved.high_contrast
+}
+
+pub(super) fn outline_active_colors(resolved: ResolvedTheme) -> (Color, Color) {
+    if is_neutral_standard(resolved) {
+        if resolved.dark {
+            (rgb(174, 198, 246), rgb(46, 56, 72))
+        } else {
+            (rgb(43, 83, 155), rgb(230, 236, 248))
+        }
+    } else {
+        (color(resolved.tokens.selected_fg), color(resolved.tokens.selected_bg))
+    }
+}
 
 pub(super) const THEME_PERSIST_FAILED: &str =
     "Could not save theme preferences. Keeping the last saved theme.";
@@ -98,6 +119,7 @@ impl WindowTheme {
         forced: Option<SystemContrast>,
         reduced_motion: bool,
     ) -> Self {
+        FRAME_THEME.with(|cell| cell.set(Some(resolved)));
         let mut kit = build_kit(resolved.tokens, resolved.dark, resolved.high_contrast, forced);
         crate::ui::motion::MotionPolicy::for_reduced(reduced_motion).apply_to_kit(&mut kit);
         let tok = build_tok_theme(resolved.tokens, resolved.dark);
@@ -291,6 +313,16 @@ pub(super) fn build_tok_theme(t: &ThemeTokens, dark: bool) -> tok::Theme {
         press: color(t.surface_pressed),
         ..base
     }
+}
+
+/// Returns the active frame's semantic `tok::Theme` when its polarity matches `dark`,
+/// falling back to Rune's neutral theme only outside a rendered window frame.
+pub(super) fn current_tok(dark: bool) -> tok::Theme {
+    FRAME_THEME
+        .with(Cell::get)
+        .filter(|r| r.dark == dark)
+        .map(|r| build_tok_theme(r.tokens, r.dark))
+        .unwrap_or_else(|| tok::theme(dark))
 }
 
 /// Convenience helper for sub-views that do not receive `WindowTheme` directly.

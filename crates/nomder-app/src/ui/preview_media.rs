@@ -255,19 +255,14 @@ pub(super) fn overlays(s: &State, k: &Kit, window: [f32; 2], overlays: &mut Vec<
 }
 
 fn prominent_close_button(k: &Kit) -> El {
-    let (bg, hover, press, fg) = if k.dark {
-        (
-            Color::srgb_u8(244, 244, 245),
-            Color::srgb_u8(228, 228, 231),
-            Color::srgb_u8(212, 212, 216),
-            Color::srgb_u8(24, 24, 27),
-        )
+    let (bg, hover, press, fg) = if k.forced.is_some() {
+        (k.c.bg_accent, k.c.bg_accent, k.c.bg_accent, k.c.text_base)
     } else {
         (
-            Color::srgb_u8(24, 24, 27),
-            Color::srgb_u8(39, 39, 42),
-            Color::srgb_u8(9, 9, 11),
-            Color::srgb_u8(255, 255, 255),
+            k.c.bg_inverse,
+            k.c.bg_inverse.alpha(0.88),
+            k.c.bg_inverse.alpha(0.76),
+            k.c.text_inverse,
         )
     };
     let label_style = rune::TextStyle {
@@ -305,7 +300,7 @@ fn prominent_close_button(k: &Kit) -> El {
 fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2], overlays: &mut Vec<El>) {
     let t = super::theme::tok_for(s);
     let style = if s.preview_style.selected() == Style::GitHub {
-        preview_style::GitHub::new(s.is_dark()).markdown(k)
+        preview_style::GitHub::for_state(s, k).markdown(k)
     } else {
         preview_style::nomder(k, s.is_dark())
     };
@@ -324,21 +319,9 @@ fn diagram_overlay(s: &State, k: &Kit, source: &str, window: [f32; 2], overlays:
     let card_h = (window[1] - 48.).clamp(220., 860.).min((window[1] - 16.).max(180.));
     let pane = [(card_w - 40.).max(200.), (card_h - 92.).max(140.)];
     let content = s.diagram_size;
-    let card_bg = if s.is_dark() {
-        Color::srgb_u8(28, 28, 32)
-    } else {
-        Color::srgb_u8(255, 255, 255)
-    };
-    let card_border = if s.is_dark() {
-        Color::srgb_u8(63, 63, 70)
-    } else {
-        Color::srgb_u8(212, 212, 216)
-    };
-    let canvas_bg = if s.is_dark() {
-        Color::srgb_u8(20, 20, 23)
-    } else {
-        Color::srgb_u8(248, 249, 250)
-    };
+    let card_bg = k.c.surface_raised;
+    let card_border = k.c.border_base;
+    let canvas_bg = k.c.bg_base;
     let copy_btn = Button::new("Copy source")
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Regular)
