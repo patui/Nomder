@@ -5,6 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 description = "A native Markdown workspace"
 
+[lib]
+name = "nomder"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "nomder"
+path = "src/main.rs"
+
 [features]
 default = ["table-structure-edit"]
 continuous-replay = []

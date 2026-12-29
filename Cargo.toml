@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/nomder-core", "crates/nomder-app", "crates/nomder-platform"]
+members = ["crates/nomder-core", "crates/nomder-app", "crates/nomder-platform", "crates/nomder-win-host"]
 exclude = ["deps/rune"]
 default-members = ["crates/nomder-app"]
 resolver = "3"

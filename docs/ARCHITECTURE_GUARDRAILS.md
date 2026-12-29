@@ -46,6 +46,7 @@ The measured existing graph is:
 nomder (app) ─── normal ───► nomder-core
      └───────── normal, Windows only ───► nomder-platform
      └───────── dev-only ──────────────► nomder-platform
+nomder-win-host (app) ─── no first-party library edge; loads nomder.dll at runtime
 ```
 
 The explicit approved layer table lives in [the policy JSON](../scripts/architecture_guardrails.json). Core is the bottom layer, platform is below app; platform may depend downward on core, but core cannot call platform/app or directly depend on Rune's app/rendering family. Normal/build same-layer or reverse edges are errors, as is a cycle in their declared graph (even when target conditions differ; the declared architectural dependency remains). Dev edges are reported separately, not treated as production cycles; conventional Rust unit and integration tests remain welcome. Ordinary external crates are not subject to invented module-level restrictions; the guard does not infer whether an external crate calls OS, clock, or network APIs.
