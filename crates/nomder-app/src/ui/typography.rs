@@ -241,7 +241,6 @@ fn show_indicator(s: &mut State, target: Target, tx: &mut Tx) {
     tx.wake_at(due);
 }
 
-#[cfg(test)]
 pub(crate) fn indicator_visible(s: &State) -> bool {
     s.zoom.indicator.is_some()
 }

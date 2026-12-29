@@ -257,6 +257,16 @@ impl FolderTree {
         self.create_form.is_none() && self.trash.is_none() && !self.trash_running
     }
 
+    /// True when a folder scan, create form, or trash operation needs poll attention.
+    pub(crate) fn scan_busy(&self) -> bool {
+        self.trash_running
+            || self.create_form.is_some()
+            || self.trash.is_some()
+            || self.working.is_some()
+            || !self.queued.is_empty()
+            || !self.coalescer.is_empty()
+    }
+
     // Removing a root only detaches it from the workspace. Open documents,
     // history and disk bytes are not touched.
     pub(crate) fn remove_root(&mut self, id: &str) -> bool {

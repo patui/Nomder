@@ -29,90 +29,109 @@ fn setup(s: &mut State, wake: rune::Waker) {
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let now = Instant::now();
+    // #203: gate non-urgent maintenance on QuietStamp / coarse second clock.
+    // Never delays autosave, recovery, file watching, #176 deferred startup, or input.
+    let plan = s.begin_poll_cadence(now);
     let mut changed = s.poll_startup(tx);
     changed |= crate::ui::narrow::flush_noted_width(s);
     changed |= crate::cjk_font::register(tx);
-    let math_changed=s.math.changed();
+    let math_changed = s.math.changed();
     changed |= math_changed;
-    if let Some(d)=s.active_doc_mut() {
+    if let Some(d) = s.active_doc_mut() {
         changed |= d.sync_live();
         // Existing local Rune math completion changes a line widget's geometry.
         // Publish the new native rows atomically before using hit tickets.
-        if math_changed&&let Some(l)=d.live.as_mut()&&!l.view.math_objects.is_empty(){l.rows.invalidate();tx.instant();}
+        if math_changed && let Some(l) = d.live.as_mut() && !l.view.math_objects.is_empty() {
+            l.rows.invalidate();
+            tx.instant();
+        }
     }
-    let mut match_ready = None;
-    let mut cancelled_find = false;
-    let active = s.active_id();
+    // Large-index and find workers stay on the urgent path (#179 residency).
     changed |= s.poll_large_indexes(tx);
     if s.continuous_preview {
         changed |= crate::workspace::continuous_viewport::poll(s, tx);
     }
+    // Recovery / live-reload must not wait for the quiet interval.
     changed |= s.poll_reload_restore(tx);
-    changed |= s.restore_session_reading(tx);
-    if s.continuous_preview {
-        s.restore_continuous_position(tx);
+    if plan.run_maintenance || plan.stamp.session_reveal {
+        changed |= s.restore_session_reading(tx);
+        if s.continuous_preview {
+            s.restore_continuous_position(tx);
+        }
     }
-    for d in &mut s.docs {
-        let Some(r) = &mut d.large else { continue };
-        if r.find.as_ref().is_some_and(|f| Some(d.id) != active || !s.find_open || f.query != s.query.text) {
-            r.find = None;
-            cancelled_find = true;
-        }
-        changed |= r.clear_inactive_continuous_find_cursor(s.find_open.then_some(s.query.text.as_str()));
-        if r.hit.as_ref().is_some_and(|(q,_)| !s.find_open || q != &s.query.text) {
-            r.hit = None;
-            changed = true;
-        }
-        if Some(d.id) == active && std::mem::take(&mut r.reveal_hit) && r.hit.is_some() {
-            tx.scroll_center_in_instant(format!("scroll-{}", d.id), format!("disk-hit-{}", d.id));
-        }
-        if Some(d.id) == active && r.find.is_some() {
-            if let Some(result) = r.poll_find() {
-                let find = r.find.take().expect("completed Find has a request");
-                match_ready = Some((d.id, find.query.clone(), result));
-                changed = true;
-            } else {
-                tx.wake_after(Duration::from_millis(30));
+    let mut match_ready = None;
+    let mut cancelled_find = false;
+    let active = s.active_id();
+    let scan_docs = plan.run_maintenance || plan.stamp.find_open || plan.stamp.find_worker || plan.stamp.large_worker;
+    if scan_docs {
+        for d in &mut s.docs {
+            let Some(r) = &mut d.large else { continue };
+            if r.find.as_ref().is_some_and(|f| Some(d.id) != active || !s.find_open || f.query != s.query.text) {
+                r.find = None;
+                cancelled_find = true;
             }
-        }
-    }
-    if cancelled_find && match_ready.is_none() && s.status == SEARCHING_DISK
-        && s.active_doc().and_then(|d| d.large.as_ref()).is_none_or(|r| r.find.is_none())
-    {
-        s.status.clear();
-        changed = true;
-    }
-    if let Some((doc_id, query, result)) = match_ready
-        && s.find_open && s.query.text == query
-        && s.active_doc().is_some_and(|d| d.id == doc_id)
-    {
-        match result {
-            Ok(Some((page, pos))) => {
-                if !s.queue_continuous_find(page, pos, &query, tx) {
-                    s.show_disk_find_page(page, pos, query, tx);
+            changed |= r.clear_inactive_continuous_find_cursor(s.find_open.then_some(s.query.text.as_str()));
+            if r.hit.as_ref().is_some_and(|(q, _)| !s.find_open || q != &s.query.text) {
+                r.hit = None;
+                changed = true;
+            }
+            if Some(d.id) == active && std::mem::take(&mut r.reveal_hit) && r.hit.is_some() {
+                tx.scroll_center_in_instant(format!("scroll-{}", d.id), format!("disk-hit-{}", d.id));
+            }
+            if Some(d.id) == active && r.find.is_some() {
+                if let Some(result) = r.poll_find() {
+                    let find = r.find.take().expect("completed Find has a request");
+                    match_ready = Some((d.id, find.query.clone(), result));
+                    changed = true;
+                } else {
+                    tx.wake_after(Duration::from_millis(30));
                 }
             }
-            Ok(None) => s.status = "No match in file.".into(),
-            Err(error) => s.status = error,
+        }
+        if cancelled_find && match_ready.is_none() && s.status == SEARCHING_DISK
+            && s.active_doc().and_then(|d| d.large.as_ref()).is_none_or(|r| r.find.is_none())
+        {
+            s.status.clear();
+            changed = true;
+        }
+        if let Some((doc_id, query, result)) = match_ready
+            && s.find_open && s.query.text == query
+            && s.active_doc().is_some_and(|d| d.id == doc_id)
+        {
+            match result {
+                Ok(Some((page, pos))) => {
+                    if !s.queue_continuous_find(page, pos, &query, tx) {
+                        s.show_disk_find_page(page, pos, query, tx);
+                    }
+                }
+                Ok(None) => s.status = "No match in file.".into(),
+                Err(error) => s.status = error,
+            }
         }
     }
     if changed {
         s.preview_search.clear();
     }
-    changed |= s.poll_code_copy(tx.clock());
-    changed |= s.poll_toasts(tx.clock());
-    changed |= crate::ui::typography::poll(s, tx);
-    changed |= crate::workspace::incremental_md::poll_idle(s, tx);
+    if plan.run_maintenance || plan.stamp.overlay_timer {
+        changed |= s.poll_code_copy(tx.clock());
+        changed |= s.poll_toasts(tx.clock());
+        changed |= crate::ui::typography::poll(s, tx);
+    }
+    if plan.run_maintenance {
+        changed |= crate::workspace::incremental_md::poll_idle(s, tx);
+    }
     if s.viewing_image.is_some() {
         changed |= s.image_zoom.poll(tx.clock(), tx);
         changed |= crate::ui::preview_media::poll(s, tx);
     }
-    if s.active_doc_mut()
-        .is_some_and(|d| d.poll_preview(Instant::now(), tx))
-    {
-        s.search_index = None;
-        changed = true;
+    if plan.run_maintenance || plan.stamp.preview_pending {
+        if s.active_doc_mut().is_some_and(|d| d.poll_preview(Instant::now(), tx)) {
+            s.search_index = None;
+            changed = true;
+        }
     }
+    // Image/remote readiness stays on every tick so Preview clicks are not delayed
+    // by the quiet cadence; only the idle trim is maintenance-gated.
     let ready = s
         .image_handles
         .borrow()
@@ -120,14 +139,16 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         .filter(|i| i.is_ready())
         .count();
     changed |= s.poll_localization(tx);
-    let mut remote_result=false;
+    let mut remote_result = false;
     if let Some(cache) = s.images.as_ref() {
-        remote_result=s.remote_images.borrow_mut().refresh_results(cache);
+        remote_result = s.remote_images.borrow_mut().refresh_results(cache);
         changed |= remote_result;
     }
-    s.remote_images.borrow_mut().trim_windowed();
+    if plan.run_maintenance {
+        s.remote_images.borrow_mut().trim_windowed();
+    }
     let ready = ready + s.remote_images.borrow().ready_count();
-    let image_ready_changed=ready!=s.images_ready.get();
+    let image_ready_changed = ready != s.images_ready.get();
     if image_ready_changed {
         s.images_ready.set(ready);
         changed = true;
@@ -135,10 +156,15 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // Live picture dimensions are nested in the native input. Invalidate old
     // row hit tickets and publish one coherent geometry when the actual
     // presentational handles resolve, including equal aggregate ready counts.
-    if let Some(l)=s.active_doc_mut().and_then(|d|d.live.as_mut())
-        &&(!l.view.images.is_empty()||!l.view.inline_images.is_empty())&&(image_ready_changed||remote_result||l.image_layout.needs_refresh()){
-        l.rows.invalidate();tx.instant();changed=true;
+    if let Some(l) = s.active_doc_mut().and_then(|d| d.live.as_mut())
+        && (!l.view.images.is_empty() || !l.view.inline_images.is_empty())
+        && (image_ready_changed || remote_result || l.image_layout.needs_refresh())
+    {
+        l.rows.invalidate();
+        tx.instant();
+        changed = true;
     }
+    // File watching and the 1 Hz fallback tick are never cadence-gated.
     let poll_interval = Duration::from_secs(1);
     let polling_due = now.saturating_duration_since(s.last_check) >= poll_interval;
     let batch = s
@@ -169,17 +195,23 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         };
     }
     tx.wake_after((s.last_check + poll_interval).saturating_duration_since(Instant::now()));
-    s.reveal_session_caret(tx);
-    crate::ui::outline::poll_split_source_reveals(s, tx);
-    crate::ui::preview::poll_heading_top_align(tx);
-    crate::ui::scroll_sync::poll_view_anchor_restores(s, tx);
+    if plan.run_maintenance || plan.stamp.session_reveal {
+        s.reveal_session_caret(tx);
+        crate::ui::outline::poll_split_source_reveals(s, tx);
+        crate::ui::preview::poll_heading_top_align(tx);
+        crate::ui::scroll_sync::poll_view_anchor_restores(s, tx);
+    }
+    // Autosave deadlines and history worker completions are never delayed.
     changed |= s.poll_autosave(tx);
     changed |= s.poll_local_history(tx);
-    let folder_changed=s.folders.poll(tx);
+    let folder_changed = s.folders.poll(tx);
     changed |= folder_changed;
     // Root addition becomes durable in the same poll that publishes its UI,
     // not on the next one-second periodic maintenance tick.
-    if folder_changed { changed |= s.persist_folder_workspace(); }
+    if folder_changed {
+        changed |= s.persist_folder_workspace();
+    }
+    // #176 deferred folder restore must keep progressing once startup allows it.
     if s.startup_allows_deferred_work()
         && s.workspace_visible()
         && !s.settings.is_open()
@@ -189,11 +221,22 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     }
     let (created, path) = s.folders.poll_create(tx);
     changed |= created;
-    if let Some(path) = path { crate::ui::settings::open_files(s, &[path], tx); s.request_mode(crate::workspace::Mode::Editor,tx); s.set_workspace_visible(true); }
-    if let Some(watch) = &s.file_watch { if let Some(dirs) = s.folders.take_watched_dirs_if_changed() { watch.set_dirs(dirs); } }
+    if let Some(path) = path {
+        crate::ui::settings::open_files(s, &[path], tx);
+        s.request_mode(crate::workspace::Mode::Editor, tx);
+        s.set_workspace_visible(true);
+    }
+    if let Some(watch) = &s.file_watch {
+        if let Some(dirs) = s.folders.take_watched_dirs_if_changed() {
+            watch.set_dirs(dirs);
+        }
+    }
+    // #179 residency trim stays on every tick (cheap when nothing is pending).
     changed |= s.poll_residency();
     #[cfg(feature = "table-structure-edit")]
-    { changed |= s.poll_live_table_actions(); }
+    {
+        changed |= s.poll_live_table_actions();
+    }
     changed
 }
 fn init() -> State {

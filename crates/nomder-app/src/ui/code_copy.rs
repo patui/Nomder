@@ -42,6 +42,11 @@ impl Confirmation {
             false
         }
     }
+
+    /// True while a copy confirmation timer is armed (content-free).
+    pub(crate) fn copied_active(&self) -> bool {
+        self.copied.is_some()
+    }
 }
 
 /// Pilot slot for the code-copy confirmation (#199): polled every tick, so it is a
@@ -60,6 +65,7 @@ pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
     crate::workspace::incremental_md::register_slots(&mut slots);
     crate::startup::register_slots(&mut slots);
     crate::workspace::multi_caret::register_slots(&mut slots);
+    crate::poll_cadence::register_slots(&mut slots);
     slots
 }
 

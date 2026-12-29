@@ -320,8 +320,7 @@ fn floor_to(value: i64, unit: i64) -> i64 {
 }
 
 /// Wall-clock milliseconds since the Unix epoch.
-#[allow(dead_code)]
-fn wall_now_ms() -> i64 {
+pub(crate) fn wall_now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 

@@ -9,6 +9,10 @@ pub struct Heading {
     pub title: String,
 }
 
+/// Outline node layout lock on 64-bit targets (#203). Title heap bytes are separate.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Heading>() <= 40);
+
 pub fn headings(source: &str) -> Vec<Heading> {
     indexed(source, true, false, false).0
 }
