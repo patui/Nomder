@@ -1,3 +1,4 @@
+#![deny(unsafe_code)]
 mod app;
 mod cjk_font;
 mod continuous_harness;
@@ -26,6 +27,7 @@ pub fn run() {
 /// Windows packaged builds load this library from the thin host and call
 /// [`nomder_run`] on the process main thread.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nomder_run() -> i32 {
     run();
@@ -34,6 +36,7 @@ pub extern "C" fn nomder_run() -> i32 {
 
 /// Returns [`NOMDER_ABI_VERSION`] so the thin host can refuse a mismatched library.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nomder_abi_version() -> u32 {
     NOMDER_ABI_VERSION
@@ -42,6 +45,7 @@ pub extern "C" fn nomder_abi_version() -> u32 {
 /// NUL-terminated build version for host/library pairing. The pointer remains
 /// valid for the life of the loaded library.
 #[cfg(windows)]
+#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nomder_build_version() -> *const u8 {
     concat!(env!("NOMDER_BUILD_VERSION"), "\0").as_ptr()
