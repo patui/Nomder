@@ -151,6 +151,10 @@ impl Service {
         jobs.push(job);
     }
     // Normal shutdown waits only for requested local settings/purge operations, never for HTTP.
+    /// Settings generation: incremented once per settings toggle or purge.
+    pub fn settings_generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
     pub fn finish_settings(&self) {
         for job in self.settings_jobs.lock().unwrap().drain(..) {
             let _ = job.join();

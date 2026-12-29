@@ -175,6 +175,22 @@ fn log_pref_result(result: &settings_pref::CommandResult) {
         "version" => crate::app_log::Value::Count(result.domain_version),
     );
 }
+/// Remote image preference toggle (#191): the service applies and queues the
+/// background write exactly as before; the outcome is reported through the
+/// shared settings vocabulary.
+fn toggle_remote_image(s: &mut State, which: u8) {
+    let images = s.remote_images.clone();
+    images.borrow_mut().setting(which);
+    let images = images.borrow();
+    if let Ok(result) = settings_pref::remote_image_toggle_result(
+        which,
+        images.has_service(),
+        images.settings_generation(),
+    ) {
+        log_pref_result(&result);
+    }
+}
+
 pub(super) fn diagnostics(s: &mut State, tx: &mut Tx) {
     if crate::app_log::dir().is_none_or(|dir| !dir.is_dir() || tx.open_path(dir).is_err()) {
         s.status = "Diagnostics folder unavailable.".into();
@@ -403,14 +419,14 @@ fn images(body: El, s: &State, k: &Kit) -> El {
         .child(
             rune_kit::Checkbox::new(cache)
                 .label("Cache images on disk")
-                .on_toggle(|s: &mut State| s.remote_images.borrow_mut().setting(0))
+                .on_toggle(|s: &mut State| toggle_remote_image(s, 0))
                 .build(k)
                 .key("settings-cache"),
         )
         .child(
             rune_kit::Checkbox::new(offline)
                 .label("Offline mode")
-                .on_toggle(|s: &mut State| s.remote_images.borrow_mut().setting(1))
+                .on_toggle(|s: &mut State| toggle_remote_image(s, 1))
                 .build(k)
                 .key("settings-offline"),
         )
