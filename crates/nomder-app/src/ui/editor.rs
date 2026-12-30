@@ -49,7 +49,10 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             }
         })
         .on_change(move |s: &mut State, tx| s.note_slash_source_change(id, tx));
-    if d.mode == Mode::Split || d.session_caret.is_some() || d.editor().text.len() <= 256 * 1024 {
+    if d.mode == Mode::Split || d.session_caret.is_some()
+        || (d.mode == Mode::Editor && d.reading_position.outline_ui.pending_jump.is_some())
+        || d.editor().text.len() <= 256 * 1024
+    {
         // A full source-layout snapshot is already used in split mode.
         // Do not add that per-frame work to ordinary editing of multi-MiB files.
         source = source.layout_handle(&d.scroll_sync.source);
@@ -67,7 +70,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
             tx.live_only();
             let _ = super::scroll_sync::restore_editor_font(s, id, None, tx);
             if let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.scroll_sync.outline_reveal.is_some()) {
-                super::outline::reveal_split_source(d, tx);
+                super::outline::reveal_source_heading(d, tx);
             }
             if let Some(d) = s.active_doc_mut().filter(|d| d.id == id && d.view_anchor.pending.as_ref().is_some_and(|p| p.need_editor)) {
                 super::scroll_sync::try_apply_editor_restore(d, None, tx);

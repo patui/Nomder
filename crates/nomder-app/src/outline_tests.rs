@@ -237,12 +237,17 @@ fn narrow_light_and_dark_split_keep_outline_and_both_panes_reachable() {
             s.set_dark(dark);
         });
         rt.frame(0.);
-        rt.click("mode-editor");
+        // At MIN_SIZE Outline is an overlay; Source must no longer be
+        // turned into Split to supply its inline Outline host. Choose Split
+        // explicitly to retain this two-pane geometry regression.
+        rt.click("mode-split");
         settle(&mut rt);
         rt.click("outline-direct");
         settle(&mut rt);
         let id = rt.state.active_id().unwrap();
         assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
+        assert!(rt.find("narrow-outline-drawer").is_some());
+        assert!(focused(&rt).is_some_and(|k| k.ends_with(&format!("toc-{id}-0"))));
         let nodes = rt.elements();
         let find = |key: &str| {
             nodes
@@ -264,6 +269,15 @@ fn narrow_light_and_dark_split_keep_outline_and_both_panes_reachable() {
                 "{key} at x={x}, width={width}"
             );
         }
+        rt.key(Key::Enter.into());
+        settle(&mut rt);
+        assert_eq!(rt.state.active_doc().unwrap().mode, Mode::Split);
+        assert!(focused(&rt).is_some_and(|k| k.ends_with(&format!("toc-{id}-0"))));
+        rt.key(Key::Escape.into());
+        settle(&mut rt);
+        assert!(rt.find("narrow-outline-drawer").is_none());
+        assert!(focused(&rt).is_some_and(|k| k.ends_with("outline-direct")));
+        assert!(rt.find("input").is_some() && rt.find(&format!("scroll-{id}")).is_some());
     }
 }
 

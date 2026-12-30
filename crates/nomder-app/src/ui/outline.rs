@@ -6,6 +6,10 @@ use nomder_core::{outline::Heading, semantic_windows::{HeadingRef, Outline}};
 use rune::{Color, El, Icon, ScrollSpec, Tx, col, el, icon, row, text, text_input, tok};
 use std::borrow::Cow;
 
+mod activation;
+pub(crate) use activation::focus;
+use activation::{leave_focus, toggle, toggle_with_visibility};
+
 
 #[derive(Debug, Clone, Copy)]
 enum Origin {
@@ -34,7 +38,11 @@ fn supports_inline_outline(mode: Mode) -> bool {
 }
 
 pub(crate) fn shown(s: &State) -> bool {
-    s.outline && available(s) && s.active_doc().is_some_and(|doc| supports_inline_outline(doc.mode))
+    s.outline && available(s) && if super::narrow::is_narrow(s) {
+        super::narrow::outline_drawer_open(s)
+    } else {
+        s.active_doc().is_some_and(|doc| supports_inline_outline(doc.mode))
+    }
 }
 
 fn blocked(s: &State) -> bool {
@@ -55,83 +63,6 @@ fn scope(id: u64) -> String {
 
 fn no_headings(id: u64) -> String {
     format!("outline-empty-{id}")
-}
-
-pub(crate) fn focus(s: &mut State, tx: &mut Tx) {
-    focus_with_visibility(s, tx, true);
-}
-
-fn focus_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
-    if blocked(s) || !available(s) {
-        return;
-    }
-    let Some(doc) = s.active_doc() else { return };
-    let id = doc.id;
-    let initial_mode = doc.mode;
-    let switches_to_split = initial_mode == Mode::Editor;
-    if s.outline_nav.within == Some(id) && shown(s) {
-        return;
-    }
-    let origin = if s.find_open && s.query.focused {
-        Origin::Find
-    } else if initial_mode == Mode::Live {
-        Origin::Live
-    } else if initial_mode.editor() && (doc.editor().focused || !initial_mode.preview()) {
-        Origin::Source
-    } else {
-        Origin::Preview
-    };
-    hold_visible_heading(s,tx);
-    s.outline_nav.origin = Some((id, origin));
-    s.outline = true; super::motion::begin_sidebar_transition(s, tx, super::motion::TransitionKind::OutlineSidebar);
-    s.menu.close("outline");
-    if switches_to_split {
-        s.request_mode(Mode::Split, tx);
-    }
-    let Some(doc) = s.active_doc() else { return };
-    let final_mode = doc.mode;
-    crate::op_log::operation(crate::app_log::Level::Info, "outline_open", &[
-        ("doc", crate::app_log::Value::Count(id)),
-        ("mode", crate::app_log::Value::Code(crate::op_log::mode_name(initial_mode))),
-        ("target_mode", crate::app_log::Value::Code(crate::op_log::mode_name(final_mode))),
-        ("preserved_mode", crate::app_log::Value::Flag(initial_mode == final_mode)),
-        ("headings", crate::app_log::Value::Count(rows(doc).len() as u64)),
-        ("input", crate::app_log::Value::Code(if keyboard { "keyboard" } else { "pointer" })),
-    ]);
-    if rows(doc).len() == 0 {
-        tx.focus(no_headings(id), keyboard);
-    } else {
-        // Ask Rune for the next stop in this group after it mounts. This
-        // also finds focusable virtual rows without guessing render offsets.
-        tx.focus_next_in(scope(id), keyboard);
-    }
-}
-
-pub(super) fn toggle(s: &mut State, tx: &mut Tx) {
-    toggle_with_visibility(s, tx, false);
-}
-
-fn toggle_with_visibility(s: &mut State, tx: &mut Tx, keyboard: bool) {
-    if blocked(s) {
-        return;
-    }
-    // #206: Narrow opens/closes the Outline drawer; Wide keeps the inline column.
-    if super::narrow::is_narrow(s) {
-        super::narrow::toggle_outline(s, tx);
-        let _ = keyboard;
-        return;
-    }
-    if shown(s) {
-        hold_visible_heading(s,tx);
-        return_to_document(s, tx, keyboard);
-        s.outline = false; super::motion::begin_sidebar_transition(s, tx, super::motion::TransitionKind::OutlineSidebar);
-    } else {
-        focus_with_visibility(s, tx, keyboard);
-    }
-}
-
-pub(crate) fn leave_focus(s: &mut State, tx: &mut Tx) -> bool {
-    !blocked(s) && shown(s) && return_to_document(s, tx, true)
 }
 
 // Preserve a visible, revision-matched heading across width reflow. When
@@ -302,6 +233,10 @@ pub(super) fn pane(s: &State, p: &Palette, window_width: f32) -> El {
         .gap(5.)
         .on_focus_within_change(move |s: &mut State, inside, tx| {
             if inside && s.active_id() == Some(id) {
+                crate::op_log::operation(crate::app_log::Level::Info, "outline_focused", &[
+                    ("doc", crate::app_log::Value::Count(id)),
+                    ("host", crate::app_log::Value::Code(if super::narrow::outline_drawer_open(s) { "drawer" } else { "inline" })),
+                ]);
                 s.outline_nav.within = Some(id);
             } else if !inside && s.outline_nav.within == Some(id) {
                 s.outline_nav.within = None;
@@ -513,12 +448,12 @@ fn heading(doc: &Document, source: Rows<'_>, index: usize, resolved: nomder_core
         })
 }
 
-/// Reveal a pending Outline heading in the Split editor pane once the wrapped
+/// Reveal a pending Outline heading in the Source or Split editor once the wrapped
 /// source layout is settled. The jump is programmatic, so `scroll_sync` does not
 /// mirror it back to the preview. Source text, selection and undo history are untouched.
-pub(crate) fn reveal_split_source(d: &mut Document, tx: &mut Tx) {
+pub(crate) fn reveal_source_heading(d: &mut Document, tx: &mut Tx) {
     let Some(byte) = d.scroll_sync.outline_reveal else { return };
-    if d.mode != Mode::Split {
+    if !matches!(d.mode, Mode::Editor | Mode::Split) {
         d.scroll_sync.outline_reveal = None;
         return;
     }
@@ -564,7 +499,7 @@ pub(crate) fn poll_split_source_reveals(s: &mut State, tx: &mut Tx) {
         panel_layout(s, id, tx);
     }
     for d in &mut s.docs {
-        reveal_split_source(d, tx);
+        reveal_source_heading(d, tx);
     }
 }
 
@@ -721,7 +656,7 @@ fn filter_key_input(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
                 tx.focus(filter_key(id), true);
                 return true;
             }
-            return leave_focus(s, tx);
+            return if super::narrow::outline_drawer_open(s) { super::narrow::escape(s, tx) } else { leave_focus(s, tx) };
         }
         Key::Enter => {
             let filtered = filter_active(doc);
@@ -859,6 +794,14 @@ fn jump(s: &mut State, id: u64, index: usize, input: &'static str, filtered: boo
         return;
     }
     doc.reading_position.outline_ui.pending_jump = Some((revision, epoch, index, input, filtered));
+    if doc.mode == Mode::Editor {
+        // Navigate the source scroll owner; never move the text selection to scroll.
+        if let Some(heading) = doc.outline.get(index) {
+            doc.scroll_sync.outline_reveal = Some(heading.offset);
+            reveal_source_heading(doc, tx);
+        }
+        return;
+    }
     if let Some((epoch, byte)) = seek {
         s.activate_continuous_heading(id, epoch, byte, tx);
     } else if let Some(d) = s.active_doc_mut().filter(|d| d.id == id) {
@@ -866,7 +809,7 @@ fn jump(s: &mut State, id: u64, index: usize, input: &'static str, filtered: boo
         crate::ui::preview::scroll_heading_to_top(tx, id, index);
         if d.mode == Mode::Split && let Some(byte) = d.outline.get(index).map(|h| h.offset) {
             d.scroll_sync.outline_reveal = Some(byte);
-            reveal_split_source(d, tx);
+            reveal_source_heading(d, tx);
         }
     }
 }
@@ -879,6 +822,20 @@ fn observe_jump(s: &mut State, id: u64, tx: &mut Tx) {
     if revision != doc.preview_revision || epoch != rows(doc).epoch() {
         doc.reading_position.outline_ui.pending_jump = None;
         log_navigate(id, revision, input, filtered, Some(index), "stale_revision");
+        return;
+    }
+    if doc.mode == Mode::Editor {
+        let pos = doc.scroll_sync.positions[0];
+        if let Some(heading) = doc.outline.get(index)
+            && let Some(layout) = doc.scroll_sync.source.snapshot()
+            && doc.scroll_sync.source.is_wrap_settled() && pos.viewport[1] > 0.
+        {
+            let target = (layout.y_for_byte(heading.offset) + layout.pad_y()).clamp(0., pos.max[1].max(0.));
+            if (pos.offset[1] - target).abs() <= 1. {
+                doc.reading_position.outline_ui.pending_jump = None;
+                log_navigate_in_mode(id, revision, Mode::Editor, input, filtered, Some(index), "jumped");
+            }
+        }
         return;
     }
     // Placement is observed from the laid-out heading and preview viewport.
