@@ -212,7 +212,7 @@ def input_guards(binary,run):
         # Explicit cancel and refusal, then confirm the previously guarded
         # owner and its source were not changed.
         event(ui,type="ime",preedit="");cell_value(ui,start,1,1,"中文",[3,3]);c("no_write",p,raw,st)
-        direct_select(ui,start,1,1,"中文");event(ui,type="paste",text="bad|separator")
+        direct_select(ui,start,1,1,"中文");event(ui,type="paste",text="bad|separator"+EOL+"line")
         actual(ui,"live-pending-cell");right_cell(ui,start,2,0);c("idle",ui)
         assert not menu_node(ui);actual(ui,"live-pending-cell");c("no_write",p,raw,st)
         screen(ui,run,"actual-blocked-structure-pending-input")

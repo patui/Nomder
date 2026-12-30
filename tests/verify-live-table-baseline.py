@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""W3b true old raw table baseline proof, not a product implementation."""
+"""Historical W3b red-baseline replay: requires the pre-native-table application.
+Do not run as a current production gate; verify-live-table.py tests the shipped grid."""
 import argparse,hashlib,json,runpy,traceback
 from pathlib import Path
 

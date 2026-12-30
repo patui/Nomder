@@ -261,12 +261,26 @@ def guard(binary,run):
     raw,shown,start=fixture()
     with call("host",binary,run/"native",raw,shown,extra=[seed_sink,sink]) as (ui,p,st):
         call("seed",ui,seed_sink);call("tap_tab",ui,"Actual.md");call("mode",ui,"live",shown)
-        # Native selection encompassing the entire table anchor.
+        # Copy/Paste across embedded objects are still protected. Conversely
+        # #148 lets a certified whole-document Cut carry full widget Markdown.
         key(ui,"a",cmd=True);call("selected",ui,[0,len(shown.encode())])
-        for k,mod in (("c",{"cmd":True}),("x",{"cmd":True}),("Backspace",{}),("Delete",{}),("v",{"cmd":True})):
-            key(ui,k,**mod);call("display",ui,shown);call("no_write",p,raw,st);ensure_no_pending(ui)
+        for shortcut in ("c","v"):
+            key(ui,shortcut,cmd=True);call("display",ui,shown);call("no_write",p,raw,st);ensure_no_pending(ui)
         call("consume_seed",ui,seed_sink);call("exact",seed_sink,"KEEP")
         call("tap_tab",ui,"Actual.md");call("mode",ui,"live",shown);call("no_write",p,raw,st)
+        for action in ("Cut","Backspace","Delete"):
+            key(ui,"a",cmd=True);selection=[0,len(shown.encode())];call("selected",ui,selection)
+            if action=="Cut":key(ui,"x",cmd=True)
+            else:key(ui,action)
+            call("display",ui,"");call("selected",ui,[0,0]);ensure_no_pending(ui);call("save",ui,p,"")
+            if action=="Cut":
+                call("clipboard_sink",ui,sink,raw)
+                key(ui,"z",cmd=True);call("display",ui,"target:"+EOL);call("save",ui,sink,"target:"+EOL)
+                call("tap_tab",ui,"Actual.md");call("mode",ui,"live","")
+            key(ui,"z",cmd=True);call("display",ui,shown);call("selected",ui,selection);call("save",ui,p,raw)
+            key(ui,"z",cmd=True,shift=True);call("display",ui,"");call("save",ui,p,"")
+            key(ui,"z",cmd=True);call("display",ui,shown);call("save",ui,p,raw)
+        st=call("stamp",p)
         activate(ui,start,1,1,"Same");select_all(ui,start,1,1,"Same")
         event(ui,type="paste",text="unsafe|pipe"+EOL+"line")
         call("actual_node",ui,"live-pending-cell");call("no_write",p,raw,st)
@@ -275,7 +289,7 @@ def guard(binary,run):
         ui.tap("live-cell-copy-pending");copied=call("clipboard_sink",ui,sink,"unsafe|pipe"+EOL+"line",seed_text="target:")
         call("tap_tab",ui,"Actual.md");call("actual_node",ui,"live-pending-cell")
         ui.tap("live-cell-discard");cell(ui,start,1,1,"Same");ensure_no_pending(ui);call("no_write",p,raw,st)
-        return dict(protected_outer_copy_cut_delete_paste=True,clipboard_seed_retained=True,attempt_copied=copied,original_exact=True)
+        return dict(protected_outer_copy_paste=True,whole_document_widget_cut_exact=True,cut_backspace_delete_undo_redo=True,clipboard_seed_retained=True,attempt_copied=copied,original_exact=True)
 def clipboard(binary,run,reverse):
     run.mkdir();sink=run/"Clipboard.md";sink.write_bytes(BOM+b"target:\r\n")
     raw,shown,start=fixture()
@@ -391,12 +405,25 @@ def mixed_geometry(binary,run,dark):
         key(ui,"z",cmd=True);call("save",ui,p,changed)
         call("mode",ui,"editor",changed);call("exact",p,changed)
         return dict(wide=wide,narrow=narrow,painted_theme_header=ink,second_task=second,first_task=first,exact_only_second=True)
-def fallback(binary,run):
-    raw="| A | B |"+EOL+"| --- | --- |"+EOL+"| **bold** | a\\|b |"+EOL
-    with call("host",binary,run,raw,raw,allow_raw=True) as (ui,p,st):
-        assert node(ui,"live-source-hint");assert not any(x.get("role")=="table" for x in ui.tree())
-        screen(ui,run/"actual-unproved-table-source.png");call("no_write",p,raw,st)
-        return dict(explicit_raw_unproved=True)
+def native_pipe(binary,run,*,surrounded=False):
+    # Emphasis in a sibling and a literal escaped pipe in an editable cell.
+    table="| A | B |"+EOL+"| --- | --- |"+EOL+"| **bold** | a\\|b |"+EOL
+    if surrounded:
+        table=table.replace(r"**bold** | a\|b",r"a\|b | Peer")
+        raw,shown,start=fixture(table);column=0
+    else:
+        raw,shown,start=fixture(table,before="",after="");column=1
+    with call("host",binary,run,raw,shown) as (ui,p,st):
+        geometry=grid(ui,start,2,2);assert not node(ui,"live-source-hint")
+        activate(ui,start,1,column,"a|b");select_all(ui,start,1,column,"a|b")
+        call("no_write",p,raw,st);event(ui,type="paste",text="left|right")
+        cell(ui,start,1,column,"left|right");ensure_no_pending(ui)
+        want=raw.replace(r"a\|b",r"left\|right")
+        call("save",ui,p,want)
+        key(ui,"z",cmd=True);cell(ui,start,1,column,"a|b");call("save",ui,p,raw)
+        key(ui,"z",cmd=True,shift=True);cell(ui,start,1,column,"left|right");call("save",ui,p,want)
+        screen(ui,run/"native-escaped-pipe.png")
+        return dict(native_grid=geometry,original_exact=True,escaped_paste_exact=True,undo_redo=True)
 def external(binary,run,phase):
     table="| A | B |"+EOL+"| --- | --- |"+EOL+"| 中文 | Tail |"+EOL
     raw,shown,start=fixture(table);newer=raw.replace("中文","新版磁盘",1);latest=newer.replace("新版磁盘","更新磁盘版",1)
@@ -452,7 +479,7 @@ def external_over_budget_discard(binary,run):
     assert len(newer.encode())>256*1024
     with call("host",binary,run,raw,shown,watching=True,duration=300) as (ui,p,st):
         activate(ui,start,1,1,"Same");select_all(ui,start,1,1,"Same")
-        event(ui,type="paste",text="bad|separator")
+        event(ui,type="paste",text="bad|separator"+EOL+"line")
         call("actual_node",ui,"live-pending-cell");call("no_write",p,raw,st)
         fresh=call("atomic_replace",p,newer);call("actual_node",ui,"external-conflict")
         call("actual_node",ui,"live-pending-cell");call("no_write",p,newer,fresh)
@@ -541,7 +568,7 @@ def main():
            "T01-native-scalar-sequence":typed_key_sequence,"T02-empty-and-space":empty,"T02-header-eof":header_eof,"T03-ime":ime,"T03-ime-owner-guards":ime_guards,"T03-ime-reflowed-parent-click":ime_reflowed_parent_click,"T04-protected-anchor-and-paste":guard,
            "T04-clipboard-forward":lambda b,r:clipboard(b,r,False),"T04-clipboard-reverse":lambda b,r:clipboard(b,r,True),
            "T05-identical-tables":multiple,"T05-scroll-and-focus":scroll_and_focus,"T06-mixed-code-and-task":lambda b,r:mixed_geometry(b,r,False),
-           "T06-dark-narrow-resize":lambda b,r:mixed_geometry(b,r,True),"T07-source-fallback":fallback,"T08-external-over-budget-discard":external_over_budget_discard,
+           "T06-dark-narrow-resize":lambda b,r:mixed_geometry(b,r,True),"T07-native-escaped-pipe":native_pipe,"T08-external-over-budget-discard":external_over_budget_discard,
            **{f"T08-external-{k}":lambda b,r,k=k:external(b,r,k) for k in ("clean","dirty","ime-cancel","ime-commit","ime-no-recovery")},
            "T09-existing-selected-drag":lambda b,r:existing_selected_drag(b,r,False),
            "T09-after-cell-selected-drag":lambda b,r:existing_selected_drag(b,r,True)}

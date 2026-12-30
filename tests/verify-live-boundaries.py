@@ -367,6 +367,21 @@ def consume_seed(ui,sink,seed="KEEP"):
     key(ui,"z",cmd=True);display(ui,seed);save(ui,sink,seed)
 
 
+def certified_cut(ui,p,sink,raw,shown,want,view,pair,payload):
+    """One selected Cut; verify bytes, visible clipboard, directed Undo and Redo."""
+    key(ui,"x",cmd=True);display(ui,view);no_pending(ui);after=[min(pair)]*2
+    selected(ui,after);save(ui,p,want)
+    tap_tab(ui,sink.name);mode(ui,"editor","KEEP")
+    ui.tap("input");key(ui,"End",cmd=True);key(ui,"v",cmd=True)
+    exact_sink=until(lambda:v if (v:=field(ui).get("text")) in ("KEEP"+payload,"KEEP"+lf(payload)) else None,
+                     "Cut did not copy the exact visible selection")
+    save(ui,sink,exact_sink);key(ui,"z",cmd=True);display(ui,"KEEP");save(ui,sink,"KEEP")
+    tap_tab(ui,"Actual.md");mode(ui,"live",view);selected(ui,after)
+    undo_redo(ui,p,raw,shown,want,view,pair,after)
+    key(ui,"z",cmd=True);display(ui,shown);selected(ui,pair);save(ui,p,raw)
+    return dict(selection=pair,clipboard=payload,source_exact=True,undo_redo=True)
+
+
 def history_empty(ui,run,filename="Actual.md"):
     t=actual_tab(ui,filename);event(ui,type="tap",button="secondary",key=t)
     until(lambda:node(ui,"tab-local-history"),"local history context command absent")
@@ -392,6 +407,12 @@ def b04(binary,out,reverse=True,raw_cross=True):
         r=offset(ui,"RAW content",3) if raw_cross else offset(ui," tail",3)
         pair=[r,l] if reverse else [l,r]
         directed(ui,*pair);selected(ui,pair);expect_field_focused(ui)
+        if not raw_cross:
+            # Partial visible link label through following prose: retain the
+            # exact destination/title, fence bytes and remaining suffix.
+            screenshot(ui,out/"certified-link-selection.png")
+            want=original.replace('[Label](./private.md "Title") ta','[La](./private.md "Title")')
+            return certified_cut(ui,p,sink,original,shown,want,shown.replace("Label ta","La"),pair,"bel ta")
         screenshot(ui,out/"forbidden-selection.png")
         key(ui,"x",cmd=True);display(ui,shown);selected(ui,pair)
         no_pending(ui);key(ui,"s",cmd=True);idle(ui);no_write(p,original,st)
@@ -632,7 +653,7 @@ def b06_noninterrupting_indent(binary,out):
 
 
 def incompatible_peers(binary,out,first_prefix,second_prefix):
-    """Neither caret direction nor selected Cut can merge unequal task kinds."""
+    """Unequal task kinds block a collapsed join; an explicit cross-peer selection can be cut."""
     out.mkdir();sink=out/"Clipboard.md";sink.write_bytes(BOM+b"KEEP")
     raw=first_prefix+"Left甲\r\n"+second_prefix+"Right乙\r\n- Sibling\r\n"
     shown="Left甲\r\nRight乙\r\nSibling\r\n"
@@ -647,21 +668,19 @@ def incompatible_peers(binary,out,first_prefix,second_prefix):
             key(ui,action);display(ui,shown);selected(ui,[at,at]);no_pending(ui)
             key(ui,"s",cmd=True);idle(ui);no_write(p,raw,st)
             actions.append(dict(action=action,caret=at,point=point))
-        # Each direction independently consumes the previously seeded clipboard
-        # in a real sink. No refused Cut is allowed to overwrite it.
+        # Blocked collapsed gestures created no history and preserved the
+        # real clipboard. Explicit noncollapsed selections have a different contract.
+        consume_seed(ui,sink);tap_tab(ui,"Actual.md");mode(ui,"live",shown);history_empty(ui,out)
+        no_write(p,raw,st)
         for reverse in (False,True):
             l=offset(ui,"Left甲",len("Left"));r=offset(ui,"Right乙",len("Right"))
             pair=[r,l] if reverse else [l,r]
             directed(ui,*pair);selected(ui,pair);expect_field_focused(ui)
-            screenshot(ui,out/("reverse-refusal.png" if reverse else "forward-refusal.png"))
-            key(ui,"x",cmd=True);display(ui,shown);selected(ui,pair);no_pending(ui)
-            key(ui,"s",cmd=True);idle(ui);no_write(p,raw,st)
-            consume_seed(ui,sink);tap_tab(ui,"Actual.md");mode(ui,"live",shown);selected(ui,pair)
-            no_write(p,raw,st)
-            actions.append(dict(action="Cut",selection=pair,clipboard_unchanged=True))
-        history_empty(ui,out);no_write(p,raw,st)
+            screenshot(ui,out/("reverse-cut.png" if reverse else "forward-cut.png"))
+            actions.append(certified_cut(ui,p,sink,raw,shown,first_prefix+"Left乙\r\n- Sibling\r\n",
+                                         "Left乙\r\nSibling\r\n",pair,"甲\r\nRight"))
         mode(ui,"editor",raw);exact(p,raw)
-        return dict(prefixes=[first_prefix,second_prefix],actions=actions,no_write=True,no_history=True)
+        return dict(prefixes=[first_prefix,second_prefix],actions=actions,original_restored=True)
 
 def b08_blocked_key(binary,out,action,reverse=True):
     """Real native preedit protects a directional cross-peer selection.

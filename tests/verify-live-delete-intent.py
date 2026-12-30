@@ -139,7 +139,13 @@ def narrow_recovery(binary,run,trace,baseline=False,files=False):
     sink=run/"Clipboard.md";sink.write_bytes(BOM+b"target:\r\n")
     with H["H"]["Inspector"](binary,run/"host",[p,sink],watching=True,autosave=False,size=(width,height),scale=1,theme="light",duration=180)as ui:
         ui.rpc("hello",timeout=45);observe=trace(ui,run,[p,sink]);reachable_tab(ui,p.name);c("mode",ui,"live",shown)
-        if files and not node(ui,"files-panel"):ui.tap("workspace-toggle");c("idle",ui)
+        if files:
+            ui.tap("workspace-toggle")
+            c("until",lambda:node(ui,"narrow-files-drawer") and node(ui,"narrow-drawer-scrim"),"exclusive Files drawer not presented")
+            screen(ui,run,"files-drawer-open")
+            key(ui,"Escape")
+            c("until",lambda:not node(ui,"narrow-files-drawer") and not node(ui,"narrow-drawer-scrim"),"Files drawer not dismissed")
+        # The editor is reachable after the exclusive drawer closes, not underneath it.
         ui.tap("input");key(ui,"a",cmd=True);sel=field(ui)["selection"]
         evt(ui,type="paste",text="attempted replacement across protected roots");c("until",lambda:pending(ui),"genuine recovery not retained")
         screen(ui,run,"pending-before");ui.tap("mode-preview");c("idle",ui);assert pending(ui)
@@ -230,7 +236,13 @@ def main():
     # Cut separately instead of the obsolete refusal expectation.
     for whole_action in ("Delete","Backspace","Cut"):
         m("certified-heading-mixed-all-"+whole_action.lower(),"# Heading\n\n**word**","Heading\n\nword","Heading\n\nword","",whole_action,full=True)
-    m("refuse-partial-hidden","Alpha **word** tail","Alpha word tail","ha wo","Alpha **word** tail","Delete",refusal=True)
+    for action in ("Delete","Cut"):
+        m("partial-hidden-"+action.lower(),"Alpha **word** tail","Alpha word tail","ha wo","Alp**rd** tail",action)
+    # Unlike a partial inline marker, a range that crosses a fence and
+    # ends inside the code is not a certified structural deletion.
+    code_raw="Before\n\n```md\ncode\n```\n\nTail"
+    code_shown="Before\n\ncode\n\nTail"
+    m("refuse-partial-code",code_raw,code_shown,"fore\n\nco",code_raw,"Delete",refusal=True)
     cases["narrow-genuine-recovery"]=lambda out:narrow_recovery(a.binary,out,trace,baseline=a.baseline)
     cases["narrow-with-files"]=lambda out:narrow_recovery(a.binary,out,trace,baseline=a.baseline,files=True)
     for label,mark,value,action in [("cell-word-strike","~~word~~","word","Backspace"),("cell-word-bold","**word**","word","Delete"),("cell-word-link","[word](./one.md)","word","Backspace")]:
