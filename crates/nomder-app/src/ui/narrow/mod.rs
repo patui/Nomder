@@ -167,19 +167,15 @@ pub(crate) fn toggle_files(s: &mut State, tx: &mut Tx) {
     }
 }
 
-/// Toggle Outline drawer while Narrow. Wide callers keep using `outline::toggle`.
-pub(crate) fn toggle_outline(s: &mut State, tx: &mut Tx) {
-    flush_noted_width(s);
-    if !is_narrow(s) {
-        return;
-    }
-    if !outline::available(s) && !outline_drawer_open(s) {
-        return;
-    }
+/// Mount the overlay host before asking Rune to focus a heading. Open is
+/// idempotent and atomically replaces a visible Files drawer.
+pub(super) fn open_outline(s: &mut State, tx: &mut Tx) {
+    dispatch(s, NarrowEvent::Open(DrawerKind::Outline), Some(tx));
+}
+
+pub(super) fn dismiss_outline(s: &mut State, tx: &mut Tx) {
+    debug_assert!(outline_drawer_open(s));
     dispatch(s, NarrowEvent::Toggle(DrawerKind::Outline), Some(tx));
-    if outline_drawer_open(s) {
-        outline::focus(s, tx);
-    }
 }
 
 /// Escape dismisses an open narrow drawer (after menus/modals, before document Escape).

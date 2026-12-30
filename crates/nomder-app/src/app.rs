@@ -354,8 +354,8 @@ fn keyboard(s: &mut State, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
         s.request_exit(tx);
         done(Bind::Exit, "success", true)
     } else if keymap::matches(Bind::OutlineFocus, ev, Some(&*tx)) {
-        crate::ui::outline::focus(s, tx);
-        done(Bind::OutlineFocus, "success", true)
+        let outcome = crate::ui::outline::focus(s, tx);
+        done(Bind::OutlineFocus, outcome, true)
     } else if keymap::matches(Bind::Open, ev, Some(&*tx)) {
         open_dialog(s, tx);
         done(Bind::Open, "success", true)
