@@ -39,6 +39,11 @@ impl Projection {
     }
 
     pub fn to_display(&self, offset: usize) -> usize {
+        // A raw caret inside a character reference must never yield an
+        // interior UTF-8 byte of its display scalar.
+        let n = self.references.partition_point(|r| r.source.end <= offset);
+        let offset = self.references.get(n).filter(|r| r.source.start < offset)
+            .map_or(offset, |r| r.source.start);
         let i = self.hidden.partition_point(|h| h.source.start < offset);
         if i == 0 {
             return offset.min(self.visible.len());
@@ -47,12 +52,26 @@ impl Projection {
         (h.at + offset.saturating_sub(h.source.end)).min(self.visible.len())
     }
 
+    // An entity's hidden prefix belongs to the following glyph, not to
+    // delimiter affinity. Editing at this stop must precede the whole atom.
+    fn editable_hidden_end(&self, v: usize) -> usize {
+        let j = self.hidden.partition_point(|h| h.at <= v);
+        if let Some(h) = j.checked_sub(1).and_then(|i| self.hidden.get(i))
+            && h.at == v
+            && let Ok(n) = self.references.binary_search_by_key(&h.source.start, |r| r.source.start)
+            && self.references[n].prefix() == h.source {
+            j - 1
+        } else {
+            j
+        }
+    }
+
     pub(super) fn edges(&self, v: usize) -> Result<(usize, usize), Refusal> {
         if !self.visible.is_char_boundary(v) {
             return Err(Refusal::Boundary);
         }
         let i = self.hidden.partition_point(|h| h.at < v);
-        let j = self.hidden.partition_point(|h| h.at <= v);
+        let j = self.editable_hidden_end(v);
         if i != j {
             return Ok((self.hidden[i].source.start, self.hidden[j - 1].source.end));
         }
@@ -79,7 +98,7 @@ impl Projection {
             return Ok(first);
         }
         let i = self.hidden.partition_point(|h| h.at < v);
-        let j = self.hidden.partition_point(|h| h.at <= v);
+        let j = self.editable_hidden_end(v);
         // Typing at an opening/closing boundary inherits the formatted run.
         if self.hidden[i..j].iter().all(|h| h.open) {
             Ok(last)

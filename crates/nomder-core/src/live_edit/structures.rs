@@ -1,7 +1,7 @@
 //! Certificate for a complete parser root. Source spelling is never regenerated.
 //! A line marker is a paint/hit target (not an editable or clipboard character).
 use super::{InlineMark, LineKind, ListItem, RawKind, Run, StructuralLine, Style};
-use crate::wysiwyg_projection::has_unmapped_spelling;
+use super::character_reference::{Reference, unmapped_spelling};
 use pulldown_cmark::{Event, HeadingLevel, LinkType, Tag, TagEnd};
 use std::ops::Range;
 
@@ -10,6 +10,7 @@ pub(super) type Token<'a> = (Event<'a>, Range<usize>);
 pub(super) struct Plan {
     pub hidden: Vec<(Range<usize>, bool)>,
     pub styles: Vec<Run>,
+    pub references: Vec<Reference>,
     pub inline_marks: Vec<InlineMark>,
     pub lines: Vec<StructuralLine>,
     pub items: Vec<ListItem>,
@@ -108,7 +109,7 @@ pub(super) fn certified(
         .iter()
         .enumerate()
         .any(|(i, b)| *b == b'\r' && entirety.as_bytes().get(i + 1) != Some(&b'\n'));
-    if lone_cr || has_unmapped_spelling(entirety) || entirety.starts_with('\u{feff}') {
+    if lone_cr || unmapped_spelling(entirety) || entirety.starts_with('\u{feff}') {
         return Err(root_kind);
     }
     let mut p = Plan::default();
@@ -144,6 +145,15 @@ pub(super) fn certified(
         let st = match e {
             Event::Start(Tag::Paragraph) | Event::End(_) => None,
             Event::Text(t) if raw == t.as_ref() => None,
+            Event::Text(t) => {
+                // A numeric character reference belongs to one parser-certified
+                // glyph. Other transformations (smart punctuation, named
+                // entities, escape sequences) retain their existing fallback.
+                let owned = Reference::certify(raw, t.as_ref(), r.clone()).ok_or(root_kind)?;
+                p.hidden.push((owned.prefix(), true));
+                p.references.push(owned);
+                None
+            }
             Event::SoftBreak if matches!(raw, "\n" | "\r\n") => None,
             Event::Start(Tag::Heading {
                 level,

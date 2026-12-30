@@ -25,6 +25,7 @@
 use super::{Projection, Refusal, RootKind, Splice, StructuralChange, candidate, intersects, map_span, valid_endpoint};
 use crate::live_edit::{LineKind, RawKind, Style};
 use std::ops::Range;
+mod seam;
 
 /// Why a non-empty Live Edit deletion cannot be expressed as one canonical
 /// source edit. Each reason is a documented, user-actionable boundary.
@@ -209,15 +210,34 @@ impl Projection {
                 }
             }
         }
-        for extra in variants {
+        for extra in &variants {
             let mut edits: Vec<Splice> = base.iter().map(|s| Splice { source: s.source.clone(), insert: String::new() }).collect();
-            edits.extend(extra);
+            edits.extend(extra.iter().cloned());
             edits.sort_unstable_by_key(|e| (e.source.start, e.source.end));
             if edits.windows(2).any(|w| w[1].source.start < w[0].source.end) {
                 continue;
             }
             if let Some(ch) = self.canonical_attempt(raw, original, edits, a, b, proposed)? {
                 return Ok(Some(ch));
+            }
+        }
+        // No literal repair passed. Try text-equivalent spellings of the
+        // surviving seam under exactly the same reprojection/structure proof.
+        let choices = self.seam_references(raw, &spans, a, b);
+        for mask in 1..(1usize << choices.len()) {
+            for extra in &variants {
+                let mut edits = base.clone();
+                edits.extend(extra.iter().cloned());
+                edits.extend(choices.iter().enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, e)| e.clone()));
+                edits.sort_unstable_by_key(|e| (e.source.start, e.source.end));
+                if edits.windows(2).any(|w| w[1].source.start < w[0].source.end) {
+                    continue;
+                }
+                if let Some(ch) = self.canonical_attempt(raw, original, edits, a, b, proposed)? {
+                    return Ok(Some(ch));
+                }
             }
         }
         Ok(None)

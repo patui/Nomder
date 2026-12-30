@@ -28,6 +28,7 @@ impl Projection {
             || !identical_rows
             || self.runs != next.runs
             || self.hidden != next.hidden
+            || self.references != next.references
             || self.inline_marks != next.inline_marks
             || self.raw_blocks != next.raw_blocks
             || self.items != next.items
@@ -109,7 +110,7 @@ impl Projection {
                 return Err(Refusal::Boundary);
             }
         }
-        if self.hidden.iter().any(|h| start < h.at && h.at < end) {
+        if self.hidden.iter().any(|h| start < h.at && h.at < end && !self.consumes_reference(h, sa, sb)) {
             return Err(Refusal::Structural);
         }
         self.certify_field_splice(raw, sa..sb, insert, new, code)
@@ -135,8 +136,9 @@ impl Projection {
         // A normal field edit must leave every protected token verbatim, in
         // order and at its precisely translated source byte range. Explicit
         // structural commands take the single canonical command path instead.
-        let stable_tokens = self.hidden.len() == next.hidden.len()
-            && self.hidden.iter().zip(&next.hidden).all(|(old, new)| {
+        let mut remaining = self.hidden.iter().filter(|h| !self.consumes_reference(h, sa, sb));
+        let stable_tokens = remaining.clone().count() == next.hidden.len()
+            && remaining.by_ref().zip(&next.hidden).all(|(old, new)| {
                 let translated = if old.source.end <= sa {
                     old.source.clone()
                 } else if old.source.start >= sb {
