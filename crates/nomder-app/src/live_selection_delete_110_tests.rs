@@ -94,7 +94,9 @@ fn owner_line_drag_delete_removes_rich_markers_and_keeps_neighbors() {
 #[test]
 fn truly_unsafe_ranges_get_specific_notices_never_the_generic_one() {
     for (raw, sel, needle) in [
-        ("前文 alpha **lead**\n\n左 **_both_** 右\n", " lead\n\n左 ", "formatting"),
+        // The untouched *next* paragraph must not be respelled to fix
+        // flanking at this join, so the editor explains the safe refusal.
+        ("前文 alpha **lead**\n\n左 **_both_** 右\n\n后文 *omega* tail\n", " 右\n\n", "formatting"),
         ("前文 alpha **lead**\n\n1. 左 **bold** 右\n2. 兄弟 sibling\n", "lead\n\n左 ", "list, quote or heading structure"),
     ] {
         let (_f, mut rt) = open(raw);
@@ -107,4 +109,24 @@ fn truly_unsafe_ranges_get_specific_notices_never_the_generic_one() {
         assert!(rt.state.status.contains(needle), "{raw:?}: {:?}", rt.state.status);
         assert!(!rt.state.status.contains("Cannot safely delete"), "{:?}", rt.state.status);
     }
+}
+
+#[test]
+fn previously_refused_nested_join_is_exact_and_undoable() {
+    let raw = "前文 alpha **lead**\n\n左 **_both_** 右\n";
+    let (_f, mut rt) = open(raw);
+    let original = vis(&rt);
+    let needle = " lead\n\n左 ";
+    let start = original.find(needle).unwrap();
+    select_visible(&mut rt, start, start + needle.len());
+    key(&mut rt, Key::Delete);
+    settle(&mut rt);
+    assert!(rt.state.status.is_empty());
+    assert_eq!(vis(&rt), "前文 alphaboth 右\n");
+    let lens = &rt.state.active_doc().unwrap().live.as_ref().unwrap().view;
+    for style in [nomder_core::live_edit::Style::Strong, nomder_core::live_edit::Style::Emphasis] {
+        assert!(lens.runs.iter().any(|r| r.style == style && &lens.visible[r.range.clone()] == "both"));
+    }
+    undo(&mut rt);
+    assert_eq!(src(&rt), raw);
 }

@@ -32,7 +32,7 @@ pub(crate) mod cell_literal;
 pub use table_commands::CellChange;
 pub use table_structure::TableActionChange;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Splice {
     pub(super) source: Range<usize>,
     pub(super) insert: String,
@@ -368,6 +368,7 @@ impl Projection {
         let now = self.reproject(raw)?;
         if now.visible != self.visible
             || now.hidden != self.hidden
+            || now.references != self.references
             || now.inline_marks != self.inline_marks
             || now.runs != self.runs
             || now.lines != self.lines

@@ -54,6 +54,7 @@ impl Projection {
         let (mut hidden, mut styles, mut lines, mut raw_blocks) = (vec![], vec![], vec![], vec![]);
         let (mut roots, mut items, mut codes) = (vec![], vec![], vec![]);
         let mut inline_marks = vec![];
+        let mut references = vec![];
         let mut tables = Vec::<super::TableObject>::new();
         let mut images = Vec::<super::ImageObject>::new();
         let mut math_objects=Vec::<super::MathObject>::new();
@@ -229,6 +230,7 @@ impl Projection {
                             hidden.append(&mut block.hidden);
                             styles.append(&mut block.styles);
                             inline_marks.append(&mut block.inline_marks);
+                            references.append(&mut block.references);
                             lines.append(&mut block.lines);
                         }
                         Err(kind) => raw_blocks.push(RawBlock {
@@ -270,6 +272,7 @@ impl Projection {
             raw_blocks: vec![],
             hidden: vec![],
             inline_marks,
+            references,
             runs: vec![],
             visible: String::with_capacity(source.len()),
         };
@@ -286,6 +289,13 @@ impl Projection {
         }
         p.visible
             .push_str(source.get(pos..).ok_or(Refusal::Boundary)?);
+        // Each reference retained a carrier of exactly the decoded scalar's
+        // UTF-8 width. Replacing it cannot shift any source/display offset.
+        for r in &p.references {
+            let end = p.to_display(r.source.end);
+            let start = end.checked_sub(r.value.len_utf8()).ok_or(Refusal::Structural)?;
+            p.visible.replace_range(start..end, r.value.encode_utf8(&mut [0; 4]));
+        }
         let display_rows = SourceLines::new(&p.visible);
         for mut line in lines {
             line.body_start = p.to_display(line.body_start);

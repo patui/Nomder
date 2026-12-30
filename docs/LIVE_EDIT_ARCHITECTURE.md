@@ -508,3 +508,28 @@ native code 或可交互对象。
   visible clipboard, exact Undo/Redo and saved bytes, long mixed-document
   sequences, same-field input after refusal, and real narrow-window Copy and
   Discard recovery. Source and Split retain their existing native editing path.
+
+### Exact text at a deletion seam
+
+Live Edit first tries ordinary source splices and existing equivalent delimiter
+spellings. Sometimes literal Markdown cannot represent the remaining run: deleting
+the first two characters from `**这是 测试**` must retain a **bold space**, not
+silently drop the space or move it out of bold. In this case the single source
+transaction yields `**&#x20;测试**`. Preview and Live both show the original
+space and two surviving characters; Source exposes the standard CommonMark
+spelling. One Undo restores the original bytes, and Cut copies only selected
+visible text.
+
+Only the two surviving scalars at the seam in a touched prose root are eligible.
+A numeric reference is admitted only if a parser text event proves its exact
+range and decoded Unicode scalar. Both ends are edit stops; the spelling has no
+interior caret position. Named entities, controls, partial raw objects and other
+unproved spellings do not gain permission from this rule. The candidate still
+has to pass visible-text, inline-style, structural-row, object and peer-root
+checks. The existing typed `live_input.delete_intent` diagnostic records
+outcome, byte counts, source revisions and selection offsets, never the text or
+clipboard. For the real application regression run:
+
+```sh
+python3 -B tests/verify-live-selection-seams.py TOOLING_BINARY NEW_EVIDENCE_DIR --version EXPECTED_BUILD_VERSION
+```

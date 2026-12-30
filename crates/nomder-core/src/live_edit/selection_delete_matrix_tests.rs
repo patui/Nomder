@@ -190,9 +190,10 @@ fn owner_retest_whole_rich_row_deletes() {
 #[test]
 fn remaining_refusals_are_specific_documented_reasons() {
     let cases = [
-        // `__` cannot close before a letter: deleting the space would
-        // un-bold the text, and no equivalent spelling avoids it.
-        (doc("{}", "**_both_**"), " lead\n\n左 ", DeleteBlocker::Formatting),
+        // Joining a nested run to a separate untouched paragraph must not
+        // rewrite the first character of that neighboring root merely to
+        // repair intraword delimiter flanking.
+        (doc("{}", "**_both_**"), " 右\n\n", DeleteBlocker::Formatting),
         // An ordered item numbered 2 cannot interrupt a paragraph.
         (doc("1. {}\n2. 兄弟 sibling", "**bold**"), "lead\n\n左 ", DeleteBlocker::Structure),
         // A selection from rendered prose into a raw-source block.

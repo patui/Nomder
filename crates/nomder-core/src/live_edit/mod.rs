@@ -89,6 +89,7 @@ pub struct Projection {
     row_mode: RowMode,
     pub raw_blocks: Vec<RawBlock>,
     hidden: Vec<Hidden>,
+    references: Vec<character_reference::Reference>,
     inline_marks: Vec<InlineMark>,
     /// Styling uses visible UTF-8 coordinates, never canonical edit offsets.
     pub runs: Vec<Run>,
@@ -233,6 +234,7 @@ pub use table::{
 mod code;
 pub use code::CodeBlock;
 mod mapping;
+mod character_reference;
 mod parse;
 mod structures;
 #[cfg(test)]
@@ -277,3 +279,6 @@ mod cross_block_delete_tests;
 
 #[cfg(test)] mod raw_fallback_delete_tests;
 #[cfg(test)] mod selection_delete_matrix_tests;
+
+#[cfg(test)]
+mod reference_delete_tests;
