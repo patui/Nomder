@@ -1,0 +1,200 @@
+diff --git a/crates/rune-host/src/window/host/any_host/turn.rs b/crates/rune-host/src/window/host/any_host/turn.rs
+index bbb0de14..909a6f72 100644
+--- a/crates/rune-host/src/window/host/any_host/turn.rs
++++ b/crates/rune-host/src/window/host/any_host/turn.rs
+@@ -432,7 +432,14 @@ impl Host {
+         }
+         self.drain_frame_presented();
+         // Another window switched the font families (`Tx::set_font_families`) or mutated shared state.
+-        if (self.app.rt_mut().follow_font_families() || self.app.sync_shared_state()) && let Some(w) = &mut self.win {
++        let fonts_changed = self.app.rt_mut().follow_font_families();
++        if (fonts_changed || self.app.sync_shared_state()) && let Some(w) = &mut self.win {
++            #[cfg(target_os = "windows")]
++            crate::window::win32::handover::waiting::note_turn_fonts_changed(
++                &mut w.native.font_redraw_pending,
++                fonts_changed,
++                matches!(w.native.mode, crate::window::win32::handover::SurfaceMode::HandingOver { .. }),
++            );
+             w.timer_frame.no_longer_quiet();
+             w.loop_frame.touched();
+             w.request_redraw();
+diff --git a/crates/rune-host/src/window/surface/native.rs b/crates/rune-host/src/window/surface/native.rs
+index 0c086862..5175d041 100644
+--- a/crates/rune-host/src/window/surface/native.rs
++++ b/crates/rune-host/src/window/surface/native.rs
+@@ -260,6 +260,9 @@ impl Prime {
+     /// `mode` so child `IDCompositionVisual` handles drop before `Handover` drops.
+     #[cfg(feature = "media")]
+     #[doc(hidden)] pub video_layers: crate::window::win32::video_layer::VideoLayers,
++    /// A font fallback arrived while this window was handing over to the GPU. The next CPU
++    /// frame must redraw those glyphs instead of blitting the previous placeholder frame.
++    #[doc(hidden)] pub font_redraw_pending: bool,
+     /// Whether the CPU renderer or the GPU draws its frames (`cpu_frame`).
+     #[doc(hidden)] pub mode: crate::window::win32::handover::SurfaceMode,
+     /// Remembered DirectComposition target slot (`topmost`) while an old-generation `Handover`
+diff --git a/crates/rune-host/src/window/win32/handover/waiting.rs b/crates/rune-host/src/window/win32/handover/waiting.rs
+index a4b9d697..895ee9a2 100644
+--- a/crates/rune-host/src/window/win32/handover/waiting.rs
++++ b/crates/rune-host/src/window/win32/handover/waiting.rs
+@@ -18,3 +18,115 @@ use crate::time::Instant;
+     }
+     if now < nudged.unwrap_or(since) + NUDGE_EVERY { WaitingTurn::Wait } else { WaitingTurn::Nudge }
+ }
++
++/// Whether `Win32CpuFrame::gate` should pause an active DirectComposition hand-over and let the
++/// CPU draw immediately instead of blitting the previous frame.
++///
++/// Pending input always pauses hand-over so typing and scrolling never wait on the GPU. Arrived
++/// async font fallbacks pause hand-over whenever an earlier GPU hand-over frame is already in
++/// flight (`done_in_flight`), so freshly arrived glyphs are not held behind a stale placeholder
++/// frame until that GPU submission completes. When no GPU frame is in flight yet, the CPU frame
++/// drains the arrived fallbacks and the GPU draws the same updated frame right away.
++#[doc(hidden)] pub const fn should_pause_handover(
++    input_pending: bool,
++    async_fallbacks_ready: bool,
++    font_redraw_pending: bool,
++    done_in_flight: bool,
++) -> bool {
++    input_pending || (done_in_flight && (async_fallbacks_ready || font_redraw_pending))
++}
++
++/// Whether pending input or an undrawn async font fallback keeps hand-over paused.
++#[doc(hidden)] pub const fn handover_work_pending(
++    input_pending: bool,
++    async_fallbacks_ready: bool,
++    font_redraw_pending: bool,
++) -> bool {
++    input_pending || async_fallbacks_ready || font_redraw_pending
++}
++
++/// Preserves a font relayout drained by `turn.rs` before the next `Win32CpuFrame::gate`.
++#[doc(hidden)] pub fn note_turn_fonts_changed(
++    font_redraw_pending: &mut bool,
++    fonts_changed: bool,
++    handing_over: bool,
++) {
++    if fonts_changed && handing_over {
++        *font_redraw_pending = true;
++    }
++}
++
++/// Clears `font_redraw_pending` once a full runtime step (not an animation-only loop step) ran.
++#[doc(hidden)] pub fn clear_font_redraw_after_step(
++    font_redraw_pending: &mut bool,
++    ran_loop_step: bool,
++) {
++    if !ran_loop_step {
++        *font_redraw_pending = false;
++    }
++}
++
++/// Whether `Win32CpuFrame::after_submit` may unpause a hand-over paused for input or fonts.
++#[doc(hidden)] pub const fn should_unpause_handover(
++    animating: bool,
++    input_pending: bool,
++    async_fallbacks_ready: bool,
++    font_redraw_pending: bool,
++) -> bool {
++    !animating && !handover_work_pending(input_pending, async_fallbacks_ready, font_redraw_pending)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn handover_pauses_for_input_or_in_flight_async_fallbacks() {
++        for (input, ready, pending, done, expected) in [
++            (false, false, false, false, false),
++            (false, false, false, true, false),
++            (false, true, false, false, false),
++            (false, true, false, true, true),
++            (false, false, true, false, false),
++            (false, false, true, true, true),
++            (true, false, false, false, true),
++            (true, false, false, true, true),
++        ] {
++            assert_eq!(should_pause_handover(input, ready, pending, done), expected);
++        }
++    }
++
++    #[test]
++    fn handover_gate_handles_both_arrival_and_turn_predrain_orders() {
++        let (mut ready, mut pending, mut done) = (true, false, true);
++        assert!(should_pause_handover(false, ready, pending, done));
++        done = false;
++        ready = false;
++        clear_font_redraw_after_step(&mut pending, false);
++        assert!(!pending && !done);
++        assert!(should_unpause_handover(false, false, ready, pending));
++
++        let (mut ready, mut pending, mut done) = (true, false, true);
++        assert!(ready);
++        ready = false;
++        note_turn_fonts_changed(&mut pending, true, true);
++        assert!(pending);
++        assert!(should_pause_handover(false, ready, pending, done));
++        done = false;
++        clear_font_redraw_after_step(&mut pending, true);
++        assert!(pending && handover_work_pending(false, ready, pending));
++        assert!(!should_unpause_handover(false, false, ready, pending));
++        clear_font_redraw_after_step(&mut pending, false);
++        assert!(!pending && !done);
++        assert!(should_unpause_handover(false, false, ready, pending));
++
++        ready = true;
++        assert!(!should_unpause_handover(false, false, ready, pending));
++        assert!(handover_work_pending(false, ready, pending));
++
++        let mut idle_pending = false;
++        note_turn_fonts_changed(&mut idle_pending, false, true);
++        note_turn_fonts_changed(&mut idle_pending, true, false);
++        assert!(!idle_pending);
++    }
++}
+diff --git a/crates/rune-text-fonts/src/fonts/system_fonts/dispatch.rs b/crates/rune-text-fonts/src/fonts/system_fonts/dispatch.rs
+index c136a3dc..54fef6d7 100644
+--- a/crates/rune-text-fonts/src/fonts/system_fonts/dispatch.rs
++++ b/crates/rune-text-fonts/src/fonts/system_fonts/dispatch.rs
+@@ -420,11 +420,39 @@ impl FontState {
+                     let entries = if let Some(cached) = windows_fast_path::try_cached_msyh_entries_in(&fonts_dir, needed_msyh) {
+                         cached
+                     } else if self.fallbacks.async_load.is_enabled() {
+-                        step_msyh(&mut self.fallbacks.windows_fast.msyh, MsyhEvent::Enqueue(needed_msyh));
++                        // OpenCode/Rune #10726: before the first frame presents, map only the
++                        // primary upright YaHei file on the UI thread so Frame 1 does not paint
++                        // `.notdef` boxes. Secondary weights stay on the background worker.
++                        let mut remaining = needed_msyh;
++                        if rune_core::marks::counting()
++                            && !self.fallbacks.windows_fast.msyh.known().contains(MsyhWeights::REGULAR)
++                        {
++                            let primary = windows_fast_path::load_msyh_entries_in(
++                                &fonts_dir,
++                                MsyhWeights::REGULAR,
++                            );
++                            self.apply_msyh_entries_and_filter(
++                                primary,
++                                MsyhWeights::REGULAR,
++                                &mut cjk,
++                                attributes,
++                            );
++                            remaining = needed_msyh.difference(MsyhWeights::REGULAR);
++                            if remaining.is_empty() {
++                                if cjk.is_empty() {
++                                    return;
++                                }
++                            }
++                        }
++                        if remaining.is_empty() && cjk.is_empty() {
++                            return;
++                        }
++                        let enqueue_weights = if remaining.is_empty() { needed_msyh } else { remaining };
++                        step_msyh(&mut self.fallbacks.windows_fast.msyh, MsyhEvent::Enqueue(enqueue_weights));
+                         self.fallbacks.async_load.enqueue(FallbackJob::Cjk(Box::new(CjkJob {
+                             chars: cjk,
+                             locale: locale.map(str::to_owned),
+-                            msyh_weights: needed_msyh,
++                            msyh_weights: enqueue_weights,
+                             windows_fonts_dir: Some(fonts_dir),
+                         })));
+                         return;
