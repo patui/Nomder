@@ -336,7 +336,8 @@ fn watch_selected_ref(workspace_root: &Path) {
 
 /// Computes `NOMDER_BUILD_VERSION` (see AGENTS.md, "Versioning & Releases") and
 /// emits Cargo `rerun-if-changed` directives for git metadata and tracked files
-/// so both `nomder` (single-file/DLL) and `nomder-win-host` stay in lockstep.
+/// for the single-file executable and `nomder.dll`. The Windows thin host does
+/// not consume this value.
 pub fn emit_build_version(workspace_root: &Path, pkg: &str) -> String {
     let sha = run_git(workspace_root, &["rev-parse", "--short=7", "HEAD"])
         .map(|s| s.trim().to_owned())

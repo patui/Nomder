@@ -85,8 +85,27 @@ $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-P
 if (-not $SkipBuild) {
     & (Join-Path $root 'bootstrap.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'bootstrap.ps1 failed' }
-    & cargo build --locked --release -p nomder-win-host
-    if ($LASTEXITCODE -ne 0) { throw 'Windows thin host build failed' }
+    $cargoHome = Join-Path $env:USERPROFILE '.cargo'
+    $remap = @(
+        "--remap-path-prefix=$root=nomder",
+        "--remap-path-prefix=$cargoHome=cargo"
+    ) -join ([char]0x1f)
+    $previousEncoded = $env:CARGO_ENCODED_RUSTFLAGS
+    if ($previousEncoded) {
+        $env:CARGO_ENCODED_RUSTFLAGS = "$previousEncoded$([char]0x1f)$remap"
+    } else {
+        $env:CARGO_ENCODED_RUSTFLAGS = $remap
+    }
+    try {
+        & cargo build --locked --release -p nomder-win-host
+        if ($LASTEXITCODE -ne 0) { throw 'Windows thin host build failed' }
+    } finally {
+        if ($null -eq $previousEncoded -or $previousEncoded -eq '') {
+            Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+        } else {
+            $env:CARGO_ENCODED_RUSTFLAGS = $previousEncoded
+        }
+    }
 }
 
 $oneFile = Join-Path $targetRoot 'release\nomder.exe'

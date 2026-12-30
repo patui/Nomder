@@ -4,7 +4,8 @@ This note records the Issue #212 packaging evaluation and the Windows portable l
 
 ## Scope
 
-- Windows **portable/release packages** ship a thin `nomder.exe` plus `nomder.dll`.
+- Windows **portable/release packages** and the local Windows Release layout ship a thin `nomder.exe` plus `nomder.dll`.
+- The thin host keeps a fixed `THIN_VERSION`, checks only the ABI version, and is linked with MSVC `/Brepro` and `/DEBUG:NONE` so its bytes stay stable across application builds.
 - `cargo run`, debug builds, Linux and macOS keep the ordinary single-file executable.
 - Optional feature plug-ins and lazy loading remain the separate TODO item.
 
@@ -70,7 +71,7 @@ These numbers are from one Windows 10 x64 machine with Defender real-time protec
 - `nomder.dll` — the existing application as a `cdylib`
 - `nomder.ico`, `README.md`
 
-The host refuses to start when the library is missing, unloadable, missing exports, ABI-mismatched, or build-version-mismatched. File associations still point at `nomder.exe`. Development `cargo run` continues to launch the single-file binary.
+The host refuses to start when the library is missing, unloadable, missing exports, or ABI-mismatched. It does not require the host and DLL to share a build string. File associations still point at `nomder.exe`. Development `cargo run` continues to launch the single-file binary. `bootstrap.ps1` also stages the thin pair under `target/release/packaged/`.
 
 GitHub Actions remain paused. `.github/workflows/windows-portable.yml` still copies the single-file executable; updating that workflow needs owner application.
 

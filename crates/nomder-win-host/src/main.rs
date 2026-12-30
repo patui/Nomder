@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 #[cfg_attr(not(windows), allow(dead_code))]
 const ABI_VERSION: u32 = 1;
 #[cfg_attr(not(windows), allow(dead_code))]
-const EXPECTED_BUILD: &str = env!("NOMDER_BUILD_VERSION");
-#[cfg_attr(not(windows), allow(dead_code))]
 const LIBRARY_NAME: &str = "nomder.dll";
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -21,26 +19,13 @@ fn sibling_library(exe: &Path) -> Option<PathBuf> {
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn validate_pairing(
-    actual_abi: u32,
-    expected_abi: u32,
-    actual_build: Option<&str>,
-    expected_build: &str,
-) -> Result<(), String> {
+fn validate_pairing(actual_abi: u32, expected_abi: u32) -> Result<(), String> {
     if actual_abi != expected_abi {
         return Err(format!(
             "nomder.dll uses an incompatible ABI (expected {expected_abi}, found {actual_abi}). Unpack a matching Nomder package."
         ));
     }
-    match actual_build {
-        Some(version) if version == expected_build => Ok(()),
-        Some(version) => Err(format!(
-            "nomder.dll ({version}) does not match this nomder.exe ({expected_build}). Unpack a matching Nomder package."
-        )),
-        None => Err(format!(
-            "nomder.dll reported an unreadable build version (expected {expected_build}). Unpack a matching Nomder package."
-        )),
-    }
+    Ok(())
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -69,9 +54,9 @@ fn main() {
 #[cfg(windows)]
 mod win {
     use super::{
-        ABI_VERSION, EXPECTED_BUILD, format_load_failure, sibling_library, validate_pairing,
+        ABI_VERSION, format_load_failure, sibling_library, validate_pairing,
     };
-    use std::ffi::{CStr, OsStr, c_void};
+    use std::ffi::{OsStr, c_void};
     use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
 
@@ -130,15 +115,6 @@ mod win {
         (!symbol.is_null()).then_some(symbol)
     }
 
-    fn read_c_string(ptr: *const u8) -> Option<String> {
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: the library export returns a NUL-terminated static string.
-        let text = unsafe { CStr::from_ptr(ptr.cast()) };
-        text.to_str().ok().map(str::to_owned)
-    }
-
     pub fn run() -> i32 {
         let Ok(exe) = std::env::current_exe() else {
             return fail("Windows did not report the Nomder executable path.");
@@ -159,25 +135,14 @@ mod win {
             unload_library(module);
             return fail("nomder.dll is not a compatible Nomder library.");
         };
-        let Some(build_ptr) = proc(module, b"nomder_build_version\0") else {
-            unload_library(module);
-            return fail("nomder.dll is not a compatible Nomder library.");
-        };
         let Some(run_ptr) = proc(module, b"nomder_run\0") else {
             unload_library(module);
             return fail("nomder.dll is not a compatible Nomder library.");
         };
-        // SAFETY: the export signatures match the companion library built with this host.
+        // SAFETY: the export signatures match the companion library ABI.
         let abi: extern "C" fn() -> u32 = unsafe { std::mem::transmute(abi_ptr) };
-        let build: extern "C" fn() -> *const u8 = unsafe { std::mem::transmute(build_ptr) };
         let run: extern "C" fn() -> i32 = unsafe { std::mem::transmute(run_ptr) };
-        let actual_build = read_c_string(build());
-        if let Err(message) = validate_pairing(
-            abi(),
-            ABI_VERSION,
-            actual_build.as_deref(),
-            EXPECTED_BUILD,
-        ) {
+        if let Err(message) = validate_pairing(abi(), ABI_VERSION) {
             unload_library(module);
             return fail(&message);
         }
@@ -259,24 +224,36 @@ mod tests {
     }
 
     #[test]
-    fn pairing_accepts_matching_abi_and_build() {
-        assert_eq!(
-            validate_pairing(1, 1, Some("0.2.24+dev.abc1234"), "0.2.24+dev.abc1234"),
-            Ok(())
-        );
+    fn pairing_accepts_matching_abi() {
+        assert_eq!(validate_pairing(1, 1), Ok(()));
     }
 
     #[test]
-    fn pairing_rejects_abi_and_build_mismatches() {
-        let abi_err = validate_pairing(2, 1, Some("0.2.24"), "0.2.24").unwrap_err();
+    fn pairing_rejects_abi_mismatch() {
+        let abi_err = validate_pairing(2, 1).unwrap_err();
         assert!(abi_err.contains("expected 1, found 2"), "{abi_err}");
+    }
 
-        let ver_err =
-            validate_pairing(1, 1, Some("0.2.23"), "0.2.24").unwrap_err();
-        assert!(ver_err.contains("0.2.23") && ver_err.contains("0.2.24"), "{ver_err}");
-
-        let missing_err = validate_pairing(1, 1, None, "0.2.24").unwrap_err();
-        assert!(missing_err.contains("0.2.24"), "{missing_err}");
+    #[test]
+    fn host_sources_exclude_per_build_identity() {
+        let main = include_str!("main.rs");
+        let build = include_str!("../build.rs");
+        assert!(
+            !main.contains("env!(\"NOMDER_BUILD_VERSION\")"),
+            "thin host must not compile in the application build version"
+        );
+        assert!(
+            !build.contains("emit_build_version"),
+            "thin host build must not read git or application build metadata"
+        );
+        assert!(
+            build.contains("THIN_VERSION"),
+            "thin host version resource must use the fixed host version"
+        );
+        assert!(
+            build.contains("/Brepro") && build.contains("/DEBUG:NONE"),
+            "MSVC thin host link must stay reproducible"
+        );
     }
 
     #[test]
@@ -285,8 +262,4 @@ mod tests {
         assert!(!format_load_failure(0).contains("Win32 error"));
     }
 
-    #[test]
-    fn build_version_env_is_populated() {
-        assert!(!EXPECTED_BUILD.is_empty());
-    }
 }

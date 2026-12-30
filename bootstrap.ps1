@@ -320,4 +320,31 @@ if ($ResizeDiagnostics) { $cargoArgs += @('--features', 'rune/frame-profile') }
 & cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw 'Cargo build failed' }
 
+$cargoHome = Join-Path $env:USERPROFILE '.cargo'
+$remap = @(
+    "--remap-path-prefix=$PSScriptRoot=nomder",
+    "--remap-path-prefix=$cargoHome=cargo"
+) -join ([char]0x1f)
+$previousEncoded = $env:CARGO_ENCODED_RUSTFLAGS
+if ($previousEncoded) {
+    $env:CARGO_ENCODED_RUSTFLAGS = "$previousEncoded$([char]0x1f)$remap"
+} else {
+    $env:CARGO_ENCODED_RUSTFLAGS = $remap
+}
+try {
+    & cargo build --locked --release -p nomder-win-host
+    if ($LASTEXITCODE -ne 0) { throw 'Windows thin host build failed' }
+} finally {
+    if ($null -eq $previousEncoded -or $previousEncoded -eq '') {
+        Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+    } else {
+        $env:CARGO_ENCODED_RUSTFLAGS = $previousEncoded
+    }
+}
+
+$packaged = Join-Path 'target/release' 'packaged'
+New-Item -ItemType Directory -Force -Path $packaged | Out-Null
+Copy-Item -LiteralPath 'target/release/nomder-host.exe' -Destination (Join-Path $packaged 'nomder.exe') -Force
+Copy-Item -LiteralPath 'target/release/nomder.dll' -Destination (Join-Path $packaged 'nomder.dll') -Force
 Copy-Item -LiteralPath 'assets/nomder.ico' -Destination 'target/release/nomder.ico' -Force
+Copy-Item -LiteralPath 'assets/nomder.ico' -Destination (Join-Path $packaged 'nomder.ico') -Force
