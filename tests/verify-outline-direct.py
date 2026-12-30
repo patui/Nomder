@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
 """Exercise Nomder's real outline and file-picker command routing through Rune tooling."""
+from contextlib import nullcontext
+import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    app = Path(sys.argv[1] if len(sys.argv) > 1 else root / "target/debug/nomder").resolve()
-    with tempfile.TemporaryDirectory(prefix="nomder-outline-") as work:
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary",nargs="?",type=Path,default=root/"target/debug/nomder")
+    parser.add_argument("--out",type=Path,help="Retain synthetic files, operation scripts, trees and logs")
+    args=parser.parse_args()
+    app=args.binary.resolve()
+    if args.out:args.out.mkdir(parents=True,exist_ok=False)
+    scope=nullcontext(args.out.resolve()) if args.out else tempfile.TemporaryDirectory(prefix="nomder-outline-")
+    with scope as work:
         tmp = Path(work)
         heads = tmp / "many-headings.md"
         opened = tmp / "chosen-via-open.md"
@@ -31,6 +38,8 @@ def main():
                                    "--script", str(script), "--snap", str(tmp / f"{label}.png"),
                                    "--tree", str(tree)], env=env, cwd=root, capture_output=True,
                                   text=True, timeout=90)
+            (tmp / f"{label}-stderr.log").write_text(proc.stderr)
+            (tmp / f"{label}-stdout.log").write_text(proc.stdout)
             assert proc.returncode == 0 and tree.is_file(), proc.stderr
             return json.loads(tree.read_text())["elements"]
 
@@ -56,7 +65,7 @@ def main():
             shortcut(.74, True),
             {"t": .95, "type": "key", "name": "End"},
             {"t": 1.32, "type": "key", "name": "Enter"},
-        ], [heads], "580x400")
+        ], [heads], "957x522")  # desktop inline Outline; narrow mode has an exclusive drawer
         node(outline, "outline-direct")
         assert node(outline, "toc-1-304")["focused"]
         node(outline, "input")
@@ -70,7 +79,7 @@ def main():
                     and e["path"].startswith(anchor["path"] + "/"))
         assert top - 1 <= tail["rect"][1] < top + height, (tail["rect"], top, height)
         assert not any(e.get("key") == "select-2" for e in outline)
-        print("PASS: Shift shortcut kept the active tab, entered split at minimum width, and End/Enter reached the visible Markdown tail")
+        print("PASS: Shift shortcut kept the active tab, entered desktop Split, and End/Enter reached the visible Markdown tail")
 
         gone = run("toggle", [
             {"t": .20, "type": "tap", "key": "outline-direct"},

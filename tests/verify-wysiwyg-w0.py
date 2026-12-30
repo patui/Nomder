@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Real Rune input and framebuffer checks for the isolated W0 experiment (not a product release)."""
+"""Historical W0 prototype only: requires its experiment build and W0-specific nodes.
+Do not register as a current production regression gate; use verify-live-edit.py instead."""
 import argparse
 import hashlib
 import json

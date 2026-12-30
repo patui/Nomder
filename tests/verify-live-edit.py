@@ -563,7 +563,10 @@ def clipboard_history_case(binary, output):
         def paste_b(text):
             ui.tap(tb); mode(ui,"editor",dest)
             ui.tap("input"); key(ui,"End",cmd=True); key(ui,"v",cmd=True)
-            display(ui,dest+text); save(ui,b,dest+text)
+            # Only line endings in the exchanged clipboard may normalize.
+            pasted=until(lambda:s if (s:=field(ui).get("text")) in (dest+text,dest+lf(text)) else None,
+                         "clipboard sink did not receive the expected visible selection")
+            save(ui,b,pasted)
             key(ui,"z",cmd=True); display(ui,dest); save(ui,b,dest)
             ui.tap(ta)
         ui.tap(ta); mode(ui,"live",shown)
@@ -573,12 +576,16 @@ def clipboard_history_case(binary, output):
         paste_b("on")
         display(ui,shown.replace("one","e")); ui.tap("input")
         key(ui,"z",cmd=True); display(ui,shown); save(ui,a,raw)
-        # Previous clipboard contains "on". A refused cut must not replace it.
-        ui.tap("input"); key(ui,"a",cmd=True); key(ui,"x",cmd=True)
-        display(ui,shown); idle(ui)
-        assert not node(ui,"live-pending"), "a blocked Cut should not create a recovery draft"
-        assert field(ui)["selection"] in ([0,len(shown)],[0,len(lf(shown))]), "refused Cut lost the highlight"
-        exact(a,raw); paste_b("on"); display(ui,shown)
+        # A certified Ctrl+A/Cut clears the document. It copies rendered
+        # prose (no Markdown delimiters); Undo restores the exact source.
+        ui.tap("input"); key(ui,"a",cmd=True)
+        selection=field(ui)["selection"];assert selection==[0,len(field(ui)["text"].encode())]
+        key(ui,"x",cmd=True);display(ui,"");selected(ui,[0,0]);save(ui,a,"")
+        assert not node(ui,"live-pending")
+        paste_b(shown);mode(ui,"live","");ui.tap("input");selected(ui,[0,0])
+        key(ui,"z",cmd=True);display(ui,shown);selected(ui,selection);save(ui,a,raw)
+        key(ui,"z",cmd=True,shift=True);display(ui,"");selected(ui,[0,0]);save(ui,a,"")
+        key(ui,"z",cmd=True);display(ui,shown);selected(ui,selection);save(ui,a,raw)
         # A version differs from current and must be genuine Markdown, not the projection.
         home_select(2); key(ui,"x",cmd=True); save(ui,a,raw.replace("one","e"))
         event(ui,type="tap",button="secondary",key=ta)
@@ -590,7 +597,11 @@ def clipboard_history_case(binary, output):
               "historical source does not contain original markdown marks")
         image=screenshot(ui,run/"history-in-dark.png")
         exact(a,raw.replace("one","e")); exact(b,dest)
-    return dict(copy="one",cut="on",refused_cut_preserved_clipboard=True,
+    # A new application instance independently reads the canonical saved files.
+    with Inspector(binary,run/"reopen",[a],watching=False,autosave=False,size=SCREEN,duration=90) as again:
+        again.rpc("hello",timeout=45);mode(again,"editor",raw.replace("one","e"))
+        mode(again,"live",shown.replace("one","e"));exact(a,raw.replace("one","e"));exact(b,dest)
+    return dict(saved_reopened=True,copy="one",cut="on",whole_cut_exact_visible_clipboard=True,whole_cut_undo_redo=True,
                 history_source_original=True,dark_history_pixel_hash=image)
 
 

@@ -225,7 +225,7 @@ def clipboard(binary,run):
         key(ui,"x",cmd=True);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,cross);c("no_write",p,raw,fresh)
         c("consume_seed",ui,seed);c("exact",seed,"KEEP")
         c("tap_tab",ui,"Actual.md");c("mode",ui,"live",shown);focus(ui,start,value)
-        sel=select(ui,start,value,3,1);evt(ui,type="paste",text="unsafe|pipe")
+        sel=select(ui,start,value,3,1);evt(ui,type="paste",text="unsafe|pipe"+EOL+"line")
         actual(ui,"live-pending-cell");c("no_write",p,raw,fresh);screen(ui,run,"actual-paste-refusal")
         ui.tap("live-cell-discard");t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,sel);clean(ui);c("no_write",p,raw,fresh)
         return dict(visible_clipboard=copied,exact_partial_style_cut=True,whole_rich_cell_cut_and_undo_redo=True,whole_visible_only_clipboard=complete_copy,protected_cut_clipboard_preserved=True,unsafe_paste_recovery_discard=True)
@@ -277,17 +277,23 @@ def wrap(binary,run):
         g=t("grid",ui,start,3,3);assert g["cells"][1][0][3]>2*g["cells"][2][0][3],g
         # Real native wrap proof and caret on a second visual line via keyboard.
         focus(ui,start,value);first=select(ui,start,value,0,0);a=t("cell",ui,start,1,0,value)["caret"]
-        sel=select(ui,start,value,35,35);b=t("cell",ui,start,1,0,value)["caret"]
+        for pos in range(1,len(value)+1):
+            key(ui,"Right")
+            boundary=len(value[:pos].encode());sel=[boundary,boundary]
+            t("selected",ui,start,1,0,sel)
+            b=t("cell",ui,start,1,0,value)["caret"]
+            if b[1]+.02>=a[1]+a[3] and b[1]>a[1]:break
+        else:raise AssertionError("navigation never reached the next visual row")
         # Adjacent real visual row carets are allowed to share exactly one
         # boundary; require distinct downward placement and no meaningful
         # interval overlap (0.02pt covers inspector rounding only).
         assert b[1]>a[1] and b[1]+.02>=a[1]+a[3],(a,b)
         screen(ui,run,"actual-second-visual-line-caret")
-        evt(ui,type="type",text="Q");new=value[:35]+"Q"+value[35:];t("cell",ui,start,1,0,new)
+        evt(ui,type="type",text="Q");new=value[:pos]+"Q"+value[pos:];t("cell",ui,start,1,0,new)
         want=expect(raw,authored,"**"+new+"**");save(ui,p,want);screen(ui,run,"actual-long-three-column-wrap")
         key(ui,"z",cmd=True);t("cell",ui,start,1,0,value);t("selected",ui,start,1,0,sel);save(ui,p,raw)
         key(ui,"z",cmd=True,shift=True);t("cell",ui,start,1,0,new);save(ui,p,want)
-        return dict(grid=g,actual_carets=[a,b],actual_product_background_luma=theme_luma,exact_wrap_edit_and_undo_redo=True)
+        return dict(grid=g,observed_wrap_scalar_offset=pos,actual_carets=[a,b],actual_product_background_luma=theme_luma,exact_wrap_edit_and_undo_redo=True)
 
 def actual_anchor(binary,run,phase):
     raw,shown,start=fixture("中文","中文");first="改🙂x";partial="改中文"
@@ -382,8 +388,8 @@ def main():
       **{"R04-"+name:lambda b,r,name=name:formatting(b,r,name,"shortcut" if name in ("bold","italic")else"toolbar") for name in ("bold","italic","strike","code")},
       "R05-caret-word":lambda b,r:caret_format(b,r,False),"R05-empty":lambda b,r:caret_format(b,r,True),
       "R06-clipboard":clipboard,"R07-ime":ime,"R07-external-cancel":lambda b,r:ime(b,r,"cancel"),"R07-external-commit":lambda b,r:ime(b,r,"commit"),
-      **{"R08-"+name:lambda b,r,x=x:fallback(b,r,x)for name,x in {"entity":"A &amp; B","pipe":"a\\|b","padded-code":"` x `","image":"![Alt](sample.png)","html":"<i>x</i>","autolink":"<https://example.invalid>"}.items()},
-      "R09-rich-row-move":move,"R10-three-column-wrap":wrap,"R11-code-three-column-flow":code_three_column_flow,
+      **{"R08-"+name:lambda b,r,x=x:fallback(b,r,x)for name,x in {"entity":"A &amp; B","padded-code":"` x `","image":"![Alt](sample.png)","html":"<i>x</i>","autolink":"<https://example.invalid>"}.items()},
+      "R08-pipe":lambda b,r:t("native_pipe",b,r,surrounded=True),"R09-rich-row-move":move,"R10-three-column-wrap":wrap,"R11-code-three-column-flow":code_three_column_flow,
       "R12-raw-marker-selection":raw_selection,"R13-nested-forward":lambda b,r:nested_selection(b,r,False),"R13-nested-reverse":lambda b,r:nested_selection(b,r,True),
       "R14-existing-style-caret":caret_existing_style,**{f"R15-anchor-{phase}":lambda b,r,phase=phase:actual_anchor(b,r,phase)for phase in ("paste","ime","focus")}}
     all_names=set(cases)
