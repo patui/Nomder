@@ -17,7 +17,7 @@ use std::{
 
 fn setup(s: &mut State, wake: rune::Waker) {
     crate::keymap::validate();
-    crate::cjk_font::preload_async(wake.clone());
+    crate::cjk_font::preload();
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
     s.folders.set_waker(wake.clone());

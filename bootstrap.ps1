@@ -203,7 +203,7 @@ foreach ($path in $tableOverlay.Keys) {
 # Late follow-up patches over files the released lock never touched: the Windows titlebar
 # double-click guard and the staged hand-over reveal (#86). An existing checkout already
 # carrying the table overlay still receives them.
-$latePieces = @('rune-win32-titlebar-dblclick-guard.patch', 'rune-handover-staged-reveal.patch', 'rune-el-child-buffer-reuse.patch')
+$latePieces = @('rune-win32-titlebar-dblclick-guard.patch', 'rune-handover-staged-reveal.patch', 'rune-el-child-buffer-reuse.patch', 'rune-win32-startup-font-fallback.patch')
 $latePatches = @()
 $pendingPieces = @($pending | Sort-Object -Unique)
 if ($tableReady -and $pendingPieces.Count -gt 0 -and -not ($pendingPieces | Where-Object { $latePieces -cnotcontains $_ })) {
