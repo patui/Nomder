@@ -1,7 +1,7 @@
 //! Native deletion intents use the exact canonical source planner. The
 //! disposable TextEdit computes only Rune's platform-native removal span.
 use super::{Document, InputTarget, State, Surface, newline_diag::{self, Outcome, Snapshot}};
-use nomder_core::live_edit::{Refusal, StructuralChange, StructuralEdit};
+use nomder_core::live_edit::{DeleteBlocker, Refusal, StructuralChange, StructuralEdit};
 use rune::{Key, KeyEvent, KeyPlatform, TextEdit, Tx};
 use std::{ops::Range, time::Instant};
 
@@ -104,13 +104,23 @@ impl Surface {
         self.finish_field();
     }
 }
-fn notice(outcome:Outcome)->&'static str{
-    match outcome{
-        Outcome::Pending=>"Review the unapplied edit before deleting. Your Markdown is unchanged.",
-        Outcome::ImeGuard=>"Finish or cancel the current input composition first. Your Markdown is unchanged.",
-        Outcome::Conflict=>"Resolve the external file change before deleting. Your Markdown is unchanged.",
-        Outcome::Stale|Outcome::CommitRefused=>"The document or selection changed. Try again; your Markdown is unchanged.",
-        _=>"Cannot safely delete this Markdown range. Use Source for this structure. Your Markdown is unchanged.",
+/// Every refusal names its reason (#110): no deletion refusal falls back to a
+/// generic "cannot delete" message.
+fn notice(outcome:Outcome,blocker:Option<DeleteBlocker>)->&'static str{
+    match (outcome,blocker){
+        (Outcome::Pending,_)=>"Review the unapplied edit before deleting. Your Markdown is unchanged.",
+        (Outcome::ImeGuard|Outcome::ImeDeferred|Outcome::ImeCancelled,_)=>"Finish or cancel the current input composition first. Your Markdown is unchanged.",
+        (Outcome::Conflict,_)=>"Resolve the external file change before deleting. Your Markdown is unchanged.",
+        (Outcome::Modal,_)=>"Close the active dialog or menu before deleting. Your Markdown is unchanged.",
+        (Outcome::Stale|Outcome::CommitRefused,_)=>"The document or selection changed. Try again; your Markdown is unchanged.",
+        (Outcome::Limit,_)=>"This deletion exceeds the Live Edit size limit. Use Source; your Markdown is unchanged.",
+        (_,Some(DeleteBlocker::PartialObject))=>"This selection cuts into a table, image, math or diagram. Select the whole block to delete it; your Markdown is unchanged.",
+        (_,Some(DeleteBlocker::PartialCode))=>"This selection cuts across a code block fence. Select inside the code or the whole block; your Markdown is unchanged.",
+        (_,Some(DeleteBlocker::PartialRaw))=>"This selection cuts into a block shown as Markdown source. Select within it or the whole block; your Markdown is unchanged.",
+        (_,Some(DeleteBlocker::Formatting))=>"Deleting exactly this range would change the formatting of the remaining text. Adjust the selection or use Source; your Markdown is unchanged.",
+        (_,Some(DeleteBlocker::Structure))=>"Deleting exactly this range would change list, quote or heading structure you did not select. Adjust the selection or use Source; your Markdown is unchanged.",
+        (Outcome::Boundary,None)=>"The caret or selection edge is not at an editable Markdown position. Move it and try again; your Markdown is unchanged.",
+        (_,None)=>"This key would delete hidden Markdown structure next to the caret. Select the text to delete or use Source; your Markdown is unchanged.",
     }
 }
 impl State{
@@ -156,7 +166,14 @@ impl State{
                 self.status.clear();tx.instant();self.note_source_change(target.doc,tx);tx.focus("input",false);
             }
             Outcome::Noop=>{self.status.clear();},
-            failure=>self.status=notice(failure).into(),
+            failure=>{
+                // A refused non-empty range is explained by its specific blocker.
+                let blocker=range.filter(|(s,e)|s<e).and_then(|(s,e)|{
+                    let d=self.active_doc().filter(|d|d.id==target.doc)?;
+                    Some(d.live.as_ref()?.view.delete_blocker(&d.editor().text,s,e))
+                });
+                self.status=notice(failure,blocker).into();
+            }
         }
     }
 }

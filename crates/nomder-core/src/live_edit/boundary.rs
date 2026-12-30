@@ -15,6 +15,8 @@ mod unwrap;
 mod newline;
 mod delete;
 mod cross_block_delete;
+mod canonical_delete;
+pub use canonical_delete::DeleteBlocker;
 mod code_block_delete;
 pub(super) mod object_delete;
 mod quote_join;

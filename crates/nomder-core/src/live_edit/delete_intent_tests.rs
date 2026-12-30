@@ -80,13 +80,8 @@ fn refusing_unproved_semantic_deletes_does_not_authorize_source_mutation(){
         let ch=p.delete_intent(raw,(0,end),0..end,StructuralEdit::Delete,false).unwrap().unwrap();
         assert_eq!(ch.candidate,"");
     }
-    for (raw,needle) in [
-        ("Alpha **word** tail","ha wo"),
-        ("[one](./a.md) and [two](./b.md)","ne and tw"),
-    ]{
-        let p=Projection::parse(raw).unwrap();let a=p.visible.find(needle).unwrap();let b=a+needle.len();
-        assert!(p.delete_intent(raw,(a,b),a..b,StructuralEdit::Delete,false).is_err(),"{raw:?}");
-    }
+    // #110 (2026-12-30): partial rich-run edges are canonical deletions now
+    // (cross_block_delete_tests::partial_rich_run_edges_keep_unselected_delimiters).
     let raw="**中😀**";let p=Projection::parse(raw).unwrap();
     for (prior,span) in [((0,3),0..7),((1,1),0..1),((7,7),0..8),((0,0),1..3)]{
         assert!(p.delete_intent(raw,prior,span,StructuralEdit::Delete,false).is_err());

@@ -208,6 +208,13 @@ impl Projection {
         if !matches!(root.kind, RootKind::List | RootKind::Other(RawKind::Quote)) {
             return Ok(None);
         }
+        // #110: only a selection that starts inside the container may unwrap
+        // it; one starting on the blank row after it never selected any of it.
+        let content_end = root.source.start
+            + raw.get(root.source.clone()).ok_or(Refusal::Boundary)?.trim_end_matches(['\r', '\n']).len();
+        if src_lo > content_end {
+            return Ok(None);
+        }
         let prefixes: Vec<Range<usize>> = self
             .lines
             .iter()
