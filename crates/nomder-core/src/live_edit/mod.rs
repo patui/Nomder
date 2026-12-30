@@ -225,7 +225,7 @@ mod math;
 pub use math::{MathObject,MathKind,MathDiagnostic,MathProjectionReason,MAX_MATH_BODY,MAX_MATH_OBJECTS,MAX_MATH_DIAGNOSTICS,draft_body};
 pub use image::{InlineImage,ImageObject,ImageDiagnostic,ImageProjectionReason,MAX_IMAGE_OBJECTS,MAX_IMAGE_DIAGNOSTICS};
 mod inline_map;
-pub use boundary::{cell_literal::CellLiteral, CellChange, TableActionChange, LineBreak, LineBreakKind, LineEnding};
+pub use boundary::{DeleteBlocker, cell_literal::CellLiteral, CellChange, TableActionChange, LineBreak, LineBreakKind, LineEnding};
 pub use table::{
     CellAddress, CellLens, MAX_TABLE_NATIVE_CELLS, MAX_TABLE_NATIVE_COLUMNS, MAX_TABLE_OBJECTS,
     TableObject, TableResolver, TableDiagnostic, TableProjectionReason, MAX_TABLE_DIAGNOSTICS,
@@ -276,3 +276,4 @@ mod cross_block_delete_tests;
 #[cfg(test)] mod object_delete_tests;
 
 #[cfg(test)] mod raw_fallback_delete_tests;
+#[cfg(test)] mod selection_delete_matrix_tests;

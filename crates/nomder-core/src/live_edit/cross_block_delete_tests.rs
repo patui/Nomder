@@ -98,8 +98,14 @@ fn partial_cross_block_selections() {
 fn partial_embedded_objects_stay_refused() {
     refused("Para\n\n```\ncode\n```\n\nTail\n", "Para", "cod");
     refused("Para\n\n```\ncode\n```\n\nTail end\n", "ode", "end");
-    refused("Alpha **word** tail", "ha wo", "ha wo");
-    refused("[one](./a.md) and [two](./b.md)", "ne and tw", "ne and tw");
+}
+
+/// #110 (2026-12-30): a selection crossing a rich run's edge keeps the
+/// delimiters of the partially selected runs (previously refused).
+#[test]
+fn partial_rich_run_edges_keep_unselected_delimiters() {
+    check("Alpha **word** tail", "ha wo", "ha wo", "Alp**rd** tail");
+    check("[one](./a.md) and [two](./b.md)", "ne and tw", "ne and tw", "[o](./a.md)[o](./b.md)");
 }
 
 fn backspace(raw: &str, at: usize) -> String {

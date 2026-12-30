@@ -70,8 +70,9 @@ impl Projection {
         // #148: a selection fully covering any block object (code, table,
         // image, math, diagram, HTML, indented code, thematic break), alone or
         // with blank rows and adjacent prose, deletes it in one transaction.
+        // A refusal here only means "no covered object"; prose planners follow.
         if lo != hi
-            && let Some(ch) = self.delete_covered_objects(raw, original, source_before, range.clone(), false)?
+            && let Ok(Some(ch)) = self.delete_covered_objects(raw, original, source_before, range.clone(), false)
         {
             return Ok(Some(ch));
         }
@@ -116,36 +117,58 @@ impl Projection {
         if let Ok(change)=self.plan(raw,directed,&proposed,range.start) {
             let mut want=raw.to_owned();
             want.replace_range(change.source,&change.replacement);
-            let at=change.next.caret(range.start)?;
-            if change.next.source_selection(range.start,range.start)?!=(at,at)
-                || change.next.to_display(at)!=range.start{
-                return Err(Refusal::Structural)
+            // #110: a caret between a closing and an opening delimiter has no
+            // certified style affinity; the canonical planner below owns it.
+            if let Ok(at)=change.next.caret(range.start)
+                && change.next.source_selection(range.start,range.start).ok()==Some((at,at))
+                && change.next.to_display(at)==range.start{
+                return Ok(Some(StructuralChange {
+                    expected:raw.to_owned(),source_before,candidate:want,
+                    source_after:(at,at),next:change.next,
+                }))
             }
-            return Ok(Some(StructuralChange {
-                expected:raw.to_owned(),source_before,candidate:want,
-                source_after:(at,at),next:change.next,
-            }))
         }
         // #110 / #148: the remaining planners; if every one refuses, blank
         // separator rows selected up to a widget row (e.g. a thematic break)
         // select that widget rather than merging two blocks.
         let rest = || -> Result<Option<StructuralChange>, Refusal> {
+            // A shape planner's refusal is not final: #110 (2026-12-30) every
+            // prose selection still gets the canonical planner below.
+            let mut refused: Option<Refusal> = None;
             // #110: whole-document or complete multi-root selection of supported
             // Live Edit structure deletes through one certified source transaction.
-            if let Some(mut ch) = self.delete_complete_roots(raw, original, range.clone(), &proposed)? {
+            match self.delete_complete_roots(raw, original, range.clone(), &proposed) {
+                Ok(Some(mut ch)) => {
+                    ch.source_before = source_before;
+                    return Ok(Some(ch));
+                }
+                Ok(None) => {}
+                Err(e) => refused = Some(e),
+            }
+            // #110 (2026-12-30): the shape-independent canonical planner; it keeps
+            // every unselected marker, so it is preferred over shape planners.
+            if let Ok(Some(mut ch)) = self.delete_canonical_span(raw, original, range.clone(), &proposed) {
                 ch.source_before = source_before;
                 return Ok(Some(ch));
             }
             // Contiguous cross-block selections (complete or partial outer blocks)
             // delete their exact visible range through one certified splice.
-            if let Some(mut ch) = self.delete_cross_block(raw, original, range.clone(), &proposed)? {
-                ch.source_before = source_before;
-                return Ok(Some(ch));
+            match self.delete_cross_block(raw, original, range.clone(), &proposed) {
+                Ok(Some(mut ch)) => {
+                    ch.source_before = source_before;
+                    return Ok(Some(ch));
+                }
+                Ok(None) => {}
+                Err(e) => refused = refused.or(Some(e)),
             }
             // Rich removal is not a permissive fallback on arbitrary syntax:
             // single physical row, no raw/code/object crossing, and at least one
             // fully contained previously parser-certified paired inline mark.
-            self.delete_complete_inline(raw, original, range.clone(), &proposed).map(Some)
+            let e = match self.delete_complete_inline(raw, original, range.clone(), &proposed) {
+                Ok(ch) => return Ok(Some(ch)),
+                Err(e) => refused.unwrap_or(e),
+            };
+            Err(e)
         };
         match rest() {
             Ok(ch) => Ok(ch),
