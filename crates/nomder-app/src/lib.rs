@@ -42,8 +42,8 @@ pub extern "C" fn nomder_abi_version() -> u32 {
     NOMDER_ABI_VERSION
 }
 
-/// NUL-terminated build version for host/library pairing. The pointer remains
-/// valid for the life of the loaded library.
+/// NUL-terminated application build version for diagnostics. The thin host does
+/// not pair on this string. The pointer remains valid for the life of the library.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
