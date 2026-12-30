@@ -6,6 +6,8 @@ Nomder resolves one immutable semantic theme snapshot (`WindowTheme`) per window
 1. `nomder_core::theme::ThemeState` (committed preference + optional in-memory transient preview + monotonic generation counter); and
 2. Live OS accessibility signals exposed by Rune (`Cx::system_dark()`, `Cx::system_increased_contrast()`, `Cx::system_contrast()`).
 
+At window-view entry the controller observes the host before any UI adapter reads the theme. It keeps one resolved snapshot per window. An effective appearance or contrast change replaces the snapshot and emits one `theme_system_change`; repeated frames do neither. Explicit Light/Dark and Standard/High ignore their corresponding OS changes, but the latest OS inputs remain available when returning to System. Host observation does not persist preferences or write document/session data.
+
 UI surfaces (`rune_kit::Kit`, `rune::tok::Theme`, workspace `Palette`, History `Ink`, document scrollbars, Live Edit code blocks, and Nomder Preview style) consume semantic roles rather than theme IDs or ad-hoc color pairs.
 
 ### Ownership Boundaries
@@ -38,3 +40,19 @@ UI surfaces (`rune_kit::Kit`, `rune::tok::Theme`, workspace `Palette`, History `
 
 - Native Windows ARM64 / Windows x64 release visual screenshot matrix and real GPU/composited-pixel verification remain for native Windows hardware replay.
 - Restrained color transition animation will integrate with #190 once the shared motion primitive policy lands.
+
+## Reproduce and verify host synchronization
+
+Build Nomder with the Rune inspector and run:
+
+```sh
+python3 -B tests/verify-system-theme.py /path/to/nomder /new/output/directory
+```
+
+The replay uses synthetic BOM/CRLF Markdown and isolated profiles. In the same running
+window it flips the Rune host's dark/light and increased-contrast inputs under Preview
+and Split, then samples actual chrome and GitHub canvas pixels. It checks profile and
+document bytes, a clean recovery from a malformed theme preference, and deduplicated
+privacy-safe transition events. Classic Neutral standard and non-Neutral semantic
+palettes have separate RGB oracles. These injected window inputs verify the renderer,
+not physical Windows/macOS delivery of OS appearance notifications.

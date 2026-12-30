@@ -8,7 +8,7 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
-use std::path::PathBuf;
+use std::{cell::Cell, path::PathBuf};
 pub use store::{ThemePersistError, ThemeStore};
 
 /// Opaque 8-bit sRGB color.
@@ -190,6 +190,21 @@ impl ThemePreference {
     pub fn is_default(self) -> bool {
         self == Self::default()
     }
+
+    fn resolve(self, host: HostAppearance, previewing: bool, generation: u64) -> ResolvedTheme {
+        let dark = self.appearance.resolve_dark(host.dark);
+        let high_contrast = self.contrast.resolve_high_contrast(host.high_contrast);
+        ResolvedTheme {
+            id: self.theme,
+            appearance: self.appearance,
+            contrast: self.contrast,
+            dark,
+            high_contrast,
+            previewing,
+            generation,
+            tokens: generated::lookup(self.theme, dark, high_contrast),
+        }
+    }
 }
 
 /// Complete semantic color token set for one resolved theme variant.
@@ -293,15 +308,22 @@ pub struct ThemeEvent {
     pub generation: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HostAppearance {
+    dark: bool,
+    high_contrast: bool,
+}
+
 /// Per-window theme controller owning committed preference, transient preview,
 /// OS accessibility inputs, and monotonic generation counter.
 #[derive(Clone, Debug)]
 pub struct ThemeState {
     store: ThemeStore,
     transient_preview: Option<ThemePreference>,
-    system_dark: bool,
-    system_high_contrast: bool,
-    generation: u64,
+    // Rune lends the view immutable state. Only these window-local, non-persisted
+    // observations use interior mutability; preference changes still require &mut self.
+    host: Cell<HostAppearance>,
+    snapshot: Cell<ResolvedTheme>,
 }
 
 impl Default for ThemeState {
@@ -320,12 +342,13 @@ impl ThemeState {
     }
 
     pub fn from_store(store: ThemeStore) -> Self {
+        let host = HostAppearance::default();
+        let snapshot = store.current().resolve(host, false, 1);
         Self {
             store,
             transient_preview: None,
-            system_dark: false,
-            system_high_contrast: false,
-            generation: 1,
+            host: Cell::new(host),
+            snapshot: Cell::new(snapshot),
         }
     }
 
@@ -342,51 +365,44 @@ impl ThemeState {
     }
 
     pub fn generation(&self) -> u64 {
-        self.generation
+        self.resolved().generation
     }
 
     pub fn is_dark(&self) -> bool {
-        self.effective_preference().appearance.resolve_dark(self.system_dark)
+        self.resolved().dark
     }
 
     pub fn is_high_contrast(&self) -> bool {
-        self.effective_preference()
-            .contrast
-            .resolve_high_contrast(self.system_high_contrast)
+        self.resolved().high_contrast
     }
 
+    /// Return the same immutable snapshot to every consumer until an effective change.
     pub fn resolved(&self) -> ResolvedTheme {
-        self.resolved_for(self.system_dark, self.system_high_contrast)
+        self.snapshot.get()
     }
 
-    /// Resolve a pure immutable snapshot for the given live OS appearance/contrast inputs.
-    pub fn resolved_for(&self, system_dark: bool, system_high_contrast: bool) -> ResolvedTheme {
-        let pref = self.effective_preference();
-        let dark = pref.appearance.resolve_dark(system_dark);
-        let high_contrast = pref.contrast.resolve_high_contrast(system_high_contrast);
-        ResolvedTheme {
-            id: pref.theme,
-            appearance: pref.appearance,
-            contrast: pref.contrast,
-            dark,
-            high_contrast,
-            previewing: self.transient_preview.is_some(),
-            generation: self.generation,
-            tokens: generated::lookup(pref.theme, dark, high_contrast),
-        }
+    fn advance(&self) {
+        self.snapshot.set(self.effective_preference().resolve(
+            self.host.get(), self.is_previewing(), self.generation() + 1,
+        ));
     }
 
-    /// Observe OS dark-mode and high-contrast settings. Returns an event only when
-    /// the effective resolved appearance or contrast actually changed.
-    pub fn observe_system(&mut self, system_dark: bool, system_high_contrast: bool) -> Option<ThemeEvent> {
-        let before = self.resolved();
-        self.system_dark = system_dark;
-        self.system_high_contrast = system_high_contrast;
-        let after = self.resolved();
-        if before.dark == after.dark && before.high_contrast == after.high_contrast {
+    /// Observe the host at the window root **before** any UI adapter reads the
+    /// snapshot. Never persist OS inputs. Remember changes even when pinned so
+    /// returning to System immediately selects the correct variant.
+    pub fn observe_system(&self, dark: bool, high_contrast: bool) -> Option<ThemeEvent> {
+        let host = HostAppearance { dark, high_contrast };
+        if self.host.get() == host {
             return None;
         }
-        self.generation += 1;
+        self.host.set(host);
+        let old = self.resolved();
+        if old.appearance.resolve_dark(dark) == old.dark
+            && old.contrast.resolve_high_contrast(high_contrast) == old.high_contrast
+        {
+            return None;
+        }
+        self.advance();
         Some(self.event(ThemeEventKind::SystemChange))
     }
 
@@ -402,7 +418,7 @@ impl ThemeState {
             return None;
         }
         self.transient_preview = next;
-        self.generation += 1;
+        self.advance();
         Some(self.event(if next.is_some() {
             ThemeEventKind::Preview
         } else {
@@ -413,7 +429,7 @@ impl ThemeState {
     /// Cancel any active transient preview and restore the committed theme.
     pub fn cancel_preview(&mut self) -> Option<ThemeEvent> {
         self.transient_preview.take()?;
-        self.generation += 1;
+        self.advance();
         Some(self.event(ThemeEventKind::CancelPreview))
     }
 
@@ -426,7 +442,7 @@ impl ThemeState {
         if pref == self.committed() {
             if had_preview {
                 self.transient_preview = None;
-                self.generation += 1;
+                self.advance();
                 return Ok(Some(self.event(ThemeEventKind::Apply)));
             }
             return Ok(None);
@@ -435,14 +451,14 @@ impl ThemeState {
             Ok(()) => {
                 self.transient_preview = None;
                 if prev_effective != pref || had_preview {
-                    self.generation += 1;
+                    self.advance();
                 }
                 Ok(Some(self.event(ThemeEventKind::Apply)))
             }
             Err(err) => {
                 self.transient_preview = None;
                 if prev_effective != self.committed() {
-                    self.generation += 1;
+                    self.advance();
                 }
                 let ev = self.event(ThemeEventKind::PersistFailed);
                 Err((err, ev))
@@ -471,7 +487,7 @@ impl ThemeState {
         };
         self.transient_preview = None;
         self.store.set_in_memory(pref);
-        self.generation += 1;
+        self.advance();
     }
 
     fn event(&self, kind: ThemeEventKind) -> ThemeEvent {
