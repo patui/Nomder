@@ -23,6 +23,7 @@ LEGACY = "crates/nomder-core/src/legacy.rs"
 POLICY = "scripts/architecture_guardrails.json"
 RUNE_ROW = "crates/rune-fixture/src/lib.rs"
 TABLE_NEW = "crates/rune-markdown/src/blocks/table_source.rs"
+BORDER_ROW = "crates/rune-kit-core/src/markdown/table/rows.rs"
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "Nomder fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
        "GIT_COMMITTER_NAME": "Nomder fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
        "CARGO_NET_OFFLINE": "true", "GIT_OPTIONAL_LOCKS": "0"}
@@ -121,6 +122,9 @@ nomder-platform = { path = "../nomder-platform" }
     make_package(rune,"crates/rune-fixture","rune-fixture")
     pristine, middle, final = "pub fn before() {}\n","pub fn middle() {}\n","pub fn after() {}\n"
     write(rune,RUNE_ROW,pristine)
+    border_before = "pub const DRAW_BORDER: bool = false;\n"
+    border_after = "pub const DRAW_BORDER: bool = true;\n"
+    write(rune,BORDER_ROW,border_before)
     pin=commit(rune,"pin fake local dependency")
     write(rune,RUNE_ROW,final)
     new_text="pub fn table_source() {}\n"
@@ -134,6 +138,13 @@ nomder-platform = { path = "../nomder-platform" }
     write(root,"patches/rune.lock",f"{pin}\nfixture.patch\t{RUNE_ROW}\t{blob(pristine)}\t{blob(middle)}\n")
     write(root,"patches/rune-table-structure.lock",
           f"{RUNE_ROW}\t{blob(middle)}\t{blob(final)}\n{TABLE_NEW}\tabsent\t{blob(new_text)}\n")
+    # rows.rs comes from the pinned tree. Apply a miniature final overlay so the
+    # real build verifier sees the same patch / lock / worktree relationship.
+    border_patch = write(root, "patches/rune-preview-table-borders.patch",
+                         patch(BORDER_ROW, border_before, border_after))
+    write(root, "patches/rune-preview-table-borders.lock",
+          f"{BORDER_ROW}\t{blob(border_before)}\t{blob(border_after)}\n")
+    call(rune, "git", "apply", "--whitespace=error", str(border_patch))
     # Cargo real metadata needs no external network; produce the tiny local lock.
     call(root,"cargo","generate-lockfile","--offline")
     initial=commit(root,"fixture before guardrail policy")
@@ -252,6 +263,13 @@ class GuardTests(unittest.TestCase):
         self.assertIn("Nomder's Rune patches are missing or different",out)
         self.assertIn("last announced target: deps/rune/"+RUNE_ROW,out)
         self.assertNotIn("PASS [rune-verifier]",out)
+
+    def test_actual_build_verifier_rejects_corrupt_border_postimage(self):
+        append(self.root/"deps/rune", BORDER_ROW, "// corrupt border postimage\n")
+        out = self.expect(1, "FAIL [rune-verifier] existing build.rs verifier exited")
+        self.assertIn("last announced target: deps/rune/" + BORDER_ROW, out)
+        self.assertIn("Nomder's Rune patches are missing or different", out)
+        self.assertNotIn("PASS [rune-verifier]", out)
 
     def test_overlay_chain_mismatch(self):
         p=self.root/"patches/rune-table-structure.lock"
