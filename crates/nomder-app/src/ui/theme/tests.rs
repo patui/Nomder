@@ -148,14 +148,16 @@ fn persist_failure_reports_truthfully_and_preserves_last_saved_theme() {
 #[test]
 fn system_dark_and_forced_contrast_resolve_atomically_in_window_theme() {
     let state = ThemeState::default();
-    let dark_resolved = state.resolved_for(true, false);
+    state.observe_system(true, false);
+    let dark_resolved = state.resolved();
     assert!(dark_resolved.dark);
     assert!(!dark_resolved.high_contrast);
     let wt_dark = WindowTheme::from_resolved(dark_resolved, None);
     assert_eq!(wt_dark.palette.reading, Color::srgb_u8(30, 31, 34));
     assert_eq!(wt_dark.palette.top, Color::srgb_u8(42, 43, 45));
 
-    let light_resolved = state.resolved_for(false, false);
+    state.observe_system(false, false);
+    let light_resolved = state.resolved();
     let wt_light = WindowTheme::from_resolved(light_resolved, None);
     assert_eq!(wt_light.palette.reading, Color::srgb_u8(255, 255, 255));
     assert_eq!(wt_light.palette.top, Color::srgb_u8(247, 247, 247));
@@ -171,7 +173,8 @@ fn system_dark_and_forced_contrast_resolve_atomically_in_window_theme() {
         button_text: Color::WHITE,
         link: Color::srgb_u8(0, 255, 255),
     };
-    let hc_resolved = state.resolved_for(true, true);
+    state.observe_system(true, true);
+    let hc_resolved = state.resolved();
     let wt_forced = WindowTheme::from_resolved(hc_resolved, Some(forced));
     assert_eq!(wt_forced.kit.forced, Some(forced.highlight));
     assert_eq!(wt_forced.palette.reading, forced.window);
@@ -476,4 +479,53 @@ fn every_theme_variant_renders_consistent_preview_controls_and_diagrams() {
         .find(|e| e.key.as_deref() == Some("frontmatter-yaml-fallback"));
     assert!(fallback.is_some(), "YAML fallback card");
     assert_eq!(fallback.unwrap().fill, color(yaml_rt.state.theme.resolved().tokens.table_header_bg));
+}
+
+#[test]
+fn real_view_observes_host_before_resolving_github_preview_and_split() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("system.md");
+    let raw = b"\xef\xbb\xbf# Theme\r\n\r\nA **bold** line.\r\n";
+    std::fs::write(&path, raw).unwrap();
+    let mut rt = runtime(std::slice::from_ref(&path));
+    rt.state.theme = ThemeState::load(fixture.0.join("theme-v1"));
+    rt.update(|s, _| { s.preview_style.choose(Style::GitHub).unwrap(); });
+    let id = rt.state.active_doc().unwrap().id;
+    let preview_key = format!("scroll-{id}");
+    let forced = SystemContrast {
+        window: Color::srgb_u8(12, 22, 32), text: Color::WHITE,
+        highlight: Color::srgb_u8(255, 255, 0), highlight_text: Color::BLACK,
+        disabled: Color::srgb_u8(150, 150, 150), button: Color::BLACK,
+        button_text: Color::WHITE, link: Color::srgb_u8(0, 255, 255),
+    };
+    for mode in [Mode::Preview, Mode::Split] {
+        rt.update(|s, tx| { s.request_mode(mode, tx); });
+        for (dark, hc, colors) in [
+            (false, false, None), (true, false, None), (true, true, None),
+            (false, false, Some(forced)), (false, false, None),
+        ] {
+            rt.set_system_dark(dark);
+            rt.set_system_increased_contrast(hc);
+            rt.set_system_contrast(colors);
+            settle(&mut rt);
+            let theme = rt.state.theme.resolved();
+            assert_eq!((theme.dark, theme.high_contrast), (dark, hc || colors.is_some()));
+            let expected = if let Some(sc) = colors {
+                sc.window
+            } else if hc {
+                crate::ui::theme::color(theme.tokens.canvas)
+            } else if dark {
+                Color::srgb_u8(13, 17, 23)
+            } else {
+                Color::WHITE
+            };
+            let canvas = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&preview_key))
+                .expect("GitHub reading pane is still mounted");
+            assert_eq!(canvas.fill, expected);
+            let doc = rt.state.active_doc().unwrap();
+            assert_eq!((doc.id, doc.mode, doc.dirty()), (id, mode, false));
+        }
+    }
+    assert_eq!(std::fs::read(path).unwrap(), raw);
+    assert!(!fixture.0.join("theme-v1").exists(), "frame observation must not persist");
 }

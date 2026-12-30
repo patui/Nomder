@@ -267,3 +267,40 @@ fn system_appearance_and_contrast_observation_respects_preferences() {
     // System change while pinned to explicit Light/Standard is a no-op
     assert!(state.observe_system(false, false).is_none());
 }
+
+#[test]
+fn window_snapshot_tracks_ignored_host_changes_and_is_not_persisted_or_shared() {
+    let dir = temp_dir("window-host");
+    let path = dir.join("theme-v1");
+    let mut a = ThemeState::load(path.clone());
+    let b = ThemeState::load(path.clone());
+    let pinned = ThemePreference {
+        theme: ThemeId::Warm,
+        appearance: AppearancePreference::Light,
+        contrast: ContrastPreference::Standard,
+    };
+    a.apply(pinned).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let before = a.resolved();
+    assert!(a.observe_system(true, true).is_none());
+    assert_eq!(a.resolved(), before);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    // A transient System preview adopts the latest host, even if it changed
+    // while both axes were pinned. No frame polling or preference write needed.
+    let follow = ThemePreference { theme: ThemeId::Tide, ..ThemePreference::default() };
+    let preview = a.preview(follow).unwrap();
+    assert!(preview.dark && preview.high_contrast);
+    let changed = a.observe_system(false, true).unwrap();
+    assert!(!changed.dark && changed.high_contrast);
+    assert_eq!(changed.generation, preview.generation + 1);
+    assert!(a.observe_system(false, true).is_none());
+    let restored = a.cancel_preview().unwrap();
+    assert!(!restored.dark && !restored.high_contrast);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    // A different window's OS observation remains entirely independent.
+    assert!(!b.is_dark() && !b.is_high_contrast());
+    assert_eq!(b.generation(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}

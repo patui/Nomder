@@ -129,10 +129,13 @@ impl WindowTheme {
         let sys_dark = cx.system_dark();
         let forced = cx.system_contrast();
         let sys_hc = cx.system_increased_contrast() || forced.is_some();
-        let resolved = s.theme.resolved_for(sys_dark, sys_hc);
-        let apply_forced = forced.filter(|_| {
-            s.theme.effective_preference().contrast == ContrastPreference::System
-        });
+        // Install the host inputs before building any view. Chrome, Preview,
+        // Settings and deferred commands now all read this window's same snapshot.
+        if let Some(event) = s.theme.observe_system(sys_dark, sys_hc) {
+            log_theme_event(event);
+        }
+        let resolved = s.theme.resolved();
+        let apply_forced = forced.filter(|_| resolved.contrast == ContrastPreference::System);
         Self::from_resolved_with_motion(resolved, apply_forced, cx.system_reduced_motion())
     }
 
