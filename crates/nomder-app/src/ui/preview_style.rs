@@ -23,7 +23,6 @@ impl GitHub {
     pub(super) fn surface_color(self) -> Color { self.surface }
     #[cfg(test)]
     pub(super) fn inline_color(self) -> Color { self.inline }
-    #[cfg(test)]
     pub(super) fn link_color(self) -> Color { self.link }
 }
 

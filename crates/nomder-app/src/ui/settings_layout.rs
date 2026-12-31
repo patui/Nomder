@@ -125,6 +125,7 @@ pub(super) fn navigation(
             .press(k.c.pressed)
             .on_press(move |s: &mut State| {
                 s.font_picker.dismiss();
+                super::theme::material::cancel_draft(s);
                 s.settings.select(sec);
                 #[cfg(any(target_os = "windows", test))]
                 if sec == Section::FileAssociations {

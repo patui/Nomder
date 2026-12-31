@@ -5,6 +5,7 @@
 //! consume semantic roles rather than theme IDs or ad-hoc color pairs.
 
 pub(crate) mod settings;
+pub(crate) mod material;
 #[cfg(test)]
 mod tests;
 

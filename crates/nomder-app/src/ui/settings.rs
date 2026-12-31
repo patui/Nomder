@@ -54,6 +54,7 @@ pub(crate) fn open(s: &mut State, tx: &mut Tx) {
 }
 
 fn back(s: &mut State, tx: &mut Tx) {
+    super::theme::material::cancel_draft(s);
     if s.theme.is_previewing() {
         s.cancel_theme_preview();
         super::motion::begin_theme_transition(s, tx);
@@ -92,6 +93,7 @@ fn has_child(s: &State) -> bool {
 
 pub(crate) fn open_files(s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx) {
     if s.settings.is_open() {
+        super::theme::material::cancel_draft(s);
         s.cancel_theme_preview();
         s.font_picker.dismiss();
         s.settings.leave(None);
@@ -348,7 +350,8 @@ fn appearance(body: El, s: &State, k: &Kit, stacked: bool, overlays: &mut Vec<El
             k,
             |s, _| choose_style(s, Style::GitHub),
         ));
-    let body = super::theme::settings::display_controls(body, s, k, stacked)
+    let body = super::theme::settings::display_controls(body, s, k, stacked);
+    let body = super::theme::material::display_controls(body, s, k, stacked)
         .child(form::field(k, "Preview style", previews, stacked));
     let body = super::typography::options(body, s, k, stacked, overlays);
     view_modes(body, s, k, stacked)

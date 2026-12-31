@@ -503,7 +503,7 @@ fn build_pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El 
     let style = content_style(s, k, github);
     let split = d.mode == Mode::Split;
     let body_width = d.reading_position.body_widths[usize::from(split)];
-    let reading_bg = github.map_or(reading_bg, |colors| colors.background);
+    let reading_bg = github.map_or(reading_bg, |colors| colors.background.alpha(reading_bg.a));
     let (mut md, has_table) = if let Some((before, hit, after)) = disk_hit {
         let source = |s: &str| text(s.to_owned()).color(t.text)
             .font(super::typography::literal_style(prefs))
@@ -719,6 +719,7 @@ fn build_pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El 
         .scroll_anchor()
         .fill(reading_bg)
         .child(content);
+    let viewport = super::theme::material::surface(s, viewport);
     let layout = if disk_hit.is_some() {
         crate::workspace::PreviewLayout::DiskMatch
     } else if d.literal_page() {

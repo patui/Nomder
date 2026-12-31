@@ -143,7 +143,7 @@ pub(super) fn toggle_button(s: &State, p: &Palette, expanded: bool) -> El {
         .tab_always(true).press_on_return().keeps_text_selection().expanded(expanded)
         .help(format!("{label} · {} to focus", shortcut_label()))
         .w(23.).h(23.).items_center().justify_center().radius(5.)
-        .fill(p.sidebar).hover(theme.hover).press(theme.press).cursor(rune::Cursor::Pointer)
+        .fill(p.sidebar.alpha(1.)).hover(theme.hover).press(theme.press).cursor(rune::Cursor::Pointer)
         .child(icon(if expanded { &COLLAPSE_ICON } else { &OUTLINE_ICON }, 15.).color(p.chrome))
         .disabled(!available(s)).on_key(|s: &mut State, ev, tx| {
             if ev.key == rune::Key::Enter {

@@ -106,7 +106,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
         |colors| colors.markdown_content(&scaled, family),
     );
     let style = preview_style::consistent_tables(style, k, s, github);
-    let bg = github.map_or(background, |colors| colors.background);
+    let bg = github.map_or(background, |colors| colors.background.alpha(background.a));
     let list = col()
         .key("continuous-view")
         .label("Continuous Markdown preview")
@@ -176,7 +176,7 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
         .virtual_overscan(0.65, 0.30)
         .on_visible_rows(move |s: &mut State, rows| s.note_continuous_view(doc, epoch, rows));
 
-    Some(
+    Some(super::theme::material::surface(s,
         col()
             .key(scroll_key(doc, epoch))
             .role("region")
@@ -201,5 +201,5 @@ pub(super) fn pane(s: &State, k: &Kit, background: Color) -> Option<El> {
             .scroll_bar_styled(
                 super::scroll_sync::document_scrollbar_tokens(s.theme_tokens()),
             ),
-    )
+    ))
 }

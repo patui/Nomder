@@ -227,7 +227,8 @@ pub fn contrast_safe_opacity(background: Rgb, foregrounds: &[(Rgb, f64)], reques
         let a = f64::from(opacity) / 100.;
         let scaled = |channel: u8, white: bool| -> u8 {
             let endpoint = if white { 255. } else { 0. };
-            (f64::from(channel)*a + endpoint*(1.-a)).round() as u8
+            let v = f64::from(channel)*a + endpoint*(1.-a);
+            if white { v.ceil() as u8 } else { v.floor() as u8 }
         };
         let low_rgb = Rgb::new(scaled(background.r, false), scaled(background.g, false), scaled(background.b, false));
         let high_rgb = Rgb::new(scaled(background.r, true), scaled(background.g, true), scaled(background.b, true));

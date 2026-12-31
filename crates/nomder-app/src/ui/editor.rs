@@ -81,7 +81,7 @@ pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color) -> El {
         }));
     // The outer container owns scrolling, so it also owns the scrollbar. Match the
     // preview and continuous reading viewports: native, inside, always visible, 8 px.
-    scroll_sync::viewport(pane, id, 0)
+    scroll_sync::viewport(super::theme::material::surface(s, pane), id, 0)
         .scroll_bar_styled(
             super::scroll_sync::document_scrollbar_tokens(s.theme_tokens()),
         )

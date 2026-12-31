@@ -26,6 +26,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
         s.continuous_wake = Some(wake.clone());
     }
     s.startup_on_setup(wake.clone());
+    crate::ui::theme::material::setup(s, wake.clone());
     s.images = Some(std::rc::Rc::new(rune::ImageCache::new(wake)));
 }
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
@@ -34,6 +35,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     // Never delays autosave, recovery, file watching, #176 deferred startup, or input.
     let plan = s.begin_poll_cadence(now);
     let mut changed = s.poll_startup(tx);
+    changed |= crate::ui::theme::material::poll(s, tx);
     crate::startup::gpu_policy::sync_native_color_scheme(s, tx);
     changed |= crate::ui::narrow::flush_noted_width(s);
     changed |= crate::cjk_font::register(tx);
@@ -263,6 +265,7 @@ fn init() -> State {
         ..State::default()
     };
     s.startup_begin_launch(crate::startup::gpu_policy::GpuPolicy::current());
+    crate::ui::theme::material::init(&mut s);
     if let Some(path)=nomder_core::recent::state_dir() { s.history.configure(path); }
     s.show_workspace=s.folders.restore_workspace(nomder_core::folder_workspace::Store::load_user());
     s.folders.initialize_default_folder(crate::workspace::default_folder::documents_dir(), s.show_workspace);

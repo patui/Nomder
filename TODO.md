@@ -6,7 +6,8 @@
   - [ ] A1：独立 Rune 透明探针，确认实际 OS 激活、降级、遮盖率及无闪屏的原生转换；Windows ARM64/x64、macOS 实机与 Linux 软件/Wayland 分开标注。
     - [x] A1a：双原型编译及 headless Rune 交互/填充验证通过（6 项），Windows/macOS/Wayland 合成器实测仍待验证；云端 Xorg 监听受限，不能将 headless 结果计作真实窗口。
   - [ ] B：复用主题和 Settings 持久化框架，实现单一背景层级、独立正文与侧栏 opacity、系统高对比/减少透明回退，补齐有界诊断。
-    - [ ] B0：独立版本化材质偏好、有效状态和对比度保护已实现，验证 Settings 持久化命令与旧配置兼容；尚未连接至生产 UI。
+    - [x] B0：独立版本化材质偏好、有效状态和对比度保护已实现，持久化、失败回退与旧配置兼容的有界测试通过。
+    - [x] B1：仅实验开关接入 Settings、标题栏/侧栏/四模式正文背景（默认 Solid 不变）；7 项材料界面测试、10 项状态槽、363 项 Core、2 项 Platform、6 项 Win Host 单测通过，架构门禁 0 违反。全应用初轮 847 通过 / 2 失败 / 3 忽略；状态槽旧断言已修复，异步 Find 旧测试独立复现于主分支并单列 [#302](https://github.com/patui/Nomder/issues/302)，不是新材质回归。仍需原生实机验收，不标记 B/C 完成。
   - [ ] C：四模式真实交互、读写/撤销/CJK IME/焦点、保存重启、GPU/首帧/resize/滚动 A/B 验收；保留 exact commit / binary SHA / 日志 / 截图。仅验收通过后 PR。
 
 ## P0：文档搜索架构优化（2026-12-31，GPT 认领）

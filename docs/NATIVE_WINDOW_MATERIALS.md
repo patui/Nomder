@@ -1,6 +1,6 @@
-# Native window materials (#301) — Phase A source audit
+# Native window materials (#301) — source audit and gated app candidate
 
-Status: **source audit, isolated probes and independent preference domain; no product UI behavior changed yet**.
+Status: **source audit, isolated probes, independent preference domain, and opt-in experimental app candidate; default behavior remains Solid. Native-compositor acceptance is pending.**
 
 - Nomder master: `f5a91ad4b482a7e01d213cd22551cca88cbaea10`.
 - Rune pinned: `60cc4d6173295bc40ed772d48fe60587ee4b1669`, verified via `patches/rune.lock` and isolated `./bootstrap.sh --prepare-only`.
@@ -61,3 +61,103 @@ cargo run --locked --example native_glass_probe
 ```
 
 On supported Linux Wayland use the first probe; X11, software GPU, unsupported compositor must stay Solid. The probes must not read/write real documents, apply startup policy, or change user accessibility settings. Use a synthetic fixture/wallpaper/behind-window pattern and capture requested vs observed material, both tint panes, actual foreground glyph contrast, focus, toggle on/off, resize/maximize/restore, startup and first present. Test the opaque default as a negative control; preserve screenshots and logs. Do not confuse the native material demo (which may recreate a native host) with Nomder's own #86/#176 startup/IME/viewport acceptance.
+
+
+## Phase B — experimental application candidate
+
+The task branch exposes the Settings Appearance controls only when
+`NOMDER_NATIVE_MATERIAL_EXPERIMENT=1` is set. It is not a production
+release. With no environment override, the existing Solid path does not
+load the experimental material store or add Settings controls.
+
+- Per-window coordinator in the existing StateSlots mechanism observes
+  actual host backdrop, settled hardware GPU tier, startup readiness,
+  focus, high contrast, and reduced transparency. Requests are deduplicated
+  and deferred until the ordinary workspace is safe (no modal, composition,
+  file picker, settings/history, or rename). Inactive/unsafe fallback
+  paint is immediate; there is no per-frame timer. A macOS native node
+  request is reported as a request, not proven pixels.
+- Windows material choices: Solid, System, Mica, Mica Alt, Acrylic.
+  macOS: Solid, System, Glass (native AppKit Sidebar material family,
+  not a claim of Liquid Glass); Wayland: Solid, System when supported.
+  X11/other: Solid. Native host refusal retains opaque paint.
+- Sidebar and editor opacity are independent, persisted in the bounded
+  material-only preference store. Dragging changes a draft; completed
+  changes persist, cancelled/stale route callbacks do not commit.
+  Failed persistence retains the last committed preference. The editor
+  includes Source, Live Edit, both Split panes, and Preview including
+  GitHub-style colors. The workspace uses transparent intermediate
+  containers rather than stacking tinted parent and child fills.
+  Text, controls and other semantic foregrounds retain their own colors.
+  Settings/history and overlapping narrow drawers stay opaque.
+- Diagnostic coverage: existing typed app logger; one record per changed
+  policy observation or deduplicated host request, and existing settings
+  persist outcome/version. No paths, document text, IME/clipboard payload,
+  or new file logging location. Real native timings and pixel acceptance
+  are still outstanding.
+
+### Native host candidate acceptance (not yet performed)
+
+On the isolated task branch, follow the existing platform bootstrap
+instructions and set a dedicated CARGO_TARGET_DIR. Then run:
+
+PowerShell:
+```powershell
+$env:NOMDER_NATIVE_MATERIAL_EXPERIMENT = '1'
+cargo run --locked --bin nomder
+```
+
+macOS/Linux shell:
+```sh
+NOMDER_NATIVE_MATERIAL_EXPERIMENT=1 cargo run --locked --bin nomder
+```
+
+With a synthetic document and controlled contrasting desktop backdrop:
+record Solid baseline, then choose the appropriate material in Settings
+and set independent opacities, return to workspace and inspect effective
+percentages. Check all four modes, Files/Outline, narrow drawers, resize,
+maximize/restore, focus/unfocus, dark/light/System/HC, Reduce Transparency,
+IME and selection, save/reopen and exact source bytes. Repeat with solid
+and an unsupported or software compositor as negative controls. Test
+restart/settings persistence and using existing diagnostics; record
+startup/first-present, input/scroll P95 and PSS against exact stock master.
+No native test is satisfied by synthetic injected Rune host observations.
+Do not remove experimental opt-in or merge while these gates are pending.
+
+
+## Phase B1 validation checkpoint (2027-01-01)
+
+All changes are still gated; this is a reviewable test branch, not a release.
+The original application sweep on `68c80bd` (app test binary SHA256
+`ef74f6e6dc2321b5d90cd62c027aa45e7f1c4062ff54d852a785ebb80b8521be`)
+completed **847 passed, 2 failed, 3 ignored**. The new state-slot count
+test was corrected and independently retested (10/10). No production
+Rust changes occurred after that sweep; subsequent commits change only
+test fixtures / documentation. An existing asynchronous windowed Find
+fixture was independently reproduced on master and tracked as [#302](https://github.com/patui/Nomder/issues/302).
+The exact unchanged master fixture failed 5/5 alternating runs, as did
+candidate. A diagnostic test on unchanged master production source proved
+the pending F3 step delivered the target once the worker finished, and
+the new material-specific test now waits for the actual result, checks
+the painted target heading lies entirely in the preview viewport and
+verifies exact source bytes and active match with and without injected
+backdrop acceptance.
+
+| Scope | Result | Exact tested source |
+|---|---|---|
+| App suite, initial production candidate | 847 pass / 2 fail / 3 ignored | `68c80bd` |
+| App StateSlots | 10 pass | `0eb43ce`; test-only correction |
+| Core | 363 pass / 1 existing ignored | `0eb43ce` |
+| Platform + Windows-host unit tests on Linux | 2 + 6 pass | `0eb43ce` |
+| Workspace check and architecture guardrails | pass; 0 errors / 32 existing warnings | `0eb43ce` |
+| Material app headless tests with painted-heading check | 7 pass / 0 fail | `cadbd0d29329454e6aa733d05206e5c20f46162c`; app test binary SHA256 `3724e3da8ce9c9005a468126c4e565648f07b8ecf33fa94ad7a6a2239daf2f16` |
+
+Full workspace test command is **not** reported as green: #302 remains
+a baseline fixture failure. Source changes after `68c80bd` are strictly
+in `state_slots_tests.rs`, `ui/theme/material/tests.rs` and docs.
+All results are Linux x86_64 locked tests, including actual Rune headless
+runtime view-tree checks with simulated host capabilities; not OS-native
+composition, real-window timing or Windows-host platform acceptance.
+Use the native host candidate steps above on the reviewable branch before
+opening a release-quality PR. No change to default Solid or upstream pin;
+no Actions, no physical-compositor claim, no merge.
