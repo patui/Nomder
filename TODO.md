@@ -1,4 +1,12 @@
 # Nomder TODO
+## 原生半透明材质（2027-01-01，GPT 认领）
+
+- [ ] **[#301](https://github.com/patui/Nomder/issues/301)：可配置的标题栏、侧边栏及正文毛玻璃。** 默认 Solid，保留文字/光标/选区不透明；Settings 提供材质、侧边栏及正文两项独立不透明度，跟随系统可访问性。优先复用已锁定 Rune 的 WindowBackdrop / SystemMaterial，不改编辑核心。
+  - [x] A0：确认锁定 Rune `60cc4d6` 支持动态窗口透明、Mica/MicaAlt/Acrylic、Wayland Blur、macOS 原生元素材质；Windows 动态切换可能重建原生窗口且透明路径改变 ResizeSync 资格。现有根背景、内容容器及各模式背景叠加，不能简单统一 alpha。详见 [材质接入审计](docs/NATIVE_WINDOW_MATERIALS.md)。
+  - [ ] A1：独立 Rune 透明探针，确认实际 OS 激活、降级、遮盖率及无闪屏的原生转换；Windows ARM64/x64、macOS 实机与 Linux 软件/Wayland 分开标注。
+  - [ ] B：复用主题和 Settings 持久化框架，实现单一背景层级、独立正文与侧栏 opacity、系统高对比/减少透明回退，补齐有界诊断。
+  - [ ] C：四模式真实交互、读写/撤销/CJK IME/焦点、保存重启、GPU/首帧/resize/滚动 A/B 验收；保留 exact commit / binary SHA / 日志 / 截图。仅验收通过后 PR。
+
 ## P0：文档搜索架构优化（2026-12-31，GPT 认领）
 
 - [x] **[#298](https://github.com/patui/Nomder/issues/298)：版本绑定的异步搜索 + 增量高亮（核心架构及功能验收完成）。** 参考 OpenCode 的增量语义索引、Rune Latest 任务和行级 memo，以及 VS Code 大文档防抖。
