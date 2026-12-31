@@ -145,7 +145,8 @@ def replay(args, case, style, material, sha, query, rows):
     (state / "appearance-v1").write_text(f"nomder-appearance-v1\n13\n{args.zoom}\n\n\n")
     size = HISTORICAL_WINDOW
     samples = []
-    with Inspector(args.binary, folder, [material], watching=False, state=state, size=size) as ins:
+    # The amber pixel predicate above uses light-theme RGBs, not the ambient OS theme.
+    with Inspector(args.binary, folder, [material], watching=False, state=state, size=size, theme="light") as ins:
         hello = ins.rpc("hello", timeout=50)
         assert hello.get("transport") == "stdin", hello
         ins.rpc("wait", {"key": "heading-1-0", "timeout": TIMEOUT}, timeout=TIMEOUT + 5)

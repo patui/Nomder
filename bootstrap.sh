@@ -27,6 +27,41 @@ if [[ "$found" != "$rev" ]]; then
   status="$(rune status --porcelain=v1 --untracked-files=all)"
 fi
 
+
+# Find highlight geometry (#298), outermost overlay. Normalize only the exact
+# complete set while running all prior lock verifiers; never hide local changes.
+find_paths=()
+find_pre=()
+find_post=()
+find_extra=()
+find_present=0
+find_count=0
+while IFS=$'\t' read -r find_path find_before find_after || [[ -n "$find_path" ]]; do
+  find_after=${find_after%$'\r'}
+  case "$find_path" in
+    crates/rune-kit-core/src/markdown.rs|crates/rune-kit-core/src/markdown/builder.rs|crates/rune-kit-core/src/markdown/highlight.rs|crates/rune-kit-core/src/markdown/render/inline.rs) ;;
+    *) refuse 'invalid Find highlight overlay path' ;;
+  esac
+  [[ "$find_before" =~ ^[0-9a-f]{40}$ && "$find_after" =~ ^[0-9a-f]{40}$ && "$find_before" != "$find_after" ]] ||
+    refuse 'invalid Find highlight overlay hash'
+  for known_find in "${find_paths[@]}"; do
+    [[ "$known_find" != "$find_path" ]] || refuse 'duplicate Find highlight overlay path'
+  done
+  [[ -f "deps/rune/$find_path" && ! -L "deps/rune/$find_path" ]] || refuse "modified source $find_path"
+  find_blob="$(rune hash-object --path="$find_path" "$find_path")"
+  if [[ "$find_blob" == "$find_after" ]]; then find_present=$((find_present + 1)); fi
+  find_paths+=("$find_path")
+  find_pre+=("$find_before")
+  find_post+=("$find_after")
+  if [[ "$(rune rev-parse "HEAD:$find_path")" == "$find_before" ]]; then find_extra+=("$find_path"); fi
+  find_count=$((find_count + 1))
+done < patches/rune-find-highlight-index.lock
+[[ "$find_count" -eq 4 ]] || refuse 'incomplete Find highlight overlay lock'
+[[ "$find_present" -eq 0 || "$find_present" -eq "$find_count" ]] ||
+  refuse 'only part of the Find highlight overlay is applied'
+find_normalize=0
+if [[ "$find_present" -eq "$find_count" ]]; then find_normalize=1; fi
+
 # Preview table borders (#130): a final overlay. While verifying the prerequisite
 # layers, expose their exact preimages without rewriting an already prepared tree.
 border_paths=()
@@ -54,27 +89,45 @@ border_normalize=0
 if [[ "$border_present" -eq "$border_count" ]]; then border_normalize=1; fi
 
 rune() {
-  if [[ "$border_normalize" -eq 1 && "${1-}" == hash-object && "$#" -eq 3 ]]; then
-    local border_actual border_i
-    border_actual="$(git -C deps/rune "$@")" || return $?
-    for ((border_i=0; border_i<border_count; border_i++)); do
-      if [[ "$3" == "${border_paths[$border_i]}" && "$border_actual" == "${border_after[$border_i]}" ]]; then
-        printf '%s\n' "${border_before[$border_i]}"
-        return 0
-      fi
-    done
-    printf '%s\n' "$border_actual"
+  if [[ "${1-}" == hash-object && "$#" -eq 3 && ( "$border_normalize" -eq 1 || "$find_normalize" -eq 1 ) ]]; then
+    local actual i
+    actual="$(git -C deps/rune "$@")" || return $?
+    if [[ "$find_normalize" -eq 1 ]]; then
+      for ((i=0; i<find_count; i++)); do
+        if [[ "$3" == "${find_paths[$i]}" && "$actual" == "${find_post[$i]}" ]]; then
+          actual="${find_pre[$i]}"
+          break
+        fi
+      done
+    fi
+    if [[ "$border_normalize" -eq 1 ]]; then
+      for ((i=0; i<border_count; i++)); do
+        if [[ "$3" == "${border_paths[$i]}" && "$actual" == "${border_after[$i]}" ]]; then
+          actual="${border_before[$i]}"
+          break
+        fi
+      done
+    fi
+    printf '%s\n' "$actual"
     return 0
-  elif [[ "$border_normalize" -eq 1 && "${1-}" == status ]]; then
-    local border_status border_line
-    border_status="$(git -C deps/rune "$@")" || return $?
-    while IFS= read -r border_line; do
-      [[ "$border_line" == " M crates/rune-kit-core/src/markdown/table/rows.rs" ]] || printf '%s\n' "$border_line"
-    done <<< "$border_status"
+  elif [[ "${1-}" == status && ( "$border_normalize" -eq 1 || "$find_normalize" -eq 1 ) ]]; then
+    local raw line extra hidden
+    raw="$(git -C deps/rune "$@")" || return $?
+    while IFS= read -r line; do
+      hidden=0
+      if [[ "$border_normalize" -eq 1 && "$line" == " M crates/rune-kit-core/src/markdown/table/rows.rs" ]]; then hidden=1; fi
+      if [[ "$find_normalize" -eq 1 ]]; then
+        for extra in "${find_extra[@]}"; do
+          if [[ "$line" == " M $extra" ]]; then hidden=1; break; fi
+        done
+      fi
+      if [[ "$hidden" -eq 0 ]]; then printf '%s\n' "$line"; fi
+    done <<< "$raw"
     return 0
   fi
   git -C deps/rune "$@"
 }
+
 status="$(rune status --porcelain=v1 --untracked-files=all)"
 
 # Table structure is a final overlay over the released Rune lock. Its one
@@ -147,6 +200,7 @@ expected=""
 ready=""
 pending=""
 upgrade=""
+find_incremental_upgrade=""
 table_upgrade=""
 static_window_upgrade=""
 empty_cells_upgrade=""
@@ -168,10 +222,17 @@ entries=0
     fi
     if [[ "$piece" == rune-verified-preview-find.patch &&
           "$path" == crates/rune-kit-core/src/markdown/find.rs &&
-          "$blob" == 0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6 && "$patched" == d352219da2e7f366c1b32e4647ce4a44bfc59f93 ]]; then
+          "$blob" == 0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6 && "$patched" == 05a3936ac92a962b4df1225c378c180b152952ac ]]; then
       expected="${expected} M $path"$'\n'
       ready="${ready}$piece"$'\n'
       upgrade="$PWD/patches/rune-verified-preview-find-dialect-upgrade.patch"
+      find_incremental_upgrade="$PWD/patches/rune-verified-preview-find-incremental-upgrade.patch"
+    elif [[ "$piece" == rune-verified-preview-find.patch &&
+            "$path" == crates/rune-kit-core/src/markdown/find.rs &&
+            "$blob" == d352219da2e7f366c1b32e4647ce4a44bfc59f93 && "$patched" == 05a3936ac92a962b4df1225c378c180b152952ac ]]; then
+      expected="${expected} M $path"$'\n'
+      ready="${ready}$piece"$'\n'
+      find_incremental_upgrade="$PWD/patches/rune-verified-preview-find-incremental-upgrade.patch"
     elif [[ "$piece" == rune-adaptive-tables.patch &&
             "$path" == crates/rune-kit-core/src/markdown/cache.rs &&
             "$blob" == 36e39d41162f39444d9cfe21074cb83cb8313bdb ]]; then
@@ -286,6 +347,10 @@ if [[ "${#patches[@]}" -gt 0 ]]; then
   rune apply --check --ignore-space-change --whitespace=error "${patches[@]}"
   rune apply --ignore-space-change --whitespace=error "${patches[@]}"
 fi
+if [[ -n "$find_incremental_upgrade" ]]; then
+  rune apply --check --ignore-space-change --whitespace=error "$find_incremental_upgrade"
+  rune apply --ignore-space-change --whitespace=error "$find_incremental_upgrade"
+fi
 # A fresh or migrated checkout reaches the previously shipped table renderer first;
 # upgrade that exact blob so every Preview table row keeps its empty cells.
 if [[ "$(rune hash-object --path=crates/rune-kit-core/src/markdown/table.rs crates/rune-kit-core/src/markdown/table.rs)" == 781e0a963ca0814325551e2ede377feadad1eae1 ]]; then
@@ -361,5 +426,26 @@ done
 contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort -u)"
 [[ "$(rune status --porcelain=v1 --untracked-files=all)" == "$contents" ]] ||
   refuse 'Preview table border patch status did not match the lock'
+# Apply the last Find highlight overlay over the exact previous final tree.
+find_normalize=0
+if [[ "$find_present" -eq 0 ]]; then
+  for ((i=0; i<find_count; i++)); do
+    path="${find_paths[$i]}"
+    [[ "$(rune hash-object --path="$path" "$path")" == "${find_pre[$i]}" ]] ||
+      refuse "patch output did not match the Find highlight base for $path"
+  done
+  rune apply --check --ignore-space-change --whitespace=error "$PWD/patches/rune-find-highlight-index.patch"
+  rune apply --ignore-space-change --whitespace=error "$PWD/patches/rune-find-highlight-index.patch"
+fi
+for ((i=0; i<find_count; i++)); do
+  path="${find_paths[$i]}"
+  [[ "$(rune hash-object --path="$path" "$path")" == "${find_post[$i]}" ]] ||
+    refuse "patch output did not match the Find highlight lock for $path"
+  expected="${expected} M $path"$'\n'
+done
+contents="$(printf '%s\n' "$expected" | sed '/^$/d' | LC_ALL=C sort -u)"
+[[ "$(rune status --porcelain=v1 --untracked-files=all)" == "$contents" ]] ||
+  refuse 'Find highlight patch status did not match the lock'
+
 [[ "${1-}" != "--prepare-only" ]] || exit 0
 cargo build --locked --release

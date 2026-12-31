@@ -233,6 +233,7 @@ impl State {
             "bytes" => crate::app_log::Value::Count(len));
         self.remove_draft_at(i);
         self.image_handles.borrow_mut().clear();
+        self.preview_search.invalidate_surface();
         if !same_file {
             self.sync_file_watch();
         }
@@ -379,6 +380,7 @@ impl State {
         let id = d.id;
         d.sync_mode(mode);
         if from != mode {
+            self.preview_search.clear_steps();
             self.collapse_multi_carets(id, "mode_switch");
         }
         if from != mode {

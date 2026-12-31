@@ -1,5 +1,5 @@
 diff --git a/crates/rune-kit-core/src/markdown/find.rs b/crates/rune-kit-core/src/markdown/find.rs
-index 29d77536..d352219d 100644
+index 29d775361073ac6d1e4b96bde32496b6cc0fc5a5..05a3936ac92a962b4df1225c378c180b152952ac 100644
 --- a/crates/rune-kit-core/src/markdown/find.rs
 +++ b/crates/rune-kit-core/src/markdown/find.rs
 @@ -6,7 +6,7 @@ use std::ops::Range;
@@ -82,7 +82,341 @@ index 29d77536..d352219d 100644
      /// Finds non-overlapping matches of `query` in the rendered text of `src` (see [`find`]).
      pub fn find(src: &str, query: &str, case: Case) -> Vec<Vec<Range<usize>>> {
          find(src, query, case)
-@@ -547,3 +580,46 @@ fn map_vis_range(src: &str, segments: &[Seg], seg_idx: &mut usize, v_range: Rang
+@@ -239,11 +272,15 @@ fn find_in_blocks(src: &str, blocks: &[Block], sources: &[Source], maps: &[Block
+ 
+ #[derive(Clone, Debug)]
+ struct Seg {
+-    src: Range<usize>,
+-    out: Range<usize>,
++    src: Range<u32>,
++    out: Range<u32>,
+     linear: bool,
+ }
+ 
++// SpanMap already certifies u32 positions. Do not expand every mapping to
++// two usize ranges in the owned search projection.
++const _: () = assert!(std::mem::size_of::<Seg>() == 20);
++
+ fn is_linear_seg(src: &str, vis: &str, s_seg: &Range<usize>, o_seg: &Range<usize>) -> bool {
+     s_seg.len() == o_seg.len()
+         && (s_seg.len() == 1
+@@ -253,19 +290,22 @@ fn is_linear_seg(src: &str, vis: &str, s_seg: &Range<usize>, o_seg: &Range<usize
+ /// A text's visible characters and the segments mapping them to `src`: the text itself when its
+ /// map covers it end to end, else the pieces the map names, joined.
+ fn visible<'a>(src: &str, text: &'a str, map: &SpanMap) -> Option<(Cow<'a, str>, Vec<Seg>)> {
+-    if text.is_empty() || map.0.is_empty() {
+-        return None;
+-    }
++    let mut segments = Vec::with_capacity(map.0.len());
++    let vis = append_visible(src, text, map, &mut segments, false)?;
++    Some((vis, segments))
++}
++
++/// Append directly to a pooled segment arena, preserving exactly the old map.
++fn append_visible<'a>(src: &str, text: &'a str, map: &SpanMap, segments: &mut Vec<Seg>, compact: bool) -> Option<Cow<'a, str>> {
++    if text.is_empty() || map.0.is_empty() { return None; }
++    let before = segments.len();
+     let contiguous = map.0[0].out_start == 0
+         && map.0[map.0.len() - 1].out_end as usize == text.len()
+         && map.0.windows(2).all(|w| w[0].out_end == w[1].out_start);
+-
+-    let mut segments = Vec::with_capacity(map.0.len());
+     let vis = if contiguous {
+         for e in &map.0 {
+-            let (src_r, out_r) = (e.src(), e.out());
+-            let linear = is_linear_seg(src, text, &src_r, &out_r);
+-            segments.push(Seg { src: src_r, out: out_r, linear });
++            let linear = is_linear_seg(src, text, &e.src(), &e.out());
++            push_segment(src, segments, before, Seg { src: e.src_start..e.src_end, out: e.out_start..e.out_end, linear }, compact);
+         }
+         Cow::Borrowed(text)
+     } else {
+@@ -277,12 +317,34 @@ fn visible<'a>(src: &str, text: &'a str, map: &SpanMap) -> Option<(Cow<'a, str>,
+                 owned_vis.push_str(slice);
+                 let new_out = start..owned_vis.len();
+                 let linear = is_linear_seg(src, &owned_vis, &src_r, &new_out);
+-                segments.push(Seg { src: src_r, out: new_out, linear });
++                let (Ok(o0), Ok(o1)) = (u32::try_from(new_out.start), u32::try_from(new_out.end)) else {
++                    segments.truncate(before);
++                    return None;
++                };
++                push_segment(src, segments, before, Seg { src: e.src_start..e.src_end, out: o0..o1, linear }, compact);
+             }
+         }
+         Cow::Owned(owned_vis)
+     };
+-    (!vis.is_empty()).then_some((vis, segments))
++    if vis.is_empty() { segments.truncate(before); None } else { Some(vis) }
++}
++
++// Join only adjacent one-to-one runs inside this same searchable block.
++// Never cross syntax gaps, entity expansions, escaped bytes, or block boundaries.
++// The stock synchronous Find keeps the original independent unmerged mapping.
++fn push_segment(src: &str, segments: &mut Vec<Seg>, block_start: usize, next: Seg, compact: bool) {
++    if compact && next.linear && segments.len() > block_start
++        && let Some(prev) = segments.last_mut()
++        && prev.linear && prev.src.end == next.src.start && prev.out.end == next.out.start
++        && src.is_char_boundary(prev.src.start as usize)
++        && src.is_char_boundary(next.src.start as usize)
++        && src.is_char_boundary(next.src.end as usize)
++    {
++        prev.src.end = next.src.end;
++        prev.out.end = next.out.end;
++        return;
++    }
++    segments.push(next);
+ }
+ 
+ fn find_in_text(
+@@ -295,7 +357,7 @@ fn find_in_text(
+     out: &mut Vec<Vec<Range<usize>>>,
+ ) {
+     if let Some((vis, segments)) = visible(src, text, map) {
+-        find_in_visible(src, &vis, &segments, needle, lower, scratch, out);
++        find_in_visible(src, &vis, &segments, None, needle, lower, scratch, out);
+     }
+ }
+ 
+@@ -308,15 +370,27 @@ fn find_in_text(
+ /// again. `Rendered::find(src, q, case)` returns what [`find`]`(src, q, case)` does.
+ #[derive(Clone, Debug)]
+ struct RenderedBlock {
+-    text: String,
+-    segments: Vec<Seg>,
++    chunk: usize,
++    text: Range<usize>,
++    segments: Range<usize>,
++    ascii: bool,
++    ascii_upper: bool,
+     #[cfg(feature = "mermaid")]
+     is_mermaid: bool,
+ }
+ 
++/// Small arenas amortize allocations without a huge growing/reallocating buffer
++/// on the UI thread. Each block still has separate exact semantic match bounds.
++#[derive(Clone, Debug, Default)]
++struct RenderedChunk {
++    text: String,
++    segments: Vec<Seg>,
++}
++
+ #[derive(Clone, Debug, Default)]
+ pub struct Rendered {
+     blocks: Vec<RenderedBlock>,
++    chunks: Vec<RenderedChunk>,
+     #[cfg(feature = "mermaid")]
+     mermaid_gen: u64,
+ }
+@@ -339,47 +413,111 @@ impl Rendered {
+     }
+ 
+     fn new_impl(src: &str, dialect: Dialect, transform: Option<&InputTransform>) -> Self {
+-        #[cfg(feature = "mermaid")]
+-        let mermaid_gen = crate::mermaid::web_ready_generation();
+         let ((blocks, sources, _, _, maps), _) = doc_cached_with_transform(src, dialect, transform);
+-        let mut out = Vec::new();
++        let mut out = Rendered::default();
++        #[cfg(feature = "mermaid")]
++        { out.mermaid_gen = crate::mermaid::web_ready_generation(); }
+         let mut next_source = 0usize;
+         each_text(&blocks, &sources, &mut next_source, &maps, &mut |text, map, is_mermaid| {
+-            #[cfg(not(feature = "mermaid"))]
+-            let _ = is_mermaid;
+-            if let Some((vis, segments)) = visible(src, text, map) {
+-                out.push(RenderedBlock {
+-                    text: vis.into_owned(),
+-                    segments,
+-                    #[cfg(feature = "mermaid")]
+-                    is_mermaid,
+-                });
+-            }
++            out.push_visible(src, text, map, is_mermaid);
+         });
+-        Rendered {
+-            blocks: out,
++        out.seal_chunk();
++        out
++    }
++
++    fn seal_chunk(&mut self) {
++        if let Some(c) = self.chunks.last_mut() {
++            c.text.shrink_to_fit();
++            c.segments.shrink_to_fit();
++        }
++    }
++
++    fn push_visible(&mut self, src: &str, text: &str, map: &SpanMap, is_mermaid: bool) {
++        #[cfg(not(feature = "mermaid"))]
++        let _ = is_mermaid;
++        if text.is_empty() || map.0.is_empty() { return; }
++        if self.chunks.last().is_none_or(|c| c.text.len() >= 128 * 1024 || c.segments.len() >= 4096) {
++            self.seal_chunk();
++            self.chunks.push(RenderedChunk::default());
++        }
++        let chunk_index = self.chunks.len() - 1;
++        let c = &mut self.chunks[chunk_index];
++        let seg_start = c.segments.len();
++        let Some(vis) = append_visible(src, text, map, &mut c.segments, true) else { return };
++        let text_start = c.text.len();
++        let ascii = vis.is_ascii();
++        let ascii_upper = ascii && vis.bytes().any(|b| b.is_ascii_uppercase());
++        c.text.push_str(&vis);
++        self.blocks.push(RenderedBlock {
++            chunk: chunk_index, text: text_start..c.text.len(), segments: seg_start..c.segments.len(),
++            ascii, ascii_upper,
+             #[cfg(feature = "mermaid")]
+-            mermaid_gen,
++            is_mermaid,
++        });
++    }
++
++    /// Estimated owned buffer capacity, excluding the caller's source snapshot and allocator overhead.
++    pub fn heap_bytes(&self) -> usize {
++        self.blocks.capacity() * std::mem::size_of::<RenderedBlock>()
++            + self.chunks.capacity() * std::mem::size_of::<RenderedChunk>()
++            + self.chunks.iter().map(|c| c.text.capacity() + c.segments.capacity() * std::mem::size_of::<Seg>()).sum::<usize>()
++    }
++
++    /// Incrementally copy the verified preview's searchable runs into this owned projection.
++    /// No parsing or source copy is performed here. The caller must keep the same
++    /// source/key/dialect until complete and pass an initially empty cursor/projection;
++    /// `None` means the cache proof is missing or a single block exceeds the bounded
++    /// UI slice policy, so discard the partial projection and build off-thread instead.
++    /// Each slice checks its deadline between independently parsed top-level blocks.
++    pub fn append_cached_preview_chunk(
++        &mut self, src: &str, key: StreamSourceKey, dialect: Dialect,
++        next_block: &mut usize, next_source: &mut usize, budget: std::time::Duration,
++    ) -> Option<bool> {
++        let (blocks, sources, _, starts, maps) = super::cache::preview_cached_doc(src, key, dialect)?;
++        if *next_block > blocks.len() || (*next_block == 0 && (!self.blocks.is_empty() || *next_source != 0)) {
++            return None;
+         }
++        #[cfg(feature = "mermaid")]
++        if *next_block == 0 { self.mermaid_gen = crate::mermaid::web_ready_generation(); }
++        let begin = std::time::Instant::now();
++        let mut count = 0;
++        while *next_block < blocks.len() {
++            let i = *next_block;
++            let start = *starts.get(i)?;
++            let end = starts.get(i + 1).copied().unwrap_or(src.len());
++            // A pathological monolithic paragraph or table must not block the UI.
++            if end.saturating_sub(start) > 128 * 1024 { return None; }
++            let map = maps.get(i..i + 1)?;
++            each_text(&blocks[i..i + 1], &sources, next_source, map, &mut |text, map, is_mermaid| {
++                self.push_visible(src, text, map, is_mermaid);
++            });
++            *next_block += 1;
++            count += 1;
++            if count >= 8192 || begin.elapsed() >= budget { break; }
++        }
++        if *next_block == blocks.len() { self.seal_chunk(); }
++        Some(*next_block == blocks.len())
+     }
+ 
+     /// Each block's visible text, in document order (matches never cross from one to the next).
+     pub fn texts(&self) -> impl Iterator<Item = &str> {
+-        self.blocks.iter().map(|b| b.text.as_str())
++        self.blocks.iter().map(|b| &self.chunks[b.chunk].text[b.text.clone()])
+     }
+ 
+     /// The source byte ranges `range` of block `block`'s visible text covers, merged where they
+     /// touch; empty when they name nothing in `src`. `src` is the source this was made from.
+     pub fn source_ranges(&self, src: &str, block: usize, range: Range<usize>) -> Vec<Range<usize>> {
+         let Some(entry) = self.blocks.get(block) else { return Vec::new() };
++        let chunk = &self.chunks[entry.chunk];
++        let text = &chunk.text[entry.text.clone()];
+         if range.start >= range.end
+-            || range.end > entry.text.len()
+-            || !entry.text.is_char_boundary(range.start)
+-            || !entry.text.is_char_boundary(range.end)
++            || range.end > text.len()
++            || !text.is_char_boundary(range.start)
++            || !text.is_char_boundary(range.end)
+         {
+             return Vec::new();
+         }
+-        map_vis_range(src, &entry.segments, &mut 0, range)
++        map_vis_range(src, &chunk.segments[entry.segments.clone()], &mut 0, range)
+     }
+ 
+     /// [`find`] over these blocks: `src` is the source this was made from.
+@@ -395,11 +533,12 @@ impl Rendered {
+         let mut lower = String::new();
+         let mut scratch = FoldScratch::default();
+         for entry in &self.blocks {
++            let c = &self.chunks[entry.chunk];
++            let text = &c.text[entry.text.clone()];
+             #[cfg(feature = "mermaid")]
+-            if recheck_mermaid && entry.is_mermaid && mermaid_supported(&entry.text) {
+-                continue;
+-            }
+-            find_in_visible(src, &entry.text, &entry.segments, &needle, &mut lower, &mut scratch, &mut out);
++            if recheck_mermaid && entry.is_mermaid && mermaid_supported(text) { continue; }
++            find_in_visible(src, text, &c.segments[entry.segments.clone()], Some((entry.ascii, entry.ascii_upper)),
++                &needle, &mut lower, &mut scratch, &mut out);
+         }
+         out
+     }
+@@ -409,6 +548,7 @@ fn find_in_visible(
+     src: &str,
+     vis: &str,
+     segments: &[Seg],
++    ascii_info: Option<(bool, bool)>,
+     needle: &Needle<'_>,
+     lower: &mut String,
+     scratch: &mut FoldScratch,
+@@ -428,8 +568,8 @@ fn find_in_visible(
+                 if !ranges.is_empty() { out.push(ranges); }
+             });
+         }
+-        Needle::Insensitive { folded: q, ascii: true } if vis.is_ascii() => {
+-            let hay = if vis.bytes().any(|b| b.is_ascii_uppercase()) {
++        Needle::Insensitive { folded: q, ascii: true } if ascii_info.map_or_else(|| vis.is_ascii(), |a| a.0) => {
++            let hay = if ascii_info.map_or_else(|| vis.bytes().any(|b| b.is_ascii_uppercase()), |a| a.1) {
+                 lower.clear(); lower.push_str(vis); lower.make_ascii_lowercase(); lower.as_str()
+             } else { vis };
+             for (v0, _) in hay.match_indices(q.as_str()) {
+@@ -437,7 +577,20 @@ fn find_in_visible(
+                 if !ranges.is_empty() { out.push(ranges); }
+             }
+         }
+-        Needle::Insensitive { folded: q, .. } => find_folded(src, vis, segments, q, &mut seg_idx, out),
++        Needle::Insensitive { folded: q, .. } => {
++            // Owned projections know their block metadata and reuse a scratch
++            // buffer across the scan. Prove absence before allocating the
++            // per-byte Unicode boundary map. A possible match still follows
++            // the original exact boundary-aware matcher (including lowercase
++            // expansions and overlapping invalid boundary candidates).
++            // Short/dense queries skip the probe; the original path is cheaper.
++            if ascii_info.is_some() && q.len() >= 4 {
++                lower.clear();
++                for c in vis.chars() { push_folded(lower, c); }
++                if !lower.contains(q.as_str()) { return; }
++            }
++            find_folded(src, vis, segments, q, &mut seg_idx, out);
++        }
+     }
+ }
+ 
+@@ -501,14 +654,14 @@ fn find_folded(src: &str, vis: &str, segments: &[Seg], q: &str, seg_idx: &mut us
+ }
+ 
+ fn map_vis_range(src: &str, segments: &[Seg], seg_idx: &mut usize, v_range: Range<usize>) -> Vec<Range<usize>> {
+-    while *seg_idx < segments.len() && segments[*seg_idx].out.end <= v_range.start {
++    while *seg_idx < segments.len() && (segments[*seg_idx].out.end as usize) <= v_range.start {
+         *seg_idx += 1;
+     }
+     let mut ranges: Vec<Range<usize>> = Vec::new();
+     let mut j = *seg_idx;
+-    while j < segments.len() && segments[j].out.start < v_range.end {
++    while j < segments.len() && (segments[j].out.start as usize) < v_range.end {
+         let seg = &segments[j];
+-        let (s_seg, o_seg) = (&seg.src, &seg.out);
++        let (s_seg, o_seg) = (seg.src.start as usize..seg.src.end as usize, seg.out.start as usize..seg.out.end as usize);
+         let o0 = v_range.start.max(o_seg.start);
+         let o1 = v_range.end.min(o_seg.end);
+         if o0 < o1 {
+@@ -547,3 +700,46 @@ fn map_vis_range(src: &str, segments: &[Seg], seg_idx: &mut usize, v_range: Rang
  #[cfg(test)]
  #[path = "find_tests.rs"]
  mod tests;

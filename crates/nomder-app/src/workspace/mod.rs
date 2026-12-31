@@ -22,7 +22,7 @@ mod preview_search;
 pub(crate) mod reload_anchor;
 mod replace;
 pub(crate) mod residency; pub(crate) mod picker_receipt;
-pub(crate) use preview_search::Hits;
+pub(crate) use preview_search::{FindResult, Hits, PreviewSearch};
 
 impl State {
     pub(crate) fn find_options(&self) -> nomder_core::find_options::FindOptions {
@@ -441,6 +441,7 @@ impl State {
             self.tab_context = None;
         }
         self.image_handles.borrow_mut().clear();
+        self.preview_search.invalidate_surface();
         if self.active_id() == Some(closed.id) {
             let next = self.docs.get(i).or_else(|| self.docs.last()).map(|d| d.id);
             self.select_existing(next);
@@ -782,6 +783,7 @@ impl State {
         if changed || manual {
             self.search_index = None;
             self.image_handles.borrow_mut().clear();
+            self.preview_search.invalidate_surface();
         }
         if manual {
             self.remote_images.borrow_mut().clear();
