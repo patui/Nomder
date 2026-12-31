@@ -24,6 +24,7 @@ POLICY = "scripts/architecture_guardrails.json"
 RUNE_ROW = "crates/rune-fixture/src/lib.rs"
 TABLE_NEW = "crates/rune-markdown/src/blocks/table_source.rs"
 BORDER_ROW = "crates/rune-kit-core/src/markdown/table/rows.rs"
+FIND_ROW = "crates/rune-kit-core/src/markdown/highlight.rs"
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "Nomder fixture", "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
        "GIT_COMMITTER_NAME": "Nomder fixture", "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
        "CARGO_NET_OFFLINE": "true", "GIT_OPTIONAL_LOCKS": "0"}
@@ -125,6 +126,9 @@ nomder-platform = { path = "../nomder-platform" }
     border_before = "pub const DRAW_BORDER: bool = false;\n"
     border_after = "pub const DRAW_BORDER: bool = true;\n"
     write(rune,BORDER_ROW,border_before)
+    find_before = "pub const INDEXED_FIND: bool = false;\n"
+    find_after = "pub const INDEXED_FIND: bool = true;\n"
+    write(rune,FIND_ROW,find_before)
     pin=commit(rune,"pin fake local dependency")
     write(rune,RUNE_ROW,final)
     new_text="pub fn table_source() {}\n"
@@ -145,6 +149,11 @@ nomder-platform = { path = "../nomder-platform" }
     write(root, "patches/rune-preview-table-borders.lock",
           f"{BORDER_ROW}\t{blob(border_before)}\t{blob(border_after)}\n")
     call(rune, "git", "apply", "--whitespace=error", str(border_patch))
+    find_patch = write(root, "patches/rune-find-highlight-index.patch",
+                       patch(FIND_ROW, find_before, find_after))
+    write(root, "patches/rune-find-highlight-index.lock",
+          f"{FIND_ROW}\t{blob(find_before)}\t{blob(find_after)}\n")
+    call(rune, "git", "apply", "--whitespace=error", str(find_patch))
     # Cargo real metadata needs no external network; produce the tiny local lock.
     call(root,"cargo","generate-lockfile","--offline")
     initial=commit(root,"fixture before guardrail policy")

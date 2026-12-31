@@ -26,6 +26,23 @@ fn expect_text(rt: &Runtime<State>, expected: &str) {
     );
 }
 
+// Native Find now completes on a real-time worker. Virtual frames alone
+// can finish before the debounce or index. Await the exact current request,
+// not merely any matching text, and retain each original navigation assertion.
+fn await_exact_find_count(rt: &mut Runtime<State>, query: &str, count: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        rt.frame(1. / 60.);
+        let exact_count = rt.elements().iter().any(|e|
+            !e.exiting && e.opacity > 0.5 &&
+            e.key.as_deref() == Some("find-count") && e.text.as_deref() == Some(count));
+        if rt.state.query.text == query && exact_count { return; }
+        assert!(std::time::Instant::now() < deadline,
+            "current Find never published its exact count {count}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn open_failure_is_visible_and_drag_drop_remains_available() {
     let f = Fixture::new();
@@ -1268,7 +1285,7 @@ fn fifteen_mib_find_reveals_eight_matches_using_f3_and_wraps() {
     assert!(rt.find("vblocks").is_some());
     chord(&mut rt, 'f', false);
     key(&mut rt, Key::Text("verifyfind".into()));
-    settle(&mut rt);
+    await_exact_find_count(&mut rt, "verifyfind", "8");
     expect_text(&rt, "8");
     for (n, backward) in (0..8)
         .chain(std::iter::once(0))
@@ -1421,7 +1438,7 @@ fn adaptive_find_mounts_exact_deep_table_rows_in_both_directions() {
         settle(&mut rt);
         chord(&mut rt, 'f', false);
         key(&mut rt, Key::Text(PHRASE.to_owned()));
-        settle(&mut rt);
+        await_exact_find_count(&mut rt, PHRASE, "2");
         assert!(rt.elements().iter().any(|el| {
             el.key.as_deref() == Some("find-count") && el.text.as_deref() == Some("2")
         }), "{style:?}");

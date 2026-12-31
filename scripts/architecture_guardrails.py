@@ -18,6 +18,7 @@ import tomllib
 POLICY = "scripts/architecture_guardrails.json"
 PIN = "patches/rune.lock"
 TABLE_LOCK = "patches/rune-table-structure.lock"
+FIND_LOCK = "patches/rune-find-highlight-index.lock"
 GUARD_APP = "crates/nomder-app"
 IGNORED_TOP = {".git", "deps", "target", "dist"}
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -370,8 +371,33 @@ def check_rune_locks(root: Path, result: Results) -> set[str]:
         declared_hashes["rune-table-structure.patch",path] = (before,after)
     if not base or not overlay:
         result.fail("rune-lock", "base and table-overlay locks must be nonempty")
-    targets = set(base) | set(overlay)
+    # Independent Find renderer overlay, against the prior table-final or pristine
+    # blob. The build.rs verifier remains the authority for applied bytes/status.
+    find_overlay = {}
+    for n, row in enumerate(path_under(root, FIND_LOCK).read_text(encoding="utf-8").splitlines(), 1):
+        fields = row.split("\t")
+        if len(fields) != 3:
+            result.fail("rune-lock", f"{FIND_LOCK}:{n}: expected path, preimage, postimage")
+            continue
+        path, before, after = fields
+        if (not path.startswith("crates/rune-") or not path.endswith(".rs") or not SHA.fullmatch(before)
+                or not SHA.fullmatch(after) or before == after or path in find_overlay):
+            result.fail("rune-lock", f"{FIND_LOCK}:{n}: invalid/duplicate row for {path}")
+            continue
+        path_under(rune, path)
+        prior = overlay.get(path) or base.get(path)
+        if prior is None and actual == lock[0]:
+            pristine = git(rune, "rev-parse", f"HEAD:{path}", required=False)
+            prior = gitless_stdout(pristine).strip() if not pristine.returncode else "absent"
+        if prior is not None and before != prior:
+            result.fail("rune-lock", f"{FIND_LOCK}:{n}: {path} preimage {before} != prior blob {prior}")
+        find_overlay[path] = after
+        declared_hashes["rune-find-highlight-index.patch",path] = (before,after)
+    if not find_overlay:
+        result.fail("rune-lock", "Find highlight overlay lock must be nonempty")
+    targets = set(base) | set(overlay) | set(find_overlay)
     target_patches["rune-table-structure.patch"].update(overlay)
+    target_patches["rune-find-highlight-index.patch"].update(find_overlay)
     for patch, locked in sorted(target_patches.items()):
         f = path_under(root, "patches/" + patch)
         if not f.is_file():
@@ -408,7 +434,7 @@ def check_rune_locks(root: Path, result: Results) -> set[str]:
             if not (root / "patches" / patch).is_file():
                 result.fail("rune-patch", f"{path} references missing patches/{patch}")
     summary = result.ok if len(result.failures) == before_failures else result.info
-    summary("rune-pin", f"lock revision {lock[0]}, {len(base)} base + {len(overlay)} overlay rows; final blobs delegated to build.rs")
+    summary("rune-pin", f"lock revision {lock[0]}, {len(base)} base + {len(overlay)} table + {len(find_overlay)} Find overlay rows; final blobs delegated to build.rs")
     return targets
 
 
@@ -443,7 +469,8 @@ def rune_verifier(root, rustc, app, targets, result):
             return
         lines = set(gitless_stdout(execution).splitlines())
         expected = {"cargo:rerun-if-changed=../../" + PIN,
-                    "cargo:rerun-if-changed=../../" + TABLE_LOCK}
+                    "cargo:rerun-if-changed=../../" + TABLE_LOCK,
+                    "cargo:rerun-if-changed=../../" + FIND_LOCK}
         expected.update("cargo:rerun-if-changed=../../deps/rune/" + p for p in targets)
         # Ensures the verifier path really ran, rather than just compiling the script.
         if not expected.issubset(lines):

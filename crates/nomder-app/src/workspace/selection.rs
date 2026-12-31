@@ -69,6 +69,7 @@ impl State {
     pub(super) fn select_existing(&mut self, id: Option<u64>) {
         debug_assert!(id.is_none_or(|id| self.docs.iter().any(|d| d.id == id)));
         if self.selection.id != id {
+            self.preview_search.clear();
             self.menu.close("tab_change");
             crate::op_log::operation(crate::app_log::Level::Info, "tab_switch", &[
                 ("tabs", crate::app_log::Value::Count(self.docs.len() as u64))]);

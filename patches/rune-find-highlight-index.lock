@@ -1,0 +1,4 @@
+crates/rune-kit-core/src/markdown.rs	e48d485f1d0fe4eadd8aba0f7b665972450dc5d4	c02388926fa5437cc1ee0b46a4e1582650334e98
+crates/rune-kit-core/src/markdown/builder.rs	7d5bf3bad056e99392d6ea5c6c2d5c1c405deccb	4b4036b72131ab9bee82b20fed5708a49c744d82
+crates/rune-kit-core/src/markdown/highlight.rs	504626c01b9832568dbaf295479ef3df58b13022	c1c4e9abfe024f9bdbf2516403a04e9a54dcc892
+crates/rune-kit-core/src/markdown/render/inline.rs	63268f00ff07ac73ed0ae48a60570c6f8cf31af0	32bc1d33f49d0ad3c8b2b8b90151eff35976e11a

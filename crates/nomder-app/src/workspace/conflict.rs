@@ -264,6 +264,7 @@ impl State {
         self.search_index = None;
         self.preview_search.clear();
         self.image_handles.borrow_mut().clear();
+        self.preview_search.invalidate_surface();
         self.persist_session();
         Ok(())
     }

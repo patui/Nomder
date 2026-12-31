@@ -20,6 +20,7 @@ fn setup(s: &mut State, wake: rune::Waker) {
     crate::cjk_font::preload();
     s.remote_images.borrow_mut().init_user(wake.clone());
     s.math.set_waker(wake.clone());
+    s.preview_search.set_waker(wake.clone());
     s.folders.set_waker(wake.clone());
     if s.continuous_preview {
         s.continuous_wake = Some(wake.clone());
@@ -109,8 +110,14 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if changed {
+    // Keep the background projection on unrelated image/layout/maintenance
+    // updates. Math fallback becoming a rendered object does change searchable
+    // semantics; drop that exact projection and re-resolve current Find.
+    if math_changed {
         s.preview_search.clear();
+        s.search_index = None;
+    } else if changed {
+        s.preview_search.clear_small_cache();
     }
     if plan.run_maintenance || plan.stamp.overlay_timer {
         changed |= s.poll_code_copy(tx.clock());
@@ -149,6 +156,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if image_ready_changed {
         s.images_ready.set(ready);
         changed = true;
+    }
+    if math_changed || image_ready_changed || remote_result {
+        s.preview_search.invalidate_surface();
     }
     // Live picture dimensions are nested in the native input. Invalidate old
     // row hit tickets and publish one coherent geometry when the actual
@@ -234,6 +244,7 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     {
         changed |= s.poll_live_table_actions();
     }
+    changed |= crate::ui::panels::poll_background_find(s, tx);
     changed
 }
 fn init() -> State {

@@ -1,4 +1,9 @@
-//! One result set for navigation and painting; never retain another parsed document.
+//! One result set for navigation and painting; large resident documents use a
+//! bounded background projection/search session instead of searching in a UI view.
+mod worker;
+mod session;
+pub(crate) use session::{FindResult, PendingSteps};
+use session::{FindSession, ASYNC_MIN_BYTES};
 use super::Document;
 use nomder_core::find_options::{self, FindOptions};
 use rune_kit::{Markdown, markdown::{self, Case}};
@@ -9,6 +14,8 @@ pub(crate) type Hits = Vec<Vec<Range<usize>>>;
 #[derive(Default)]
 pub(crate) struct PreviewSearch {
     cache: RefCell<Option<Entry>>,
+    asynchronous: RefCell<FindSession>,
+    surface_revision: std::cell::Cell<u64>,
     /// Active Find match `(document, index)` to keep visible after a Preview/Split
     /// mode switch changed the preview geometry (#12). Cleared once checked.
     pub(crate) reveal_after_mode: std::cell::Cell<Option<(u64, usize)>>,
@@ -30,20 +37,73 @@ struct Entry {
 }
 
 impl PreviewSearch {
-    pub(crate) fn clear(&self) {
-        self.cache.borrow_mut().take();
+    /// External visual dependencies (asynchronous media, explicit cache reset)
+    /// can change without advancing the document source revision.
+    pub(crate) fn invalidate_surface(&self) {
+        self.surface_revision.set(self.surface_revision.get().wrapping_add(1));
     }
+    pub(crate) fn surface_stamp(&self) -> (u64, u64) {
+        (self.asynchronous.borrow().paint_revision(), self.surface_revision.get())
+    }
+
+    pub(crate) fn clear(&self) {
+        self.clear_small_cache();
+        self.asynchronous.borrow_mut().clear();
+    }
+
+    pub(crate) fn clear_small_cache(&self) { self.cache.borrow_mut().take(); }
+
+    pub(crate) fn set_waker(&self, wake: rune::Waker) { self.asynchronous.borrow().set_waker(wake); }
+
+    /// The Rune stream key certifies an *actual rendered Preview/Split snapshot*.
+    /// Source edits do not advance preview_revision; a same-length replacement
+    /// would otherwise alias the old verified parse even with a new content revision.
+    fn verified_preview_key(d: &Document) -> Option<rune_kit::markdown::StreamSourceKey> {
+        if d.mode.preview() { d.preview_key() } else { None }
+    }
+
+    pub(crate) fn asynchronous(d: &Document) -> bool {
+        d.large.is_none() && d.resident() && d.preview_source().len() >= ASYNC_MIN_BYTES
+    }
+
+    pub(crate) fn lookup(&self, d: &Document, query: &str, options: FindOptions) -> FindResult {
+        if Self::asynchronous(d) {
+            self.clear_small_cache();
+            self.asynchronous.borrow_mut().lookup(d, query, options)
+        } else {
+            self.asynchronous.borrow_mut().clear();
+            FindResult::Ready(self.hits(d, query, options))
+        }
+    }
+
+    pub(crate) fn poll(&self, d: &Document, query: &str, options: FindOptions) -> (bool, Option<PendingSteps>) {
+        if Self::asynchronous(d) {
+            self.asynchronous.borrow_mut().poll(d, query, options)
+        } else {
+            self.asynchronous.borrow_mut().clear();
+            (false, None)
+        }
+    }
+
+    pub(crate) fn poll_delay(&self) -> Option<std::time::Duration> { self.asynchronous.borrow().poll_delay() }
+
+    pub(crate) fn queue_step(&self, mode: super::Mode, from: Option<usize>, forward: bool) {
+        self.asynchronous.borrow_mut().queue_step(mode, from, forward);
+    }
+
+    pub(crate) fn clear_steps(&self) { self.asynchronous.borrow_mut().clear_steps(); }
 
     pub(crate) fn hits(&self, d: &Document, query: &str, options: FindOptions) -> Rc<Hits> {
         let content_revision = if d.resident() { d.editor().content_revision() } else { 0 };
         self.get(d.id, d.preview_revision, content_revision, query, options, || {
+            if query.is_empty() { return Vec::new(); }
             let full = d.preview_source();
             let fm = nomder_core::frontmatter::split(full);
             let source = fm.body;
             let rest = fm.rest_offset;
             let dialect = crate::ui::preview::dialect();
             let case = if options.match_case { Case::Sensitive } else { Case::Insensitive };
-            let mut hits = if let Some(key) = d.preview_key() {
+            let mut hits = if let Some(key) = Self::verified_preview_key(d) {
                 Markdown::find_with_preview_key_and_dialect(source, query, case, key, dialect)
             } else {
                 markdown::find_with(source, query, case, dialect)

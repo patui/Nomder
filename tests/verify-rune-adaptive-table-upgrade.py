@@ -31,6 +31,9 @@ def verify(rune, root):
     expected.update({file: after for file, _, after in (
         line.split(chr(9)) for line in (root/"patches/rune-preview-table-borders.lock").read_text().splitlines()
     )})
+    expected.update({file: after for file, _, after in (
+        line.split(chr(9)) for line in (root/"patches/rune-find-highlight-index.lock").read_text().splitlines()
+    )})
     # Issue 162: placement identity is applied over the windowed Markdown rows.
     expected["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
     for file, want in expected.items():

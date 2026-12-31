@@ -1,4 +1,13 @@
 # Nomder TODO
+## P0：文档搜索架构优化（2026-12-31，GPT 认领）
+
+- [x] **[#298](https://github.com/patui/Nomder/issues/298)：版本绑定的异步搜索 + 增量高亮（核心架构及功能验收完成）。** 参考 OpenCode 的增量语义索引、Rune Latest 任务和行级 memo，以及 VS Code 大文档防抖。
+  - [x] A：复用 Rune Rendered 语义搜索投影、Latest 后台任务，分离输入/全量匹配/结果提交，拒绝过期结果；保留 Find 源范围、前置元数据、选项和 Replace 安全契约。
+  - [x] B：复用未变投影与窗口化渲染，高亮以紧凑共享索引按源范围查询，避免每次输入全量重建；保留所有精确匹配（不截断命中数）。
+  - [x] C：独立 Linux x86_64 Release / software Vulkan 36 次成对 A/B；15 MiB 逐字输入中位耗时 9,025→1,260 ms，累计 View 8,826→107 ms，PSS 533.5→627.3 MiB；快速输入 8,584→723 ms。精确四模式/IME/替换撤销重做、表格、LF/CRLF、分页/连续阅读、密集命中与取消回归通过。验收代码提交 `9ba8584`，Release SHA256 `13eaef254c03f96793bc102cd8798be5846c1fe297fc0db2cd9ff5c6e5de4c1b`。本条仅记录架构、功能及实测结论。
+  - [ ] 后续性能目标（本次未达标，不能标记为通过）：15 MiB 输入端到端 ACK P95 64 ms（目标 ≤16 ms），末键 ACK 到精确结果三次测试最慢 731 ms（目标 ≤500 ms）；500 KiB 逐字输入总耗时 911→1,282 ms，继续评估低成本匹配策略与结果提交/内存预算。Linux 软件 Vulkan/Inspector ACK 不等同于 Windows 实机帧延迟，Windows 物理设备另验。
+
+
 
 ## Kiri 编辑器架构复用（2026-12-27 登记，待认领与排期）
 

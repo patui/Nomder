@@ -1,0 +1,220 @@
+diff --git a/crates/rune-kit-core/src/markdown.rs b/crates/rune-kit-core/src/markdown.rs
+index e48d485f1d0fe4eadd8aba0f7b665972450dc5d4..c02388926fa5437cc1ee0b46a4e1582650334e98 100644
+--- a/crates/rune-kit-core/src/markdown.rs
++++ b/crates/rune-kit-core/src/markdown.rs
+@@ -227,7 +227,7 @@ pub struct Markdown {
+     stream_key: Option<StreamSourceKey>,
+     style: Option<MarkdownStyle>,
+     block_keys: Vec<(usize, String)>,
+-    highlights: Vec<(Vec<Range<usize>>, Highlight)>,
++    highlights: highlight::HighlightSet,
+     dialect: Dialect,
+     input_transform: Option<InputTransform>,
+     reveal: f32,
+diff --git a/crates/rune-kit-core/src/markdown/builder.rs b/crates/rune-kit-core/src/markdown/builder.rs
+index 7d5bf3bad056e99392d6ea5c6c2d5c1c405deccb..4b4036b72131ab9bee82b20fed5708a49c744d82 100644
+--- a/crates/rune-kit-core/src/markdown/builder.rs
++++ b/crates/rune-kit-core/src/markdown/builder.rs
+@@ -34,7 +34,7 @@ impl Markdown {
+             stream_key: None,
+             style: None,
+             block_keys: Vec::new(),
+-            highlights: Vec::new(),
++            highlights: highlight::HighlightSet::default(),
+             dialect: Dialect::default(),
+             input_transform: None,
+             reveal: -1.0,
+@@ -109,7 +109,7 @@ impl Markdown {
+     /// let view = Markdown::new(src).highlights(markdown::find(src, query, Case::Insensitive)).build(&kit);
+     /// ```
+     pub fn highlights(mut self, highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self {
+-        self.highlights = highlights.into_iter().map(HighlightItem::into_ranges).collect();
++        self.highlights = highlight::HighlightSet::new(highlights);
+         self
+     }
+ 
+diff --git a/crates/rune-kit-core/src/markdown/highlight.rs b/crates/rune-kit-core/src/markdown/highlight.rs
+index 504626c01b9832568dbaf295479ef3df58b13022..c1c4e9abfe024f9bdbf2516403a04e9a54dcc892 100644
+--- a/crates/rune-kit-core/src/markdown/highlight.rs
++++ b/crates/rune-kit-core/src/markdown/highlight.rs
+@@ -240,3 +240,167 @@ mod tests {
+         assert_eq!(c.key.as_deref(), Some("match-0"));
+     }
+ }
++
++
++/// Immutable compact highlight geometry. The vector of offsets preserves the
++/// original match ordinal even for empty groups. Windowed block builders share
++/// the allocation, not a deep clone per row. Default matches need no style
++/// allocation. The digest is computed once because virtual-row closures can
++/// instantiate hundreds of isolated renderers for the very same result set.
++#[derive(Clone, Debug)]
++pub(super) struct HighlightSet(std::rc::Rc<HighlightData>);
++
++#[derive(Debug)]
++struct HighlightData {
++    ends: Vec<usize>,
++    ranges: Vec<Range<usize>>,
++    styles: Option<Vec<Highlight>>,
++    default_style: Highlight,
++    ordered: bool,
++    digest: (u64, u64),
++}
++
++impl Default for HighlightSet {
++    fn default() -> Self {
++        Self::new(std::iter::empty::<Range<usize>>())
++    }
++}
++
++impl std::hash::Hash for HighlightSet {
++    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
++        self.0.digest.hash(state);
++    }
++}
++
++impl HighlightSet {
++    pub(super) fn new(highlights: impl IntoIterator<Item = impl HighlightItem>) -> Self {
++        let iter = highlights.into_iter();
++        let (lower, _) = iter.size_hint();
++        let mut ends = Vec::with_capacity(lower);
++        let mut ranges = Vec::with_capacity(lower);
++        let mut styles: Option<Vec<Highlight>> = None;
++        let default_style = Highlight::new();
++        let mut ordered = true;
++        let mut prev: Option<(usize, usize)> = None;
++        for item in iter {
++            let (group, style) = item.into_ranges();
++            // Both bounds must be monotone; equality and overlap are allowed.
++            // Empty/invalid groups, a caller-defined unsorted item, or reordered
++            // highlights keep the general linear traversal (same old semantics).
++            if let (Some(first), Some(last)) = (group.first(), group.last()) {
++                ordered &= group.iter().all(|r| r.start < r.end)
++                    && group.windows(2).all(|w| w[0].end <= w[1].start)
++                    && prev.is_none_or(|(a, b)| a <= first.start && b <= last.end);
++                prev = Some((first.start, last.end));
++            } else {
++                ordered = false;
++            }
++            if let Some(all) = &mut styles {
++                all.push(style);
++            } else if style != default_style {
++                let mut all = vec![default_style.clone(); ends.len()];
++                all.push(style);
++                styles = Some(all);
++            }
++            ranges.extend(group);
++            ends.push(ranges.len());
++        }
++        // Hash the same complete semantics once, including ordinal boundaries,
++        // offsets, every custom style and key. No pointer-identity memo key.
++        let digest = rune::memo::digest(&(&ends, &ranges, &styles));
++        Self(std::rc::Rc::new(HighlightData { ends, ranges, styles, default_style, ordered, digest }))
++    }
++
++    pub(super) fn is_empty(&self) -> bool { self.0.ends.is_empty() }
++
++    fn group(&self, i: usize) -> &[Range<usize>] {
++        let start = if i == 0 { 0 } else { self.0.ends[i - 1] };
++        &self.0.ranges[start..self.0.ends[i]]
++    }
++
++    fn style(&self, i: usize) -> &Highlight {
++        self.0.styles.as_ref().map_or(&self.0.default_style, |styles| &styles[i])
++    }
++
++    /// Search source-range envelopes, then apply the unchanged exact SpanMap
++    /// mapping to each potential match. Binary search is used only after the
++    /// complete ordering proof; unproven inputs still enumerate every group.
++    /// Retain original ordinal/style and never silently discard fragments.
++    fn candidate_indices(&self, bounds: Range<usize>) -> Range<usize> {
++        let data = &self.0;
++        if !data.ordered { return 0..data.ends.len(); }
++        if bounds.is_empty() { return 0..0; }
++        let first = data.ends.partition_point(|&end| data.ranges[end - 1].end <= bounds.start);
++        let after = (first..data.ends.len()).len();
++        // Partition over end-offsets; obtain the corresponding first offset
++        // by searching a virtual index without constructing an interval vector.
++        let mut l = first;
++        let mut h = first + after;
++        while l < h {
++            let m = l + (h - l) / 2;
++            if self.group(m)[0].start < bounds.end { l = m + 1; } else { h = m; }
++        }
++        first..l
++    }
++
++    pub(in crate::markdown) fn intersecting<'a>(&'a self, map: &super::SpanMap)
++        -> impl Iterator<Item = (usize, &'a [Range<usize>], &'a Highlight)> + 'a
++    {
++        let bounds = map.0.iter().fold(usize::MAX..0, |a, e|
++            a.start.min(e.src_start as usize)..a.end.max(e.src_end as usize));
++        self.candidate_indices(bounds).map(move |i| (i, self.group(i), self.style(i)))
++    }
++}
++
++#[cfg(test)]
++mod highlight_set_tests {
++    use super::*;
++
++    #[test]
++    fn interval_narrowing_preserves_all_ordinals_and_fragments() {
++        let set = HighlightSet::new([
++            vec![0..2], vec![3..4, 6..8], vec![8..10], vec![12..15],
++        ]);
++        assert_eq!(set.candidate_indices(4..7), 1..2);
++        assert_eq!(set.candidate_indices(8..12), 2..3);
++        assert_eq!(set.candidate_indices(0..1), 0..1);
++        assert_eq!(set.candidate_indices(16..17), 4..4);
++        assert_eq!(set.group(1), &[3..4, 6..8]);
++        let cloned = set.clone();
++        assert!(std::rc::Rc::ptr_eq(&set.0, &cloned.0));
++        assert_eq!(rune::memo::digest(&set), rune::memo::digest(&cloned));
++    }
++
++    #[test]
++    fn arbitrary_order_and_empty_groups_keep_original_semantics() {
++        let custom = Highlight::new().key("custom");
++        let set = HighlightSet::new([
++            (vec![100..110], Highlight::new()),
++            (vec![], custom.clone()),
++            (vec![10..15, 18..20], Highlight::current()),
++        ]);
++        assert_eq!(set.candidate_indices(10..11), 0..3);
++        assert!(set.group(1).is_empty());
++        assert_eq!(set.style(1), &custom);
++        assert_eq!(set.style(2), &Highlight::current());
++        let same = HighlightSet::new([
++            (vec![100..110], Highlight::new()),
++            (vec![], custom),
++            (vec![10..15, 18..20], Highlight::current()),
++        ]);
++        assert_eq!(rune::memo::digest(&set), rune::memo::digest(&same));
++        let different = HighlightSet::new([vec![100..110], vec![], vec![10..15, 18..20]]);
++        assert_ne!(rune::memo::digest(&set), rune::memo::digest(&different));
++    }
++
++    #[test]
++    fn dense_ordered_ranges_use_only_intersecting_groups() {
++        let set = HighlightSet::new((0..1_263_285usize).map(|i| i*3..i*3+1));
++        assert!(set.0.ordered);
++        assert!(set.0.styles.is_none());
++        for i in [0, 10, 4096, 63_000, 1_263_284] {
++            assert_eq!(set.candidate_indices(i*3..i*3+1), i..i+1);
++            assert_eq!(set.group(i), &[i*3..i*3+1]);
++        }
++    }
++}
+diff --git a/crates/rune-kit-core/src/markdown/render/inline.rs b/crates/rune-kit-core/src/markdown/render/inline.rs
+index 63268f00ff07ac73ed0ae48a60570c6f8cf31af0..32bc1d33f49d0ad3c8b2b8b90151eff35976e11a 100644
+--- a/crates/rune-kit-core/src/markdown/render/inline.rs
++++ b/crates/rune-kit-core/src/markdown/render/inline.rs
+@@ -568,7 +568,7 @@ impl Renderer<'_> {
+     pub(in crate::markdown) fn text_highlights_ranked(&self, text: &str, map: Option<&SpanMap>) -> Vec<(TextHighlight, u8)> {
+         let Some(map) = map.filter(|_| !self.highlights.is_empty()) else { return Vec::new() };
+         let mut out = Vec::new();
+-        for (idx, (src_ranges, hl)) in self.highlights.iter().enumerate() {
++        for (idx, src_ranges, hl) in self.highlights.intersecting(map) {
+             let mapped = map.map_ranges(src_ranges, text);
+             let Some((last, prefix)) = mapped.split_last() else { continue };
+             let rank = if hl.current {

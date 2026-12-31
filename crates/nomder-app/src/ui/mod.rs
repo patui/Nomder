@@ -68,6 +68,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Follow the OS reduced-motion preference; decoded images reload under the new policy.
     if crate::animated_images::set_reduced_motion(cx.system_reduced_motion()) {
         s.image_handles.borrow_mut().clear();
+        s.preview_search.invalidate_surface();
         s.remote_images.borrow_mut().forget_decoded();
         // The reloaded first frames finish decoding in the background. Readiness is
         // tracked as a count, so the replacements can settle on the same count as the
@@ -102,14 +103,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = s.active_doc();
-    let show_find = s.find_open && d.is_some_and(|d| d.mode.preview() || d.mode == Mode::Live || s.replace_available());
+    let show_find = panels::find_visible(s);
     let hits = if show_find && d.is_some_and(|d| d.large.is_none()) {
-        d.map(|d| s.preview_search.hits(d, &s.query.text, s.find_options()))
+        d.map(|d| s.preview_search.lookup(d, &s.query.text, s.find_options()))
     } else {
         s.preview_search.clear();
         None
     };
-    let count = hits.as_ref().map_or(0, |hits| hits.len());
+    let visible_hits = hits.as_ref().and_then(crate::workspace::FindResult::hits);
     let mut overlays = Vec::new();
     let bar = chrome::top_bar(s, &k, &p, &mut overlays).key("workspace-top-bar");
     s.remote_images.borrow_mut().live_document(
@@ -140,7 +141,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(d) = d {
         let editor = || typography::editor_pane(editor::pane(s, &k, p.reading));
         let reading = || continuous::pane(s, &k, p.reading)
-            .unwrap_or_else(|| preview::pane(s, &k, p.reading, hits.as_deref()));
+            .unwrap_or_else(|| preview::pane(s, &k, p.reading, visible_hits));
         let reading = || typography::preview_pane(reading());
         let id = d.id;
         let document = match d.mode {
@@ -270,7 +271,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if show_find {
         content = content.child(
-            panels::find_panel(s, count)
+            panels::find_panel(s, hits.as_ref())
                 .key("find-panel")
                 .transition(motion.panel_transition())
                 .token_motion(motion.overlay),

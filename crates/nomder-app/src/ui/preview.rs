@@ -425,6 +425,37 @@ pub(super) fn content_padding(split: bool) -> f32 {
 }
 
 pub(super) fn pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
+    let d = s.active_doc().expect("pane requires an active tab");
+    // Same scope as async document Find; small and paged previews retain the
+    // existing renderer entrypoint. A text-input commit is not a document
+    // projection commit. Reuse the actual scrollport subtree for unchanged
+    // presentation, preserving Rune's virtual rows, selection and handlers.
+    if super::panels::find_visible(s) && crate::workspace::PreviewSearch::asynchronous(d)
+        && windowed(d) && d.mode.preview() {
+        let split = d.mode == Mode::Split;
+        let revision = d.preview_revision;
+        let style = s.preview_style.selected() == Style::GitHub;
+        let color_bits = |c: Color| [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()];
+        let version = (
+            (d.preview_identity(), revision, split, &d.path,
+             d.reading_position.body_widths[usize::from(split)]),
+            (s.theme.resolved(), style, s.appearance.preview_revision(), k.text_scale().to_bits(),
+             color_bits(reading_bg), k.forced.map(color_bits)),
+            (s.preview_search.surface_stamp(), s.remote_images_enabled,
+             frontmatter_collapsed(d.preview_identity()),
+             crate::animated_images::reduced_motion(),
+             rune_kit::mermaid::web_ready_generation(),
+             rune_kit::syntax::web_ready_generation()),
+            (s.code_copy().visible(d), d.code_blocks.visible(revision, hits),
+             d.code_blocks.wrap_overrides(revision)),
+        );
+        return rune::memo(format!("preview-retained-{}", d.id), version,
+            || build_pane(s, k, reading_bg, hits)).grow(1.).h_full().min_w(0.);
+    }
+    build_pane(s, k, reading_bg, hits)
+}
+
+fn build_pane(s: &State, k: &Kit, reading_bg: Color, hits: Option<&Hits>) -> El {
     let t = super::theme::tok_for(s);
     let d = s.active_doc().expect("pane requires an active tab");
     let base = d

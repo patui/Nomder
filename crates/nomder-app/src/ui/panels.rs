@@ -1,5 +1,5 @@
 use super::controls::button;
-use crate::workspace::{Mode, State};
+use crate::workspace::{FindResult, Hits, Mode, State};
 use rune::{
     El, TextEdit, Tx, row, text, text_input,
     tok::{self, type_},
@@ -37,6 +37,9 @@ fn input_style(input: El, t: tok::Theme) -> El {
 /// Reset navigation after the query or an option changes.
 fn reset_find_results(s: &mut State) {
     s.search_index = None;
+    s.preview_search.clear_steps();
+    s.preview_search.reveal_after_mode.set(None);
+    s.preview_search.reveal_epoch.set(s.preview_search.reveal_epoch.get().wrapping_add(1));
     if let Some(r) = s.active_doc_mut().and_then(|d| d.large.as_mut()) {
         // Drop any in-flight or shown large-file hit computed under the old query/options.
         r.invalidate_disk_find();
@@ -48,7 +51,11 @@ fn reset_find_results(s: &mut State) {
     }
 }
 
-pub(super) fn find_panel(s: &State, count: usize) -> El {
+pub(crate) fn find_visible(s: &State) -> bool {
+    s.find_open && s.active_doc().is_some_and(|d| d.mode.preview() || d.mode == Mode::Live || s.replace_available())
+}
+
+pub(super) fn find_panel(s: &State, result: Option<&FindResult>) -> El {
     use rune::col;
     let t = super::theme::tok_for(s);
     let label = if s.active_doc().expect("pane requires an active tab").large.is_some() {
@@ -74,7 +81,7 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
             )
                 .on_edit(|s: &mut State| &mut s.query)
                 .on_input_key(|s: &mut State, ev, tx| {
-                    if ev.key == rune::Key::Enter && s.active_doc().is_some_and(|d| d.large.is_some()) {
+                    if ev.key == rune::Key::Enter && s.active_doc().is_some_and(|d| d.large.is_some() || d.mode.preview() || d.mode == Mode::Live) && !s.query.is_composing() {
                         find_step(s, tx, !ev.mods.shift);
                         true
                     } else {
@@ -98,7 +105,12 @@ pub(super) fn find_panel(s: &State, count: usize) -> El {
         .child(
             text(if let Some(r) = s.active_doc().expect("pane requires an active tab").large.as_ref() {
                 if r.find.is_some() { "Searching…".to_owned() } else { String::new() }
-            } else { count.to_string() })
+            } else { match result {
+                Some(FindResult::Pending) => "Searching…".to_owned(),
+                Some(FindResult::Failed) => "Search failed".to_owned(),
+                Some(FindResult::Ready(hits)) => hits.len().to_string(),
+                None => "0".to_owned(),
+            } })
                 .key("find-count")
                 .font(type_::LABEL)
                 .color(t.text_secondary),
@@ -218,7 +230,15 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
     if !d.mode.preview() || d.literal_page() {
         return;
     }
-    let hits = s.preview_search.hits(d, &s.query.text, s.find_options());
+    let result = s.preview_search.lookup(d, &s.query.text, s.find_options());
+    let hits = match &result {
+        FindResult::Pending => {
+            s.preview_search.queue_step(d.mode, s.search_index, forward);
+            return;
+        }
+        FindResult::Failed => return,
+        FindResult::Ready(hits) => hits,
+    };
     let count = hits.len();
     if count == 0 {
         return;
@@ -229,6 +249,15 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         (Some(current), true) => (current % count + 1) % count,
         (Some(current), false) => (current % count + count - 1) % count,
     };
+    reveal_find_index(s, hits, index, tx);
+    // Selection is navigation state; highlights already represent every hit.
+    tx.live_only();
+}
+
+/// Exact current result, shared by immediate and deferred navigation.
+fn reveal_find_index(s: &mut State, hits: &Hits, index: usize, tx: &mut Tx) {
+    let Some(d) = s.active_doc().filter(|d| d.mode.preview() && !d.literal_page()) else { return };
+    if index >= hits.len() { return; }
     let mark = Markdown::highlight_key(index);
     if super::preview::windowed(d)
         && let Some(range) = hits[index].first()
@@ -246,9 +275,28 @@ pub(crate) fn find_step(s: &mut State, tx: &mut Tx, forward: bool) {
         tx.scroll_into_view(mark);
     }
     s.search_index = Some(index);
-    // Selection is navigation state; the highlights already represent every
-    // hit. Let Rune move/mount the target without rebuilding the document.
-    tx.live_only();
+}
+
+/// Poll before rendering the frame, so the result and any requested navigation
+/// become visible together. No stale result is ever returned by lookup.
+pub(crate) fn poll_background_find(s: &mut State, tx: &mut Tx) -> bool {
+    if !find_visible(s) || s.settings.is_open() || s.history.workbench.open() {
+        s.preview_search.clear();
+        return false;
+    }
+    let Some(d) = s.active_doc().filter(|d| d.large.is_none()) else {
+        s.preview_search.clear();
+        return false;
+    };
+    let (changed, steps) = s.preview_search.poll(d, &s.query.text, s.find_options());
+    if let Some(delay) = s.preview_search.poll_delay() { tx.wake_after(delay); }
+    if let Some(steps) = steps
+        && let FindResult::Ready(hits) = s.preview_search.lookup(d, &s.query.text, s.find_options())
+        && let Some(index) = steps.index(d.mode, hits.len())
+    {
+        reveal_find_index(s, &hits, index, tx);
+    }
+    changed
 }
 
 /// After a Preview/Split switch, keep the active Find match visible (#12).
@@ -283,8 +331,9 @@ pub(crate) fn reveal_find_match_after_mode_switch(s: &mut State, id: u64, tx: &m
         s.preview_search.reveal_after_mode.set(None);
         return;
     }
-    let hits = s.preview_search.hits(d, &s.query.text, s.find_options());
-    if index >= hits.len() {
+    let result = s.preview_search.lookup(d, &s.query.text, s.find_options());
+    if matches!(&result, FindResult::Pending) { return; }
+    if result.hits().is_none_or(|hits| index >= hits.len()) {
         s.preview_search.reveal_after_mode.set(None);
         return;
     }
@@ -330,7 +379,8 @@ pub(crate) fn reveal_find_match_after_mode_switch(s: &mut State, id: u64, tx: &m
 /// Scroll the preview so Find match `index` is visible (centred), like Find navigation.
 fn reveal_find_match(s: &mut State, id: u64, index: usize, tx: &mut Tx) {
     let Some(d) = s.active_doc().filter(|d| d.id == id) else { return };
-    let hits = s.preview_search.hits(d, &s.query.text, s.find_options());
+    let result = s.preview_search.lookup(d, &s.query.text, s.find_options());
+    let Some(hits) = result.hits() else { return };
     if index >= hits.len() {
         return;
     }

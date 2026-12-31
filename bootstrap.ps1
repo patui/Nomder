@@ -28,6 +28,33 @@ if ($found -cne $rev) {
     $status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
 }
 
+
+# Find highlight geometry (#298): independent outermost source overlay.
+$script:findOverlay = [ordered]@{}
+$findPresent = 0
+foreach ($line in (Get-Content -LiteralPath 'patches/rune-find-highlight-index.lock')) {
+    $fields = @($line -csplit "`t")
+    if ($fields.Count -ne 3 -or $fields[0] -cnotin @('crates/rune-kit-core/src/markdown.rs','crates/rune-kit-core/src/markdown/builder.rs','crates/rune-kit-core/src/markdown/highlight.rs','crates/rune-kit-core/src/markdown/render/inline.rs') -or
+        $fields[1] -cnotmatch '^[0-9a-f]{40}$' -or $fields[2] -cnotmatch '^[0-9a-f]{40}$' -or $fields[1] -ceq $fields[2] -or $script:findOverlay.Contains($fields[0])) {
+        Refuse-Rune 'invalid Find highlight overlay lock entry'
+    }
+    $findPath = $fields[0]
+    $file = Get-Item -LiteralPath "deps/rune/$findPath" -Force -ErrorAction SilentlyContinue
+    if ($null -eq $file -or $file -isnot [System.IO.FileInfo] -or ($file.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        Refuse-Rune "modified source $findPath"
+    }
+    $blob = Invoke-Git -C deps/rune hash-object "--path=$findPath" $findPath
+    if ($blob -ceq $fields[2]) { $findPresent++ }
+    $pristine = Invoke-Git -C deps/rune rev-parse "HEAD:$findPath"
+    $script:findOverlay[$findPath] = [pscustomobject]@{Before=$fields[1]; After=$fields[2]; Extra=($pristine -ceq $fields[1])}
+}
+if ($script:findOverlay.Count -ne 4) { Refuse-Rune 'incomplete Find highlight overlay lock' }
+if ($findPresent -ne 0 -and $findPresent -ne $script:findOverlay.Count) {
+    Refuse-Rune 'only part of the Find highlight overlay is applied'
+}
+$script:findReady = $findPresent -eq $script:findOverlay.Count
+$script:findNormalize = $script:findReady
+
 # Preview table borders (#130): final overlay. Present the prerequisite blobs to
 # the existing verifier without rewriting an already prepared dependency tree.
 $script:borderOverlay = [ordered]@{}
@@ -58,18 +85,27 @@ function Invoke-Git {
     & git @gitArgs | ForEach-Object {
         $value = $_
         $hide = $false
-        if ($script:borderNormalize -and @($gitArgs).Count -eq 5 -and $gitArgs[0] -ceq '-C' -and $gitArgs[1] -ceq 'deps/rune' -and $gitArgs[2] -ceq 'hash-object') {
-            $borderKey = [string]$gitArgs[4]
-            if ($script:borderOverlay.Contains($borderKey) -and $value -ceq $script:borderOverlay[$borderKey].After) {
-                $value = $script:borderOverlay[$borderKey].Before
+        if (@($gitArgs).Count -eq 5 -and $gitArgs[0] -ceq '-C' -and $gitArgs[1] -ceq 'deps/rune' -and $gitArgs[2] -ceq 'hash-object') {
+            $sourceKey = [string]$gitArgs[4]
+            if ($script:findNormalize -and $script:findOverlay.Contains($sourceKey) -and $value -ceq $script:findOverlay[$sourceKey].After) {
+                $value = $script:findOverlay[$sourceKey].Before
             }
-        } elseif ($script:borderNormalize -and @($gitArgs).Count -ge 3 -and $gitArgs[0] -ceq '-C' -and $gitArgs[1] -ceq 'deps/rune' -and $gitArgs[2] -ceq 'status') {
-            if ($value -ceq ' M crates/rune-kit-core/src/markdown/table/rows.rs') { $hide = $true }
+            if ($script:borderNormalize -and $script:borderOverlay.Contains($sourceKey) -and $value -ceq $script:borderOverlay[$sourceKey].After) {
+                $value = $script:borderOverlay[$sourceKey].Before
+            }
+        } elseif (@($gitArgs).Count -ge 3 -and $gitArgs[0] -ceq '-C' -and $gitArgs[1] -ceq 'deps/rune' -and $gitArgs[2] -ceq 'status') {
+            if ($script:borderNormalize -and $value -ceq ' M crates/rune-kit-core/src/markdown/table/rows.rs') { $hide = $true }
+            if ($script:findNormalize) {
+                foreach ($path in $script:findOverlay.Keys) {
+                    if ($script:findOverlay[$path].Extra -and $value -ceq " M $path") { $hide = $true; break }
+                }
+            }
         }
         if (!$hide) { $value }
     }
     if ($LASTEXITCODE -ne 0) { throw "Git failed: $args" }
 }
+
 $status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
 
 # Match the Bash overlay verifier: only this exact new untracked source is
@@ -120,6 +156,7 @@ $expected = @()
 $ready = @()
 $pending = @()
 $upgrade = $null
+$findIncrementalUpgrade = $null
 $tableUpgrade = $null
 $staticWindowUpgrade = $null
 $emptyCellsUpgrade = $null
@@ -141,10 +178,17 @@ foreach ($line in $lock[1..($lock.Count - 1)]) {
         $ready += $piece
     } elseif ($piece -ceq 'rune-verified-preview-find.patch' -and
               $path -ceq 'crates/rune-kit-core/src/markdown/find.rs' -and
-              $blob -ceq '0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6' -and $patched -ceq 'd352219da2e7f366c1b32e4647ce4a44bfc59f93') {
+              $blob -ceq '0b63cdb6b5dee0590e71dcb9d2af9d0bf86a48a6' -and $patched -ceq '05a3936ac92a962b4df1225c378c180b152952ac') {
         $expected += " M $path"
         $ready += $piece
         $upgrade = Join-Path $PSScriptRoot 'patches/rune-verified-preview-find-dialect-upgrade.patch'
+        $findIncrementalUpgrade = Join-Path $PSScriptRoot 'patches/rune-verified-preview-find-incremental-upgrade.patch'
+    } elseif ($piece -ceq 'rune-verified-preview-find.patch' -and
+              $path -ceq 'crates/rune-kit-core/src/markdown/find.rs' -and
+              $blob -ceq 'd352219da2e7f366c1b32e4647ce4a44bfc59f93' -and $patched -ceq '05a3936ac92a962b4df1225c378c180b152952ac') {
+        $expected += " M $path"
+        $ready += $piece
+        $findIncrementalUpgrade = Join-Path $PSScriptRoot 'patches/rune-verified-preview-find-incremental-upgrade.patch'
     } elseif ($piece -ceq 'rune-adaptive-tables.patch' -and
               $path -ceq 'crates/rune-kit-core/src/markdown/cache.rs' -and
               $blob -ceq '36e39d41162f39444d9cfe21074cb83cb8313bdb') {
@@ -238,6 +282,10 @@ if ($patches.Count -gt 0) {
     Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error @patches
     Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error @patches
 }
+if ($null -ne $findIncrementalUpgrade) {
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $findIncrementalUpgrade
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $findIncrementalUpgrade
+}
 # A fresh or migrated checkout reaches the previously shipped table renderer first;
 # upgrade that exact blob so every Preview table row keeps its empty cells.
 if ((Invoke-Git -C deps/rune hash-object --path=crates/rune-kit-core/src/markdown/table.rs crates/rune-kit-core/src/markdown/table.rs) -ceq '781e0a963ca0814325551e2ede377feadad1eae1') {
@@ -314,6 +362,28 @@ if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -c
     Refuse-Rune 'Preview table border patch status did not match the lock'
 }
 
+# Apply and verify the last Find highlight overlay.
+$script:findNormalize = $false
+if (!$script:findReady) {
+    foreach ($path in $script:findOverlay.Keys) {
+        if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $script:findOverlay[$path].Before) {
+            Refuse-Rune "patch output did not match the Find highlight base for $path"
+        }
+    }
+    $overlay = Join-Path $PSScriptRoot 'patches/rune-find-highlight-index.patch'
+    Invoke-Git -C deps/rune apply --check --ignore-space-change --whitespace=error $overlay
+    Invoke-Git -C deps/rune apply --ignore-space-change --whitespace=error $overlay
+}
+foreach ($path in $script:findOverlay.Keys) {
+    if ((Invoke-Git -C deps/rune hash-object "--path=$path" $path) -cne $script:findOverlay[$path].After) {
+        Refuse-Rune "patch output did not match the Find highlight lock for $path"
+    }
+    if ($expected -cnotcontains " M $path") { $expected += " M $path" }
+}
+$status = @(Invoke-Git -C deps/rune status --porcelain=v1 --untracked-files=all)
+if ($expected.Count -ne $status.Count -or ($status | Where-Object { $expected -cnotcontains $_ })) {
+    Refuse-Rune 'Find highlight patch status did not match the lock'
+}
 if ($PrepareOnly) { return }
 $cargoArgs = @('build', '--locked', '--release')
 if ($ResizeDiagnostics) { $cargoArgs += @('--features', 'rune/frame-profile') }

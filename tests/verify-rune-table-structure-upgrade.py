@@ -25,6 +25,10 @@ BORDER_PATCH = ROOT / "patches/rune-preview-table-borders.patch"
 for row in (ROOT / "patches/rune-preview-table-borders.lock").read_text().splitlines():
     border_path, _, border_after = row.split("	")
     FINAL[border_path] = border_after
+FIND_HIGHLIGHT_PATCH = ROOT / "patches/rune-find-highlight-index.patch"
+for row in (ROOT / "patches/rune-find-highlight-index.lock").read_text().splitlines():
+    find_path, _, find_after = row.split("\t")
+    FINAL[find_path] = find_after
 # Issue 162: placement identity is applied over the windowed Markdown rows.
 FINAL["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
 ENGINE = {

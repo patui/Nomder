@@ -29,6 +29,10 @@ BORDER_PATCH = ROOT / "patches/rune-preview-table-borders.patch"
 for row in (ROOT / "patches/rune-preview-table-borders.lock").read_text().splitlines():
     border_path, _, border_after = row.split("	")
     FINAL[border_path] = border_after
+FIND_HIGHLIGHT_PATCH = ROOT / "patches/rune-find-highlight-index.patch"
+for row in (ROOT / "patches/rune-find-highlight-index.lock").read_text().splitlines():
+    find_path, _, find_after = row.split("\t")
+    FINAL[find_path] = find_after
 # Issue 162: placement identity is applied over the windowed Markdown rows.
 FINAL["crates/rune-kit-core/src/markdown/render/blocks/window.rs"] = "223f88877e6b0ee5d212695aa0564030d6132537"
 
@@ -89,6 +93,7 @@ def suite(binary, seed, autocrlf):
         def remove_overlay():
             # Standalone old base patch tests must not leave the final overlay
             # on a deliberately incomplete prerequisite.
+            git("apply", "--reverse", "--ignore-space-change", str(FIND_HIGHLIGHT_PATCH))
             git("apply", "--reverse", "--ignore-space-change", str(BORDER_PATCH))
             git("apply", "--reverse", "--ignore-space-change", str(TABLE_PATCH))
 
@@ -100,6 +105,23 @@ def suite(binary, seed, autocrlf):
         for path, (data, stamp) in files.items():
             assert (repo / path).read_bytes() == data
             assert (repo / path).stat().st_mtime_ns == stamp
+
+        # Upgrade an exact old complete dependency and reject partial, dirty or
+        # staged new Find overlay blobs without modifying any working file.
+        git("apply", "--reverse", "--ignore-space-change", str(FIND_HIGHLIGHT_PATCH))
+        bootstrap()
+        assert_complete()
+        for find_path in ("crates/rune-kit-core/src/markdown.rs",
+                          "crates/rune-kit-core/src/markdown/highlight.rs"):
+            saved = (repo / find_path).read_bytes()
+            git("apply", "--reverse", "--ignore-space-change", f"--include={find_path}", str(FIND_HIGHLIGHT_PATCH))
+            expect_preserved()
+            (repo / find_path).write_bytes(saved + b"\n// unrelated Find edit\n")
+            expect_preserved()
+            (repo / find_path).write_bytes(saved)
+            git("add", find_path)
+            expect_preserved()
+            git("restore", "--staged", "--", find_path)
 
         # Upgrade the previous release and reject partial or locally edited borders.
         git("apply", "--reverse", "--ignore-space-change", str(BORDER_PATCH))
@@ -117,6 +139,12 @@ def suite(binary, seed, autocrlf):
         git("add", border_rows)
         expect_preserved()
         git("restore", "--staged", "--", border_rows)
+
+        # The previous verified Find blob is an independent upgrade, including
+        # an already-patched table overlay. Only that exact blob is accepted.
+        git("apply", "--reverse", "--ignore-space-change", str(ROOT / "patches/rune-verified-preview-find-incremental-upgrade.patch"))
+        bootstrap()
+        assert_complete()
 
         # Unrelated additions, staged hashes and subtle unrelated modifications
         # in the same tracked source remain protected.

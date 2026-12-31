@@ -115,6 +115,24 @@ fn verify_rune_patch() {
         blobs.insert(*source, *after);
         preview_border_blobs.insert(*source, *after);
     }
+    let find_highlights = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../patches/rune-find-highlight-index.lock"));
+    println!("cargo:rerun-if-changed=../../patches/rune-find-highlight-index.lock");
+    println!("cargo:rerun-if-changed=../../patches/rune-find-highlight-index.patch");
+    let mut find_paths = BTreeSet::new();
+    for row in find_highlights.lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [source, before, after] = fields.as_slice() else { panic!("{HINT}") };
+        assert!(source.starts_with("crates/rune-") && source.ends_with(".rs")
+            && source.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+            && is_hash(before) && is_hash(after) && before != after && find_paths.insert(*source), "{HINT}");
+        let prior = match blobs.get(source) {
+            Some(value) => (*value).to_owned(),
+            None => git(&["rev-parse", &format!("HEAD:{source}")]).trim().to_owned(),
+        };
+        assert_eq!(&prior, before, "{HINT}");
+        blobs.insert(*source, *after);
+    }
+    assert!(!find_paths.is_empty(), "{HINT}");
     let mut expected = BTreeSet::new();
     for (source, patched) in blobs {
         println!("cargo:rerun-if-changed={RUNE}/{source}");

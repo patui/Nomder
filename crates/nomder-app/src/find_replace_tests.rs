@@ -630,3 +630,47 @@ fn source_mode_find_count_follows_typing_undo_and_redo_while_find_is_open() {
     assert_eq!(source(&rt), "ALPHA alpha ALPHA\nalpha");
     assert_eq!(count(&rt), "4", "Redo must refresh the Find count");
 }
+
+// #298: the Source mode content revision changes even when the preview key's
+// length and preview revision remain exactly the same. Both resident Find paths
+// must refuse that stale cached parse, not merely invalidate the query result.
+#[test]
+fn source_same_size_replace_after_warm_preview_never_reuses_old_parse() {
+    fn await_count(rt: &mut Runtime<State>, wanted: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+        loop {
+            rt.frame(1.0 / 60.0);
+            if count(rt) == wanted { return; }
+            assert!(std::time::Instant::now() < deadline, "expected {wanted}, saw {}", count(rt));
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+    }
+    let f = Fixture::new();
+    for n in [1700, 3300] {
+        let raw = format!("# Find cache\n\n{}\nReplaceToken **end** [link](https://invalid.test/ReplaceToken)\n",
+            "Ordinary paragraph with **bold** and CJK 字符.\n\n".repeat(n));
+        let expected = raw.replace("ReplaceToken", "ChangedToken");
+        assert_eq!(expected.len(), raw.len());
+        let mut rt = runtime(&[f.file(&format!("same-size-{n}.md"), &raw)]);
+        settle(&mut rt);
+        assert!(rt.state.active_doc().unwrap().preview_key().is_some());
+        open_find(&mut rt, "ReplaceToken");
+        await_count(&mut rt, "1");
+        rt.click("close-find"); settle(&mut rt);
+        source_mode(&mut rt);
+        open_replace(&mut rt, "ReplaceToken", "ChangedToken");
+        await_count(&mut rt, "1");
+        let preview_revision = rt.state.active_doc().unwrap().preview_revision;
+        rt.click("replace-all"); settle(&mut rt);
+        assert_eq!(source(&rt), expected);
+        assert_eq!(rt.state.active_doc().unwrap().preview_revision, preview_revision);
+        await_count(&mut rt, "0");
+        rt.click("input"); settle(&mut rt);
+        chord(&mut rt, 'z', false);
+        assert_eq!(source(&rt), raw);
+        await_count(&mut rt, "1");
+        chord(&mut rt, 'z', true);
+        assert_eq!(source(&rt), expected);
+        await_count(&mut rt, "0");
+    }
+}
