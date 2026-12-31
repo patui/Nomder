@@ -1,6 +1,6 @@
 # Native window materials (#301) — Phase A source audit
 
-Status: **research and isolated proof; no product behavior changed yet**.
+Status: **source audit, isolated probes and independent preference domain; no product UI behavior changed yet**.
 
 - Nomder master: `f5a91ad4b482a7e01d213cd22551cca88cbaea10`.
 - Rune pinned: `60cc4d6173295bc40ed772d48fe60587ee4b1669`, verified via `patches/rune.lock` and isolated `./bootstrap.sh --prepare-only`.
@@ -34,3 +34,30 @@ Status: **research and isolated proof; no product behavior changed yet**.
 ## Proof boundaries
 
 No physical Windows ARM64/x64 or macOS measurements are available from source audit. Do not label the phase as product-ready or silently replace GPU path. The opt-in setting remains gated on successful real platform acceptance; safe Solid remains the default.
+
+## Phase A1 / B0 checkpoint
+
+The task branch contains two minimal Runnable Rune examples and a platform-neutral preference foundation. Neither example is a Nomder editor window and no default window behavior is changed.
+
+- `cargo test --locked --example native_material_probe --example native_glass_probe -- --test-threads=1`: six focused probe tests passed in the final headless run. Real Rune view trees were constructed and controls clicked in Runtime. A headless injected whole-window accepted value yields independently tinted panels, glyph text and group opacity both remain 1.0; unfocus, GPU/CPU downgrade and Reduce Transparency return solid on the next simulated frame. A macOS-material request on non-macOS stays opaque. Native OS acceptance is **not** established by injected Runtime observations.
+- The initial headless assertion failed (opaque surface remained after synthetic backdrop change). Retest explicitly establishes synthetic surface transparency, and surface material transitions use `Spring::NONE` so the fallback cannot be slowly animated. The first failure is preserved in private QA records; all six tests passed on the final single-frame synthetic transition run. This does not establish native transition correctness.
+- Xorg dummy display attempts failed to create listeners; a minimal isolated AF_UNIX socket returned EPERM in this execution environment. Xvfb/Wayland compositor are not installed. Escalated local test also failed. No Linux real-window screenshot, compositor, latency, or first-frame acceptance is claimed.
+- `nomder_core::theme::material` defines a separate bounded `window-material-v1` store, Solid default, independent limits (sidebar 60–100%, editor 85–100%), validated atomic writes and monotonic material revision independent of typography/document state. Requested vs accepted vs macOS node request are distinct. The latter is not a statement about actual pixels. Existing theme-v1 and appearance-v1 formats are untouched. Settings command outcome uses the existing domain vocabulary.
+- The conservative SDR contrast-floor calculator uses both linear and encoded-sRGB blending over black/white backdrop extremes. For standard theme primary/secondary/muted text, the nominal 70% / 90% tint may need raising: for example Neutral Light approximately 80% / 90%, Neutral Dark approximately 98% / 97%. This is an engineering bound for unknown backgrounds, **not** the actual appearance of OS-tinted Acrylic/Glass. Real native material tint/contrast measurement may permit less restrictive floors; do not arbitrarily weaken accessibility, adjust unrelated colors, or advertise 70% everywhere.
+- Physical acceptance and final production integration remain open. Do not merge an incomplete feature merely because these isolated tests passed.
+
+### Reproduce the small proof on native hosts
+
+Use the exact branch and isolated build output. Prepare the pinned Rune checkout as documented in AGENTS.md. On Windows PowerShell set a dedicated `$env:CARGO_TARGET_DIR` then `./bootstrap.ps1 -PrepareOnly` (check script invocation on the current branch), and run:
+
+```text
+cargo run --locked --example native_material_probe
+```
+
+On macOS, `./bootstrap.sh --prepare-only` with independent CARGO_TARGET_DIR and:
+
+```text
+cargo run --locked --example native_glass_probe
+```
+
+On supported Linux Wayland use the first probe; X11, software GPU, unsupported compositor must stay Solid. The probes must not read/write real documents, apply startup policy, or change user accessibility settings. Use a synthetic fixture/wallpaper/behind-window pattern and capture requested vs observed material, both tint panes, actual foreground glyph contrast, focus, toggle on/off, resize/maximize/restore, startup and first present. Test the opaque default as a negative control; preserve screenshots and logs. Do not confuse the native material demo (which may recreate a native host) with Nomder's own #86/#176 startup/IME/viewport acceptance.

@@ -4,6 +4,7 @@
 //! Pure domain crate module: no GUI or platform rendering dependencies.
 
 pub mod generated;
+pub mod material;
 pub mod store;
 #[cfg(test)]
 mod tests;

@@ -2,8 +2,8 @@
 //!
 //! Reuses Nomder's existing domain stores and atomic wire formats. Does not
 //! introduce write-behind, redesign Settings UI, or move controls. The
-//! persisted Settings preferences (theme, appearance/typography, preview
-//! style, available view modes, remote image cache/offline) all report their
+//! persisted Settings preferences (theme, window material, appearance/typography,
+//! preview style, available view modes, remote image cache/offline) report their
 //! durable result through this shared vocabulary. Session-only status
 //! (autosave, draft recovery), platform actions (file associations) and
 //! diagnostic actions are not preferences and have no store.
@@ -11,7 +11,7 @@
 //! Pipeline per representative control: Intent → Validate → ApplyEffect →
 //! PersistOutcome, stamped by preference domain and a domain revision.
 
-use crate::{appearance, preview_style, theme, view_modes};
+use crate::{appearance, preview_style, theme, theme::material, view_modes};
 
 #[cfg(test)]
 mod tests;
@@ -20,6 +20,7 @@ mod tests;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum PreferenceDomain {
     Theme,
+    WindowMaterial,
     Appearance,
     PreviewStyle,
     ViewModes,
@@ -30,6 +31,7 @@ impl PreferenceDomain {
     pub const fn id(self) -> &'static str {
         match self {
             Self::Theme => "theme",
+            Self::WindowMaterial => "window_material",
             Self::Appearance => "appearance",
             Self::PreviewStyle => "preview_style",
             Self::ViewModes => "view_modes",
@@ -40,6 +42,7 @@ impl PreferenceDomain {
     pub const fn storage_file(self) -> &'static str {
         match self {
             Self::Theme => "theme-v1",
+            Self::WindowMaterial => "window-material-v1",
             Self::Appearance => "appearance-v1",
             Self::PreviewStyle => "preview-style-v1",
             Self::ViewModes => "view-modes-v1",
@@ -54,6 +57,9 @@ pub enum PreferenceKey {
     ThemeVariant,
     AppearanceMode,
     Contrast,
+    BackgroundMaterial,
+    SidebarOpacity,
+    EditorOpacity,
     PreviewStyle,
     EditorFamily,
     EditorSize,
@@ -73,6 +79,9 @@ impl PreferenceKey {
             Self::ThemeVariant => "theme_variant",
             Self::AppearanceMode => "appearance_mode",
             Self::Contrast => "contrast",
+            Self::BackgroundMaterial => "background_material",
+            Self::SidebarOpacity => "sidebar_opacity",
+            Self::EditorOpacity => "editor_opacity",
             Self::PreviewStyle => "preview_style",
             Self::EditorFamily => "editor_family",
             Self::EditorSize => "editor_size",
@@ -118,6 +127,24 @@ pub const CATALOG: &[PreferenceDescriptor] = &[
         key: PreferenceKey::Contrast,
         domain: PreferenceDomain::Theme,
         label: "Contrast",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::BackgroundMaterial,
+        domain: PreferenceDomain::WindowMaterial,
+        label: "Background Material",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::SidebarOpacity,
+        domain: PreferenceDomain::WindowMaterial,
+        label: "Sidebar Opacity",
+        restart_required: false,
+    },
+    PreferenceDescriptor {
+        key: PreferenceKey::EditorOpacity,
+        domain: PreferenceDomain::WindowMaterial,
+        label: "Editor Opacity",
         restart_required: false,
     },
     PreferenceDescriptor {
@@ -206,6 +233,7 @@ pub fn descriptor(key: PreferenceKey) -> Option<&'static PreferenceDescriptor> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingsIntent {
     Theme(theme::ThemePreference),
+    WindowMaterial(material::MaterialPreference),
     Appearance(appearance::Preferences),
     PreviewStyle(preview_style::Style),
     /// Show or hide one ordinary view mode.
@@ -242,6 +270,7 @@ impl SettingsIntent {
     pub const fn domain(&self) -> PreferenceDomain {
         match self {
             Self::Theme(_) => PreferenceDomain::Theme,
+            Self::WindowMaterial(_) => PreferenceDomain::WindowMaterial,
             Self::Appearance(_) => PreferenceDomain::Appearance,
             Self::PreviewStyle(_) => PreferenceDomain::PreviewStyle,
             Self::ViewMode { .. } => PreferenceDomain::ViewModes,
@@ -322,6 +351,7 @@ pub struct ApplyReport {
 pub fn validate(intent: &SettingsIntent) -> Result<(), ValidationError> {
     match intent {
         SettingsIntent::Theme(_)
+        | SettingsIntent::WindowMaterial(_)
         | SettingsIntent::PreviewStyle(_)
         | SettingsIntent::ViewMode { .. }
         | SettingsIntent::RemoteImage(_) => Ok(()),
@@ -401,6 +431,29 @@ pub fn apply_appearance(
             },
             persist_error: Some(message),
         }),
+    }
+}
+
+/// Persist a material preference without touching editor or typography revisions.
+/// The UI/native host separately handles requests and observes acceptance;
+/// this durable result does not claim that the compositor activated a material.
+pub fn apply_window_material(
+    store: &mut material::MaterialStore,
+    next: material::MaterialPreference,
+) -> ApplyReport {
+    let (outcome, persist_error) = match store.apply(next) {
+        Ok(material::MaterialPersist::Saved) => (PersistOutcome::Saved, None),
+        Ok(material::MaterialPersist::Unchanged) => (PersistOutcome::Unchanged, None),
+        Ok(material::MaterialPersist::InMemory) => (PersistOutcome::NoStorage, None),
+        Err(_) => (PersistOutcome::Failed, Some("Could not save background material preferences.".into())),
+    };
+    ApplyReport {
+        result: CommandResult {
+            domain: PreferenceDomain::WindowMaterial,
+            outcome,
+            domain_version: store.revision(),
+        },
+        persist_error,
     }
 }
 
