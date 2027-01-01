@@ -126,8 +126,7 @@ pub(super) fn pane(
     let d = s.active_doc().expect("active document");
     let id = d.id;
     let Some(l) = d.live.as_ref() else {
-        let waiting = text("Preparing Live Edit…");
-        return if paper.a < 1. { super::theme::material::surface(s, col().w_full().h_full().fill(paper).child(waiting)) } else { waiting };
+        return text("Preparing Live Edit…");
     };
     let target = InputTarget::bind(d).expect("mounted Live Edit");
     let prefs = s.appearance.current();
@@ -277,7 +276,6 @@ pub(super) fn pane(
         .h_full()
         .min_w(0.)
         .fill(paper);
-    pane = super::theme::material::surface(s, pane);
     #[cfg(feature = "table-structure-edit")]
     if !l.view.tables.is_empty() {
         pane = pane.on_layout_tx(move |s: &mut State, rect, tx| {

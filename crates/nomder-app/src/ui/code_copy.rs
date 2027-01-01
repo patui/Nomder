@@ -60,7 +60,6 @@ pub(crate) fn initial_slots() -> crate::state_slots::StateSlots {
     super::overlay::register_toast_slots(&mut slots);
     super::narrow::register_slots(&mut slots);
     super::motion::register_slots(&mut slots);
-    super::theme::material::register_slots(&mut slots);
     crate::workspace::search_index::register_slots(&mut slots);
     crate::workspace::residency::register_slots(&mut slots);
     crate::workspace::incremental_md::register_slots(&mut slots);
