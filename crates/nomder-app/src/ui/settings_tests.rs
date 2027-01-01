@@ -465,3 +465,88 @@ fn settings_view_mode_and_remote_image_changes_keep_existing_behavior() {
     settle(&mut rt);
     assert_eq!(rt.state.remote_images.borrow().enabled(true), before);
 }
+
+/// #303: the retired preference file is deliberately ignored, not migrated or
+/// deleted. Exercise startup with a real legacy profile in a child process so
+/// the test never changes process-wide environment for other test threads.
+#[test]
+fn retired_window_material_profile_keeps_all_modes_opaque() {
+    const CHILD_PROFILE: &str = "NOMDER_TEST_RETIRED_MATERIAL_PROFILE";
+    const LEGACY: &str = "nomder-window-material-v1\nmaterial=acrylic\nsidebar=70\neditor=90\n";
+    if let Some(profile) = std::env::var_os(CHILD_PROFILE) {
+        let profile = std::path::PathBuf::from(profile);
+        let mut rt = crate::app::build().headless_runtime((1200., 1000.), rune::Env::new(false, 1.));
+        assert!(rt.state.is_dark());
+        assert_eq!(rt.state.appearance.current().editor_size, 17);
+        rt.update(|s, _| {
+            s.open(&[profile.join("document.md")]);
+            s.set_workspace_visible(true);
+        });
+        rt.frame(0.);
+        settle(&mut rt);
+        let d = rt.state.active_doc().unwrap();
+        let (id, source) = (d.id, d.editor().text.clone());
+        for (mode, button) in [
+            (Mode::Editor, "mode-editor"),
+            (Mode::Live, "mode-live"),
+            (Mode::Split, "mode-split"),
+            (Mode::Preview, "mode-preview"),
+        ] {
+            rt.click(button);
+            // Let the pre-existing mode transition finish before inspecting opacity.
+            for _ in 0..80 { rt.frame(1.0 / 60.0); }
+            assert_eq!(rt.state.active_doc().unwrap().mode, mode);
+            let mut keys = vec!["workspace-content".to_string(), "workspace-top-bar".to_string()];
+            match mode {
+                Mode::Editor => keys.push(format!("editor-scroll-{id}")),
+                Mode::Live => keys.push("live-viewport".into()),
+                Mode::Split => {
+                    keys.push(format!("editor-scroll-{id}"));
+                    keys.push(format!("scroll-{id}"));
+                }
+                Mode::Preview => keys.push(format!("scroll-{id}")),
+            }
+            for key in keys {
+                let node = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+                    .unwrap_or_else(|| panic!("missing {key}"));
+                assert_eq!(node.fill.a, 1., "non-opaque surface: {key}");
+                assert_eq!(node.opacity, 1., "non-opaque group: {key}");
+            }
+            assert_eq!(rt.state.active_doc().unwrap().editor().text, source);
+        }
+        more(&mut rt, "settings");
+        assert!(rt.find("settings-theme-neutral").is_some());
+        assert!(rt.find("settings-dark").is_some());
+        for key in ["settings-material-solid", "settings-material-system", "settings-material-acrylic",
+                    "settings-material-mica", "settings-material-mica-alt", "settings-material-glass",
+                    "settings-sidebar-opacity", "settings-editor-opacity"] {
+            assert!(rt.find(key).is_none(), "retired control remains: {key}");
+        }
+        rt.click("settings-back");
+        settle(&mut rt);
+        assert_eq!(rt.state.active_doc().unwrap().editor().text, source);
+        assert_eq!(std::fs::read_to_string(profile.join("document.md")).unwrap(), source);
+        assert_eq!(std::fs::read_to_string(profile.join("window-material-v1")).unwrap(), LEGACY);
+        return;
+    }
+
+    let fixture = crate::menu_tests::Fixture::new();
+    fixture.file("window-material-v1", LEGACY);
+    fixture.file("theme-v1", "nomder-theme-v1\ntheme=neutral\nappearance=dark\ncontrast=standard\n");
+    fixture.file("appearance-v1", "nomder-appearance-v1\n17\n125\n\n\n");
+    fixture.file("document.md", "# Heading\n\nA **bold** sentence.\n");
+    let name = format!("{}::retired_window_material_profile_keeps_all_modes_opaque",
+        module_path!().split_once("::").unwrap().1);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env(CHILD_PROFILE, &fixture.0)
+        .env("NOMDER_STATE_DIR", &fixture.0)
+        .env_remove("NOMDER_DOCUMENTS_DIR")
+        .env("NOMDER_REMOTE_IMAGES", "0")
+        .env("NOMDER_AUTO_SAVE", "0")
+        .env("NOMDER_NATIVE_MATERIAL_EXPERIMENT", "1")
+        .output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && stdout.contains("1 passed"),
+        "child did not pass:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+}

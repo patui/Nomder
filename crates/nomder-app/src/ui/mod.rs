@@ -47,7 +47,7 @@ mod tab_picker;
 mod tab_window;
 mod tab_rename;
 mod snapshot_name;
-pub(crate) mod theme;
+mod theme;
 pub(crate) mod typography;
 #[cfg(test)]
 mod typography_tests;
@@ -85,9 +85,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = wt.kit;
     overlay::configure_focus(cx, &k);
     let t = wt.tok;
-    let base_palette = wt.palette;
-    let frame = theme::material::evaluate(s, cx, wt.resolved);
-    let p = base_palette;
+    let p = wt.palette;
     if s.settings.is_open() && s.pending_close.is_none() {
         return motion.apply_root(settings::page(s, cx, &k, &p));
     }
@@ -102,8 +100,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(history_view::render(s,&k,width.max(1.)));
         return motion.apply_root(overlay::mount_root(root, overlays));
     }
-    let p = frame.palette(base_palette);
-    let material_paints = frame.paints();
     let reading_bg = p.reading;
     let divider = p.divider;
     let d = s.active_doc();
@@ -171,11 +167,11 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         // in the document margin, rather than a permanently reserved rail.
         let document = if show_outline {
             row().key("document-with-outline").grow(1.).h_full().min_w(0.).min_h(0.)
-                .child(theme::material::surface(s,
+                .child(
                     outline::pane(s, &p, doc_width)
-                        .transition(if material_paints { rune::Transition::none() } else { motion.sidebar_transition() })
+                        .transition(motion.sidebar_transition())
                         .token_motion(motion.disclosure),
-                ))
+                )
                 .child(el().w(1.).h_full().fill(divider))
                 .child(document)
         } else {
@@ -198,7 +194,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             let band = formatting_toolbar::toolbar(s, &k, &p, doc_width, &mut overlays);
             slash::show(s, cx, &k, &mut overlays);
             col().key("format-document").grow(1.).h_full().min_h(0.).min_w(0.)
-                .child(theme::material::surface(s, band)).child(document)
+                .child(band).child(document)
         } else {
             document
         });
@@ -254,15 +250,13 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let workspace_radius = 12.;
     let bar = if show_files {
         let corners = [workspace_radius - 1., 0., 0., 0.];
-        bar.fill(if material_paints { p.top } else { reading_bg }).corners(corners).clip_corners(corners)
+        bar.fill(reading_bg).corners(corners).clip_corners(corners)
     } else { bar };
-    let bar = theme::material::surface(s, bar);
     let mut content = col().key("workspace-content")
         .grow(1.).h_full().min_w(0.).min_h(0.)
-        .fill(if material_paints { rune::Color::TRANSPARENT } else { reading_bg })
+        .fill(reading_bg)
         .child(bar)
         .child(el().w_full().h(1.).fill(divider));
-    content = theme::material::surface(s, content);
     if show_files {
         content = content.corners([workspace_radius, 0., 0., 0.])
             .border_sides([1., 0., 0., 1.], divider).border_layout();
@@ -337,7 +331,6 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )),
         );
     }
-    if material_paints && d.is_none() { body = body.fill(reading_bg); }
     content = content.child(body);
     if let Some(conflict) = conflict::banner(s, (width - sidebar_width).max(1.)) {
         content = content.child(conflict);
@@ -410,15 +403,14 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(files::width(width))
                 .h_full()
                 .min_h(0.)
-                .transition(if material_paints { rune::Transition::none() } else { motion.sidebar_transition() })
+                .transition(motion.sidebar_transition())
                 .token_motion(motion.disclosure)
-                .child(theme::material::surface(s, files::pane(s, &k, &p, &mut overlays))),
+                .child(files::pane(s, &k, &p, &mut overlays)),
         );
     }
-    let root = col().w_full().h_full().fill(if show_files { base_palette.top } else { base_palette.reading })
-        .child(theme::material::surface(s, window::titlebar(s, cx, &p)))
+    let root = col().w_full().h_full().fill(if show_files { p.top } else { reading_bg })
+        .child(window::titlebar(s, cx, &p))
         .child(shell.child(content));
-    let root = theme::material::surface(s, frame.root(root, base_palette.reading));
     let root = typography::root(root).on_drop_files(|s: &mut State, files, tx| {
         if s.settings.is_open() {
             settings::open_files(s, files, tx);
@@ -433,8 +425,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     files::trash_dialog(s,&k,&mut overlays);
     quick_open::render(s, &k, &mut overlays);
     overlay::render_toasts(s, &k, [width, height], &mut overlays);
-    // Drawers are overlays over the document; keep them opaque rather than stacking tint.
-    narrow::render_drawers(s, &k, &base_palette, [width, height], &mut overlays);
+    narrow::render_drawers(s, &k, &p, [width, height], &mut overlays);
     s.startup_note_first_frame();
     motion.apply_root(overlay::mount_root(root, overlays))
 }

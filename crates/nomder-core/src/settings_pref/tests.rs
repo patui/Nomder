@@ -27,7 +27,7 @@ impl Drop for Temp {
 
 #[test]
 fn catalog_covers_phase_a_keys_and_storage_files() {
-    assert_eq!(CATALOG.len(), 17);
+    assert_eq!(CATALOG.len(), 14);
     let mut seen = std::collections::BTreeSet::new();
     for row in CATALOG {
         assert!(seen.insert(row.key.id()), "duplicate key {}", row.key.id());
@@ -280,34 +280,4 @@ fn remote_image_toggles_report_queued_background_persistence() {
         RemoteImageSetting::from_index(1).map(RemoteImageSetting::key),
         Some(PreferenceKey::RemoteImageOffline)
     );
-}
-
-#[test]
-fn window_material_uses_independent_catalog_and_durable_result() {
-    let tmp = Temp::new("window-material");
-    let path = tmp.0.join("window-material-v1");
-    for key in [PreferenceKey::BackgroundMaterial, PreferenceKey::SidebarOpacity, PreferenceKey::EditorOpacity] {
-        let d = descriptor(key).expect("material preference");
-        assert_eq!(d.domain, PreferenceDomain::WindowMaterial);
-        assert_eq!(d.domain.storage_file(), "window-material-v1");
-    }
-    let p = material::MaterialPreference { choice: material::MaterialChoice::System, sidebar: 65, editor: 95 };
-    assert_eq!(SettingsIntent::WindowMaterial(p).domain(), PreferenceDomain::WindowMaterial);
-    assert!(validate(&SettingsIntent::WindowMaterial(p)).is_ok());
-    let mut store = material::MaterialStore::load(path.clone());
-    let report = apply_window_material(&mut store, p);
-    assert_eq!(report.result.outcome, PersistOutcome::Saved);
-    assert_eq!(report.result.domain_version, 1);
-    assert_eq!(material::MaterialStore::load(path).current(),p);
-    assert_eq!(apply_window_material(&mut store,p).result.outcome,PersistOutcome::Unchanged);
-    let blocked = tmp.0.join("blocked");
-    fs::create_dir(&blocked).unwrap();
-    let mut store = material::MaterialStore::load(blocked);
-    let report = apply_window_material(&mut store,p);
-    assert_eq!(report.result.outcome, PersistOutcome::Failed);
-    assert_eq!(report.result.domain_version,0);
-    assert!(report.persist_error.is_some());
-    assert_eq!(store.current(),material::MaterialPreference::default());
-    let mut store = material::MaterialStore::default();
-    assert_eq!(apply_window_material(&mut store,p).result.outcome,PersistOutcome::NoStorage);
 }
