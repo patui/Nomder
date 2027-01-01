@@ -1,5 +1,5 @@
 //! #301 experimental, opt-in material coordinator.
-//! Only the task branch exposes this via NOMDER_NATIVE_MATERIAL_EXPERIMENT=1.
+//! Available directly in Appearance settings; Solid is the default.
 //! The ordinary Solid path is unchanged. No compositor capability is inferred
 //! from a request; whole-window activation requires Rune's actual observation.
 //! No document or typography preference is modified.
@@ -10,7 +10,7 @@ mod tests;
 use crate::{app_log::{self, Level, Value}, state_slots::{Slot, StateSlots}, workspace::State};
 use nomder_core::{settings_pref::{self, PersistOutcome}, theme::{
     material::{contrast_safe_opacity, HostMaterialFacts, HostMaterialState,
-        MaterialPlan, MaterialPlatform, MaterialPreference, MaterialStatus, MaterialStore, NativeMaterial},
+        MaterialChoice, MaterialPlan, MaterialPlatform, MaterialPreference, MaterialStatus, MaterialStore, NativeMaterial},
     ResolvedTheme, Rgb,
 }};
 use rune::{Color, Cx, El, RendererKind, RenderTier, SystemMaterial, Tx, Waker, WindowBackdrop};
@@ -41,7 +41,6 @@ struct ContrastCache {
 }
 
 struct Coordinator {
-    enabled: bool,
     platform: MaterialPlatform,
     store: MaterialStore,
     draft: Option<MaterialPreference>,
@@ -54,7 +53,7 @@ struct Coordinator {
 impl Default for Coordinator {
     fn default() -> Self {
         Self {
-            enabled: false, platform: MaterialPlatform::Other, store: MaterialStore::default(),
+            platform: platform(), store: MaterialStore::default(),
             draft: None, wake: None, last_request: NativeMaterial::None,
             latest: Cell::new(None), pending: Cell::new(None), contrast_cache: Cell::new(None),
         }
@@ -77,20 +76,15 @@ fn platform() -> MaterialPlatform {
 }
 
 pub(crate) fn init(s: &mut State) {
-    if std::env::var_os("NOMDER_NATIVE_MATERIAL_EXPERIMENT").as_deref() != Some(std::ffi::OsStr::new("1")) {
-        return;
-    }
     let c = s.slots.poll_mut(&STATE);
-    c.enabled = true;
     c.platform = platform();
     c.store = MaterialStore::load_user();
     s.slots.touch(&STATE);
 }
 
 pub(crate) fn setup(s: &mut State, wake: Waker) {
-    if enabled(s) { s.slots.poll_mut(&STATE).wake = Some(wake); }
+    s.slots.poll_mut(&STATE).wake = Some(wake);
 }
-pub(crate) fn enabled(s: &State) -> bool { s.slots.peek(&STATE).enabled }
 
 fn preference(s: &State) -> MaterialPreference {
     let c = s.slots.get(&STATE);
@@ -98,12 +92,10 @@ fn preference(s: &State) -> MaterialPreference {
 }
 
 pub(crate) fn cancel_draft(s: &mut State) {
-    if !enabled(s) { return; }
     if s.slots.poll_mut(&STATE).draft.take().is_some() { s.slots.touch(&STATE); }
 }
 
 fn save(s: &mut State, next: MaterialPreference) {
-    if !enabled(s) { return; }
     let c = s.slots.poll_mut(&STATE);
     c.draft = None;
     let report = settings_pref::apply_window_material(&mut c.store, next);
@@ -231,9 +223,16 @@ fn safe_workspace(s: &State) -> bool {
 }
 
 pub(in crate::ui) fn evaluate(s: &State, cx: &Cx<State>, theme: ResolvedTheme) -> Frame {
-    if !enabled(s) { return Frame::ordinary(); }
     let c = s.slots.get(&STATE);
     let pref = c.store.current();
+    // The ordinary Solid path never computes contrast, schedules material
+    // observations or alters default animation. A transition from a previously
+    // selected material must still run the policy once to clear the host/status.
+    if pref.choice == MaterialChoice::Solid && c.last_request == NativeMaterial::None
+        && c.latest.get().is_none_or(|o| o.preference.choice == MaterialChoice::Solid)
+    {
+        return Frame::ordinary();
+    }
     // Never recreate a native window while the fast CPU first frame is in flight,
     // while on a software adapter, or before deferred startup work has finished.
     let settled = s.startup_state().stage() == crate::startup::StartupStage::Stage3InteractiveReady;
@@ -267,7 +266,7 @@ pub(in crate::ui) fn evaluate(s: &State, cx: &Cx<State>, theme: ResolvedTheme) -
 /// Consumes a changed observation from view; existing poll is not armed by us
 /// on idle. Native commands are deduplicated by target and persisted revision.
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    if !enabled(s) { return false; }
+    if s.slots.peek(&STATE).pending.get().is_none() { return false; }
     let workspace_ready = safe_workspace(s) && s.startup_state().stage() == crate::startup::StartupStage::Stage3InteractiveReady;
     let c = s.slots.poll_mut(&STATE);
     let Some(o) = c.pending.take() else { return false; };
@@ -301,5 +300,8 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 /// Avoid fading through a stale background when the compositor or policy
 /// has revoked transparency. Does not modify glyph opacity or layout.
 pub(crate) fn surface(s: &State, e: El) -> El {
-    if enabled(s) { e.motion(rune::Spring::NONE) } else { e }
+    let c = s.slots.peek(&STATE);
+    if c.store.current().choice != MaterialChoice::Solid
+        || c.last_request != NativeMaterial::None
+    { e.motion(rune::Spring::NONE) } else { e }
 }

@@ -1,13 +1,12 @@
 use super::*;
 use crate::workspace::Mode;
-use nomder_core::theme::material::MaterialChoice;
 use crate::menu_tests::{Fixture, more};
 use rune::{Env, Runtime};
 
 fn configured(rt: &mut Runtime<State>, platform: MaterialPlatform, pref: MaterialPreference, store: Option<std::path::PathBuf>) {
     rt.update(|s, _| {
         let c=s.slots.poll_mut(&STATE);
-        *c=Coordinator { enabled:true, platform,
+        *c=Coordinator { platform,
             store: store.map(MaterialStore::load).unwrap_or_default(), ..Coordinator::default() };
         c.store.apply(pref).unwrap();
         s.slots.touch(&STATE);
@@ -33,10 +32,19 @@ fn assert_alpha(rt: &Runtime<State>, key:&str, less_than_one:bool) {
 }
 
 #[test]
-fn ordinary_settings_keep_experimental_controls_out() {
+fn ordinary_settings_offer_solid_without_environment_gate_and_preserve_default_workspace() {
     let mut rt=runtime(&[]);
+    let before=document(&rt);
+    assert_eq!(rt.state.slots.peek(&STATE).store.current(),MaterialPreference::default());
+    assert_eq!(rt.state.slots.peek(&STATE).latest.get(),None);
+    assert_alpha(&rt,"workspace-top-bar",false);
     more(&mut rt,"settings");
-    assert!(rt.find("settings-material-solid").is_none());
+    assert!(rt.find("settings-material-solid").is_some());
+    assert_eq!(rt.state.slots.peek(&STATE).last_request,NativeMaterial::None);
+    rt.click("settings-back"); settle(&mut rt);
+    assert_eq!(document(&rt),before);
+    assert_alpha(&rt,"workspace-top-bar",false);
+    assert_eq!(rt.state.slots.peek(&STATE).latest.get(),None);
 }
 
 #[test]
@@ -69,6 +77,38 @@ fn settings_choices_persist_and_sidebar_editor_values_are_independent() {
     assert_alpha(&rt,"workspace-top-bar",false);
     more(&mut rt,"settings");rt.click("settings-material-solid");settle(&mut rt);
     assert_eq!(MaterialStore::load(path).current().choice,MaterialChoice::Solid);
+}
+
+#[test]
+fn persisted_material_restores_in_fresh_runtime_and_solid_reset_stops_requests() {
+    let f=Fixture::new();
+    let path=f.0.join("window-material-v1");
+    let mut earlier=MaterialStore::load(path.clone());
+    let pref=MaterialPreference {choice:MaterialChoice::Acrylic,sidebar:75,editor:92};
+    earlier.apply(pref).unwrap();
+    // Fresh runtime: load the persisted user choice, not a launch environment flag.
+    let mut rt=runtime(&[]);
+    rt.update(|s,_| {
+        let c=s.slots.poll_mut(&STATE);
+        c.platform=MaterialPlatform::Windows;
+        c.store=MaterialStore::load(path.clone());
+        s.slots.touch(&STATE);
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.slots.peek(&STATE).store.current(),pref);
+    assert_alpha(&rt,"workspace-top-bar",false);
+    let before=document(&rt);
+    more(&mut rt,"settings");
+    assert!(rt.find("settings-material-acrylic").is_some());
+    assert_eq!(preference(&rt.state),pref);
+    rt.click("settings-material-solid");
+    settle(&mut rt);
+    rt.click("settings-back");
+    settle(&mut rt);
+    assert_eq!(MaterialStore::load(path).current().choice,MaterialChoice::Solid);
+    assert_eq!(rt.state.slots.peek(&STATE).last_request,NativeMaterial::None);
+    assert_alpha(&rt,"workspace-top-bar",false);
+    assert_eq!(document(&rt),before);
 }
 
 #[test]

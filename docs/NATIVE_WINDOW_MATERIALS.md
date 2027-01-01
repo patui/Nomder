@@ -33,7 +33,7 @@ Status: **source audit, isolated probes, independent preference domain, and opt-
 
 ## Proof boundaries
 
-No physical Windows ARM64/x64 or macOS measurements are available from source audit. Do not label the phase as product-ready or silently replace GPU path. The opt-in setting remains gated on successful real platform acceptance; safe Solid remains the default.
+No physical Windows ARM64/x64 or macOS measurements are available from source audit. Do not label the phase as product-ready or silently replace GPU path. Safe Solid remains the default; explicitly selected material stays capability-gated and real platform acceptance remains required.
 
 ## Phase A1 / B0 checkpoint
 
@@ -65,10 +65,11 @@ On supported Linux Wayland use the first probe; X11, software GPU, unsupported c
 
 ## Phase B — experimental application candidate
 
-The task branch exposes the Settings Appearance controls only when
-`NOMDER_NATIVE_MATERIAL_EXPERIMENT=1` is set. It is not a production
-release. With no environment override, the existing Solid path does not
-load the experimental material store or add Settings controls.
+The task branch exposes the controls directly in Settings → Appearance.
+No environment variable or command line flag is needed. It is not a
+production release. Solid is the default; the bounded preference is
+loaded independently. The ordinary Solid path avoids material host
+requests, contrast work and material-specific animation changes.
 
 - Per-window coordinator in the existing StateSlots mechanism observes
   actual host backdrop, settled hardware GPU tier, startup readiness,
@@ -101,16 +102,14 @@ load the experimental material store or add Settings controls.
 On the isolated task branch, follow the existing platform bootstrap
 instructions and set a dedicated CARGO_TARGET_DIR. Then run:
 
-PowerShell:
-```powershell
-$env:NOMDER_NATIVE_MATERIAL_EXPERIMENT = '1'
+On any supported OS:
+```sh
 cargo run --locked --bin nomder
 ```
-
-macOS/Linux shell:
-```sh
-NOMDER_NATIVE_MATERIAL_EXPERIMENT=1 cargo run --locked --bin nomder
-```
+Or launch your newly built executable normally. Open Settings → Appearance
+→ Window material (experimental), choose Acrylic (Windows), Glass (macOS),
+or the supported system material. Default Solid and disabled sliders
+indicate that no translucent material is requested.
 
 With a synthetic document and controlled contrasting desktop backdrop:
 record Solid baseline, then choose the appropriate material in Settings
@@ -122,7 +121,7 @@ and an unsupported or software compositor as negative controls. Test
 restart/settings persistence and using existing diagnostics; record
 startup/first-present, input/scroll P95 and PSS against exact stock master.
 No native test is satisfied by synthetic injected Rune host observations.
-Do not remove experimental opt-in or merge while these gates are pending.
+Do not enable material by default or merge while these gates are pending.
 
 
 ## Phase B1 validation checkpoint (2027-01-01)
